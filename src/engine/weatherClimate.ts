@@ -39,6 +39,7 @@ export interface WeatherClimateSystem {
   readonly windDir: THREE.Vector2;
   setDynamicEnvManaged: (managed: boolean) => void;
   setEnvIblEnabled: (enabled: boolean) => void;
+  warmEnvIbl: () => void;
   setShadowQuality: (enabled: boolean, mapSize: number) => void;
   setFestival: (on: boolean) => void;
   dispose: () => void;
@@ -250,12 +251,9 @@ export function createWeatherClimateSystem(
     sunCol: THREE.Color,
     sunDir: THREE.Vector3,
     night: number
-  ): void {
+  ): boolean {
     const gen = ensurePmremGenerator();
-    if (!gen) return;
-    const bucket = `${Math.round(sunDir.y * 6)}_${Math.round(night * 3)}_${Math.round(zenith.r * 8)}_${Math.round(horizon.r * 8)}`;
-    if (bucket === lastEnvBucket) return;
-    lastEnvBucket = bucket;
+    if (!gen) return false;
 
     try {
       // Build a miniature internal sky scene matching current sun & sky for physically accurate reflections!
@@ -279,10 +277,32 @@ export function createWeatherClimateSystem(
       const prevRT = currentEnvRT;
       currentEnvRT = nextRT;
       scene.environment = nextRT.texture;
-      scene.environmentIntensity = THREE.MathUtils.lerp(1.05, 0.58, night);
+      // Subtle reflection strength — a full-intensity sky IBL previously washed the whole
+      // world out to a mirror-blue (ground/roads reflected the sky like water)!
+      scene.environmentIntensity = THREE.MathUtils.lerp(0.35, 0.2, night);
       if (prevRT) prevRT.dispose();
+      return true;
     } catch {
       // Graceful fallback to existing environment
+      return false;
+    }
+  }
+
+  /** Cheap HDRI -> PMREM equirectangular environment (single blur chain, NO scene render). */
+  function applyHdriEnvironment(hdr: THREE.DataTexture, bucket: string, night: number): boolean {
+    if (!pmremGenerator) return false;
+    if (bucket === lastEnvBucket && iblInitialized) return true;
+    try {
+      const rt = pmremGenerator.fromEquirectangular(hdr);
+      const prevRT = currentEnvRT;
+      currentEnvRT = rt;
+      scene.environment = rt.texture;
+      scene.environmentIntensity = THREE.MathUtils.lerp(0.35, 0.2, night);
+      lastEnvBucket = bucket;
+      if (prevRT) prevRT.dispose();
+      return true;
+    } catch {
+      return false;
     }
   }
 
@@ -360,6 +380,7 @@ export function createWeatherClimateSystem(
   let lastElapsed = 0;
   let dayCount = 1;
   let iblInitialized = false;
+  let lastIblBuildSec = -999;
 
   // Smoothly interpolated color targets (NEVER dark or black!)
   const curZenith = new THREE.Color(0x196bd4);
@@ -665,28 +686,37 @@ export function createWeatherClimateSystem(
         fog.density = Math.max(fog.density, 0.0024);
       }
 
-      // 7. Update Dynamic Sky IBL Reflections (only when enabled & not owned by live CubeCamera DynamicReflectionSystem)
+      // 7. Update Environment IBL — STRICTLY THROTTLED!
+      //    PMREM generation (especially fromScene) is expensive synchronous GPU work. Previously
+      //    this rebuilt the environment whenever the sun/sky colors drifted across a rounding
+      //    bucket — which happens several times right after boot and on every weather or
+      //    time-of-day shift — freezing the page for seconds ("This page isn't responding")
+      //    and tanking the frame rate. Now: cheap HDRI equirectangular path first, hard
+      //    15-second minimum gap between rebuilds, and the expensive procedural fromScene path
+      //    is reserved for high/ultra when no HDRI has loaded yet.
       const allowIbl = envIblEnabled && preset !== 'minimum' && preset !== 'low';
-      if (allowIbl && !dynamicEnvManaged && (!iblInitialized || Math.floor(elapsed * 0.5) !== Math.floor((elapsed - dt) * 0.5))) {
-        if (nightFactor > 0.15 && nightFactor < 0.72 && loadedSunsetHdr && pmremGenerator) {
-          const bucket = `hdr_sunset_${Math.round(nightFactor * 4)}`;
-          if (bucket !== lastEnvBucket) {
-            lastEnvBucket = bucket;
-            try {
-              const rt = pmremGenerator.fromEquirectangular(loadedSunsetHdr);
-              const prev = currentEnvRT;
-              currentEnvRT = rt;
-              scene.environment = rt.texture;
-              scene.environmentIntensity = 0.95;
-              if (prev) prev.dispose();
-            } catch {
-              buildDynamicSkyIBL(curZenith, curHorizon, curSunColor, lightDir, nightFactor);
-            }
+      if (allowIbl && !dynamicEnvManaged && elapsed > 4) {
+        const iblCheckTick = Math.floor(elapsed * 0.25) !== Math.floor((elapsed - dt) * 0.25);
+        const rebuildDue = !iblInitialized || iblCheckTick;
+        if (rebuildDue && (!iblInitialized || elapsed - lastIblBuildSec >= 15)) {
+          let built = false;
+          if (nightFactor > 0.15 && nightFactor < 0.72 && loadedSunsetHdr && pmremGenerator) {
+            built = applyHdriEnvironment(loadedSunsetHdr, `hdr_sunset_${Math.round(nightFactor * 4)}`, nightFactor);
+          } else if (nightFactor >= 0.72 && loadedNightHdr && pmremGenerator) {
+            built = applyHdriEnvironment(loadedNightHdr, 'hdr_night', nightFactor);
+          } else if (loadedNoonHdr && pmremGenerator) {
+            built = applyHdriEnvironment(loadedNoonHdr, 'hdr_noon', nightFactor);
+          } else if (preset === 'high' || preset === 'ultra') {
+            // Only high/ultra may fall back to the expensive procedural sky-scene PMREM,
+            // and still no more than once every 15 seconds!
+            built = buildDynamicSkyIBL(curZenith, curHorizon, curSunColor, lightDir, nightFactor);
+            if (built) lastEnvBucket = `sky_${Math.round(sunDir.y * 6)}_${Math.round(nightFactor * 3)}`;
           }
-        } else {
-          buildDynamicSkyIBL(curZenith, curHorizon, curSunColor, lightDir, nightFactor);
+          if (built) {
+            iblInitialized = true;
+            lastIblBuildSec = elapsed;
+          }
         }
-        iblInitialized = true;
       }
 
       // 8. Sync shared shader uniforms
@@ -864,6 +894,14 @@ export function createWeatherClimateSystem(
 
     setDynamicEnvManaged(managed: boolean) {
       dynamicEnvManaged = managed;
+    },
+
+    warmEnvIbl() {
+      // Called once during the loading screen: starts the optional HDRI downloads and
+      // pre-compiles the PMREM equirectangular shaders so the first environment build
+      // never hitches the menu or gameplay!
+      ensureOptionalHDRIs();
+      ensurePmremGenerator();
     },
 
     setEnvIblEnabled(enabled: boolean) {

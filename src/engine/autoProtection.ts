@@ -146,7 +146,10 @@ export class AutoPerformanceProtector {
 
   public update(nowSec: number, frameMs: number, p95FrameMs: number, isPlaying: boolean): boolean {
     if (!this.opts.enabled || !isPlaying) return false;
-    if (!Number.isFinite(frameMs) || frameMs <= 0 || frameMs > 250) return false;
+    if (!Number.isFinite(frameMs) || frameMs <= 0) return false;
+    // Freeze frames (>250ms, e.g. main-thread stalls / "page isn't responding") are the MOST
+    // severe case and previously returned early here — the protector never escalated from them!
+    frameMs = Math.min(frameMs, 500);
 
     const prev = this.tier;
     const dtSec = Math.min(0.1, frameMs / 1000);

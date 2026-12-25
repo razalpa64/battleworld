@@ -3308,8 +3308,10 @@ export async function buildSolaraBayWorld(
       lastWetnessQuant = quant;
       const w = quant / 20;
       for (let i = 0; i < roadMaterials.length; i++) {
-        roadMaterials[i].roughness = THREE.MathUtils.lerp(0.84, 0.16, w);
-        roadMaterials[i].metalness = THREE.MathUtils.lerp(0.06, 0.38, w);
+        // Dry asphalt must stay clearly matte (0.92 base) so sky IBL grazing reflections
+        // never turn dry roads into mirror-blue water; rain still drops it to wet gloss.
+        roadMaterials[i].roughness = THREE.MathUtils.lerp(0.92, 0.16, w);
+        roadMaterials[i].metalness = THREE.MathUtils.lerp(0.05, 0.38, w);
       }
     },
     dispose: () => {

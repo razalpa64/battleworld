@@ -217,3 +217,62 @@ describe('Rendering regressions — cascaded shadow maps', () => {
     csm.dispose();
   });
 });
+
+describe('Rendering regressions — performance protection & environment IBL', () => {
+  it('escalates auto-protection on freeze frames (>250ms) instead of ignoring them', async () => {
+    const { AutoPerformanceProtector } = await import('../src/engine/autoProtection');
+    const p = new AutoPerformanceProtector();
+    let now = 0;
+    // Simulate repeated multi-second freezes ("This page isn't responding" stalls)
+    for (let i = 0; i < 30; i++) {
+      now += 0.5;
+      p.update(now, 400, 400, true);
+    }
+    expect(p.getTier()).toBeGreaterThan(0);
+  });
+
+  it('applies road wetness response (dry roads stay matte, rain makes them glossy)', async () => {
+    const { world, ai } = await buildWorld('medium');
+    world.setWetness(0);
+    for (const m of world.roadMaterials) {
+      expect(m.roughness).toBeGreaterThanOrEqual(0.9); // dry = matte, never mirror-glossy
+    }
+    world.setWetness(1);
+    for (const m of world.roadMaterials) {
+      expect(m.roughness).toBeLessThanOrEqual(0.2); // rain = wet gloss
+    }
+    world.dispose();
+    ai.dispose();
+  });
+
+  it('creates and runs the weather system (with IBL hooks) without a renderer without crashing', async () => {
+    const { createWeatherClimateSystem } = await import('../src/engine/weatherClimate');
+    const scene = new THREE.Scene();
+    const shared = createSharedUniforms();
+    const sys = createWeatherClimateSystem(scene, shared, undefined, undefined);
+    expect(() => sys.warmEnvIbl()).not.toThrow();
+    expect(() => sys.setEnvIblEnabled(true)).not.toThrow();
+    const pos = new THREE.Vector3(20, 3, -60);
+    const cam = new THREE.Vector3(0, 8, -70);
+    for (let i = 0; i < 5; i++) {
+      expect(() => sys.update(0.016, i * 1.1, pos, cam, 'medium', 370)).not.toThrow();
+    }
+    // No renderer => no PMREM => environment stays null (graceful, never broken)
+    expect(scene.environment).toBeNull();
+    sys.dispose();
+  });
+});
+
+describe('Rendering regressions — dynamic resolution scaling', () => {
+  it('downscales resolution when the game suffers sustained freeze frames (>250ms)', async () => {
+    const { DynamicResolutionController } = await import('../src/engine/dynamicResolution');
+    const drs = new DynamicResolutionController({ option: 'auto', minScale: 0.5, maxScale: 1.0 });
+    const startScale = drs.getScale();
+    let now = 0;
+    for (let i = 0; i < 40; i++) {
+      now += 0.2;
+      drs.update(now, 400, true);
+    }
+    expect(drs.getScale()).toBeLessThan(startScale);
+  });
+});
