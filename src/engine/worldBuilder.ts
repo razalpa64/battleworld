@@ -1581,9 +1581,9 @@ export function buildWorld(
     return true;
   };
 
-  // MASSIVE LUSH GREENERY SCATTER (~950+ instanced trees across all 8 biomes — only 5 draw calls!)
+  // MASSIVE LUSH GREENERY SCATTER (~1,550 instanced trees across all 8 biomes — only 5 draw calls!)
   const treeSpots: { x: number; y: number; z: number; scale: number; kind: 'london' | 'pine' | 'magnolia' | 'coastal' | 'fractal' }[] = [];
-  for (let i = 0; i < 2400; i++) {
+  for (let i = 0; i < 4200; i++) {
     const rx = (((Math.sin(i * 12.9898) * 43758.5453) % 1) + 1) % 1;
     const rz = (((Math.sin(i * 78.233 + 1.5) * 29431.123) % 1) + 1) % 1;
     const x = (rx - 0.5) * 3350;
@@ -1653,11 +1653,11 @@ export function buildWorld(
     }
   }
 
-  const londonSpots = [...boulevardSpots, ...treeSpots.filter((t) => t.kind === 'london')].slice(0, 180);
-  const pineSpots = treeSpots.filter((t) => t.kind === 'pine').slice(0, 260);
-  const magnoliaSpots = treeSpots.filter((t) => t.kind === 'magnolia').slice(0, 150);
-  const coastalSpots = treeSpots.filter((t) => t.kind === 'coastal').slice(0, 120);
-  const fractalSpots = treeSpots.filter((t) => t.kind === 'fractal').slice(0, 180);
+  const londonSpots = [...boulevardSpots, ...treeSpots.filter((t) => t.kind === 'london')].slice(0, 320);
+  const pineSpots = treeSpots.filter((t) => t.kind === 'pine').slice(0, 450);
+  const magnoliaSpots = treeSpots.filter((t) => t.kind === 'magnolia').slice(0, 260);
+  const coastalSpots = treeSpots.filter((t) => t.kind === 'coastal').slice(0, 200);
+  const fractalSpots = treeSpots.filter((t) => t.kind === 'fractal').slice(0, 320);
 
   const okLondon = spawnInstancedBlenderTrees(assets.trees.londonPlane, londonSpots);
   const okPine = spawnInstancedBlenderTrees(assets.trees.montereyPine, pineSpots);
@@ -1712,12 +1712,12 @@ export function buildWorld(
   // Poly Haven CC0 GLTF Mossy Rock Sets & Ferns instanced densely across Rainforest, Canyon & Alpine slopes!
   if (assets.models.mossRocks) {
     const rockSpots: { x: number; y: number; z: number; rot: number; scale: number }[] = [];
-    for (let i = 0; i < 65; i++) {
+    for (let i = 0; i < 120; i++) {
       const rx = (((Math.sin(i * 41.2) * 19381.4) % 1) + 1) % 1;
       const rz = (((Math.sin(i * 93.7) * 24119.8) % 1) + 1) % 1;
-      const x = (rx - 0.5) * 3100;
-      const z = (rz - 0.5) * 3100;
-      if (Math.abs(x) < 260 && Math.abs(z) < 260) continue;
+      const x = (rx - 0.5) * 3200;
+      const z = (rz - 0.5) * 3200;
+      if (Math.abs(x) < 250 && Math.abs(z) < 250) continue;
       if (queryRoadAt(x, z).distToRoad < 15) continue;
       const y = getTerrainHeight(x, z);
       if (y < WATER_LEVEL + 0.5) continue;
@@ -1728,18 +1728,80 @@ export function buildWorld(
 
   if (assets.models.fern) {
     const fernSpots: { x: number; y: number; z: number; rot: number; scale: number }[] = [];
-    for (let i = 0; i < 95; i++) {
+    for (let i = 0; i < 240; i++) {
       const rx = (((Math.sin(i * 23.4) * 31415.9) % 1) + 1) % 1;
       const rz = (((Math.sin(i * 61.8) * 17320.5) % 1) + 1) % 1;
-      const x = (rx - 0.5) * 3000;
-      const z = (rz - 0.5) * 3000;
-      if (Math.abs(x) < 240 && Math.abs(z) < 240) continue;
-      if (queryRoadAt(x, z).distToRoad < 13) continue;
+      const x = (rx - 0.5) * 3100;
+      const z = (rz - 0.5) * 3100;
+      if (Math.abs(x) < 230 && Math.abs(z) < 230) continue;
+      if (queryRoadAt(x, z).distToRoad < 12.5) continue;
       const fy = getTerrainHeight(x, z);
-      if (fy < WATER_LEVEL + 1.0 || fy > 48) continue;
-      fernSpots.push({ x, y: fy, z, rot: i * 1.1, scale: 1.8 + (i % 3) * 0.4 });
+      if (fy < WATER_LEVEL + 1.0 || fy > 56) continue;
+      fernSpots.push({ x, y: fy, z, rot: i * 1.1, scale: 1.9 + (i % 3) * 0.45 });
     }
     spawnInstancedProp(assets.models.fern, fernSpots);
+  }
+
+  // 4,000 GPU-Instanced 3D Grass Blade Tufts (single draw call! Lush green meadows, parks & roadsides!)
+  const makeGrassTuftGeo = () => {
+    const blades: THREE.BufferGeometry[] = [];
+    for (let b = 0; b < 3; b++) {
+      const bg = new THREE.ConeGeometry(0.18, 0.95, 3, 1);
+      bg.translate(0, 0.45, 0);
+      bg.rotateY((b / 3) * Math.PI);
+      bg.rotateZ((b - 1) * 0.22);
+      blades.push(bg);
+    }
+    const merged = mergeGeometries(blades, false)!;
+    const pos = merged.getAttribute('position') as THREE.BufferAttribute;
+    const cols = new Float32Array(pos.count * 3);
+    const cRoot = new THREE.Color(0x2d5424);
+    const cTip = new THREE.Color(0x7ca644);
+    const tc = new THREE.Color();
+    for (let i = 0; i < pos.count; i++) {
+      const hT = Math.max(0, Math.min(1, pos.getY(i) / 0.95));
+      tc.copy(cRoot).lerp(cTip, hT);
+      cols[i * 3] = tc.r;
+      cols[i * 3 + 1] = tc.g;
+      cols[i * 3 + 2] = tc.b;
+    }
+    merged.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+    return merged;
+  };
+
+  const grassTuftGeo = makeGrassTuftGeo();
+  const grassTuftMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.85,
+    metalness: 0.0,
+    side: THREE.DoubleSide,
+  });
+  const grassCoords: { x: number; y: number; z: number; s: number; r: number }[] = [];
+  for (let i = 0; i < 6500 && grassCoords.length < 4000; i++) {
+    const rx = (((Math.sin(i * 91.37 + 0.3) * 43758.5453) % 1) + 1) % 1;
+    const rz = (((Math.sin(i * 47.19 + 2.1) * 29431.123) % 1) + 1) % 1;
+    const x = (rx - 0.5) * 3200;
+    const z = (rz - 0.5) * 3200;
+    if (Math.abs(x) < 224 && Math.abs(z) < 224) continue;
+    const rq = queryRoadAt(x, z);
+    if (rq.distToRoad < 10.5) continue;
+    const y = getTerrainHeight(x, z);
+    if (y < WATER_LEVEL + 1.1 || y > 62) continue;
+    const reg = getRegionAt(x, z);
+    if (reg === 'canyon' && i % 5 !== 0) continue; // sparse desert grass
+    grassCoords.push({ x, y: y - 0.06, z, s: 0.85 + ((i * 13) % 10) * 0.14, r: i * 1.9 });
+  }
+  if (grassCoords.length > 0) {
+    const grassInst = new THREE.InstancedMesh(grassTuftGeo, grassTuftMat, grassCoords.length);
+    grassInst.receiveShadow = true;
+    grassCoords.forEach((g, idx) => {
+      dummy.position.set(g.x, g.y, g.z);
+      dummy.rotation.set(0, g.r, 0);
+      dummy.scale.set(g.s * 1.15, g.s, g.s * 1.15);
+      dummy.updateMatrix();
+      grassInst.setMatrixAt(idx, dummy.matrix);
+    });
+    scene.add(grassInst);
   }
 
   const updateSeasonColors = (

@@ -316,7 +316,7 @@ export function createAISystem(
     spawnPedestrian(boardwalkLoop, k, true, pedIdx++);
   }
 
-  // 3. Realistic Animated Wildlife (Horses in Sakura Valley & Alpine Meadows + Storks over Pacific Coast Pier & Canyon!)
+  // 3. Rich Animated Wildlife: 12 Grazing Horses + 24 Soaring Bird Flocks across ALL 8 Regions!
   if (assets.characters.horse) {
     const horseSpots: [number, number, number][] = [
       [-140, 740, 28],
@@ -324,6 +324,13 @@ export function createAISystem(
       [180, 790, 28],
       [-320, 620, 26],
       [-260, -520, 24],
+      [-40, -1140, 34],
+      [280, -960, 30],
+      [-580, -1180, 28],
+      [-920, 1060, 32],
+      [340, 640, 26],
+      [-80, 560, 22],
+      [160, 580, 24],
     ];
     horseSpots.forEach(([hx, hz, rad], idx) => {
       const cloned = SkeletonUtils.clone(assets.characters.horse!.scene);
@@ -355,12 +362,22 @@ export function createAISystem(
 
   if (assets.characters.stork) {
     const storkSpots: [number, number, number, number][] = [
-      [880, 120, 90, 34],
-      [620, -180, 95, 42],
-      [0, 0, 70, 56],
-      [-40, 860, 90, 36],
-      [-620, 760, 110, 48],
-      [-420, -920, 95, 78],
+      // Pacific Coast Pier & Ocean Flock
+      [880, 120, 90, 34], [910, 145, 78, 38], [860, 90, 105, 42],
+      // Golden Lagoon Bridge Flock
+      [620, -180, 95, 42], [650, -155, 82, 46], [590, -200, 110, 39],
+      // Downtown Skyline Flock
+      [0, 0, 75, 58], [30, -20, 88, 62], [-35, 35, 68, 52],
+      // Sakura Heritage Valley Flock
+      [-40, 860, 90, 34], [-10, 890, 76, 38], [-80, 830, 100, 42],
+      // Red Rock Canyon Flock
+      [-620, 760, 110, 48], [-580, 720, 96, 52], [-660, 790, 120, 44],
+      // Alpine Summit Flock
+      [-420, -920, 95, 78], [-390, -950, 82, 84], [-460, -880, 105, 72],
+      // Redwood Rainforest Flock
+      [-80, -1280, 115, 56], [-40, -1240, 98, 62], [380, -1020, 100, 44],
+      // Riviera Cliffside Flock
+      [-1240, 920, 110, 48], [-1180, 880, 95, 52], [-1260, 420, 105, 46],
     ];
     storkSpots.forEach(([sx, sz, rad, alt], idx) => {
       const cloned = SkeletonUtils.clone(assets.characters.stork!.scene);
