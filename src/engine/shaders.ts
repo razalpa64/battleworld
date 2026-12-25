@@ -698,7 +698,17 @@ export function enhanceParallaxOcclusionMaterial<T extends THREE.MeshStandardMat
       varying vec3 vPomWorldPos;
       varying vec3 vPomWorldNorm;
       varying vec3 vPomViewNormal;
+    ` + shader.fragmentShader;
 
+    // The POM helper functions sample `map`/`bumpMap`, which three only declares in
+    // map_pars_fragment/bumpmap_pars_fragment. Prepending them at the top of the shader
+    // referenced those uniforms BEFORE declaration -> shader compile failure -> every
+    // POM material (terrain, roads, sidewalks, curbs, ALL buildings) failed to compile
+    // and silently vanished from the world! GLSL requires declaration before use, so the
+    // functions must be injected just before `void main()`, i.e. AFTER the pars chunks.
+    shader.fragmentShader = shader.fragmentShader.replace(
+      'void main()',
+      /* glsl */ `
       float pomHeightSample(vec2 uv) {
         #ifdef USE_BUMPMAP
           return texture2D(bumpMap, uv).x;
@@ -733,7 +743,9 @@ export function enhanceParallaxOcclusionMaterial<T extends THREE.MeshStandardMat
         vec2 hitUv = mix(curUv, prevUv, clamp(weight, 0.0, 1.0));
         return clamp(hitUv + vec2(bias * 0.001), vec2(-4.0), vec2(5.0));
       }
-    ` + shader.fragmentShader;
+
+      void main()`
+    );
 
     // Apply POM UV shift to diffuse, normal, roughness, and AO maps (WebGL2 GLSL ES 3.00 safe — never assigns to read-only `in` varyings!)
     shader.fragmentShader = shader.fragmentShader.replace(
@@ -787,7 +799,7 @@ export function enhanceParallaxOcclusionMaterial<T extends THREE.MeshStandardMat
         float puddleMask = smoothstep(0.55, 0.12, hVal) * uWetness;
         roughnessFactor = mix(roughnessFactor, 0.07, clamp(uWetness * 0.45 + puddleMask * 0.55, 0.0, 0.94));
         // Dry asphalt/concrete must never become mirror-glossy (strong sky reflections made
-        // dry roads look like blue water!) — enforce a matte floor while the surface is dry.
+        // dry roads look like blue water!) - enforce a matte floor while the surface is dry.
         roughnessFactor = max(roughnessFactor, mix(0.55, 0.07, clamp(uWetness, 0.0, 1.0)));
       `
     );
