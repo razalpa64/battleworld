@@ -1,11 +1,13 @@
 import * as THREE from 'three';
 import { SharedShaderUniforms } from './shaders';
+import { DynamicReflectionSystem } from './dynamicReflection';
 import { UPGRADE_DEFS, VehicleCustomState, WHEEL_FINISHES } from '../game/saveSystem';
 import { createVehicleMesh, setVehiclePaintColor, setVehicleWheelFinish, VEHICLE_MAP, VehicleInstance } from './vehicles';
 
 /**
  * Dedicated Real-Time 3D Garage Showroom Scene.
  * Renders on the single shared WebGLRenderer when the Garage/Dealership overlay is open — zero extra WebGL contexts, zero leaks!
+ * Uses real-time CubeCamera + PMREM Dynamic Reflection Probe so clearcoat metallic flake paint shimmers under studio lights!
  */
 export class ShowroomScene {
   public readonly scene: THREE.Scene;
@@ -19,8 +21,10 @@ export class ShowroomScene {
   private autoSpin = true;
   private ownedGeos: THREE.BufferGeometry[] = [];
   private ownedMats: THREE.Material[] = [];
+  private studioRefl: DynamicReflectionSystem | null = null;
+  private studioClock = 0;
 
-  constructor() {
+  constructor(renderer?: THREE.WebGLRenderer) {
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x090e18);
     this.scene.fog = new THREE.Fog(0x090e18, 15, 36);
@@ -28,6 +32,13 @@ export class ShowroomScene {
     this.camera = new THREE.PerspectiveCamera(40, 16 / 9, 0.1, 80);
     this.camera.position.set(5.6, 2.35, 5.8);
     this.camera.lookAt(0, 0.78, 0);
+
+    if (renderer) {
+      this.studioRefl = new DynamicReflectionSystem(renderer, this.scene, {
+        cubeSize: 128,
+        updateIntervalMs: 650,
+      });
+    }
 
     const hemi = new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 1.15);
     const keyLight = new THREE.DirectionalLight(0xffffff, 2.2);
@@ -153,6 +164,11 @@ export class ShowroomScene {
     this.camera.updateProjectionMatrix();
     if (this.autoSpin) this.spinAngle += dt * 0.42;
     this.turntable.rotation.y = this.spinAngle;
+    this.studioClock += dt * 1000;
+    if (this.studioRefl) {
+      const hidden: THREE.Object3D[] = this.currentVehicle ? [this.currentVehicle.group] : [];
+      this.studioRefl.update(this.studioClock, new THREE.Vector3(0, 0.85, 0), hidden);
+    }
     renderer.render(this.scene, this.camera);
   }
 
@@ -161,6 +177,7 @@ export class ShowroomScene {
       this.currentVehicle.dispose();
       this.currentVehicle = null;
     }
+    this.studioRefl?.dispose();
     for (const g of this.ownedGeos) g.dispose();
     for (const m of this.ownedMats) m.dispose();
   }

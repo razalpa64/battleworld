@@ -34,6 +34,10 @@ export interface WeatherClimateSystem {
   readonly timeLabel: string;
   readonly weather: WeatherMode;
   readonly festival: boolean;
+  readonly sunLight: THREE.DirectionalLight;
+  readonly sunIntensity: number;
+  readonly windDir: THREE.Vector2;
+  setDynamicEnvManaged: (managed: boolean) => void;
   setFestival: (on: boolean) => void;
   dispose: () => void;
 }
@@ -344,6 +348,8 @@ export function createWeatherClimateSystem(
   let lightningFlash = 0;
   let nextLightningTimer = 6;
   let autoWeatherTimer = 0;
+  let dynamicEnvManaged = false;
+  let lastElapsed = 0;
   let dayCount = 1;
   let iblInitialized = false;
 
@@ -486,6 +492,7 @@ export function createWeatherClimateSystem(
     update(dt, elapsed, playerPos, cameraPos, preset, viewDistance) {
       ensureOptionalHDRIs();
 
+      lastElapsed = elapsed;
       // 1. Advance Day/Night Cycle (1 full day ≈ 12 real minutes of play so daytime lasts generously!)
       if (autoCycle && timeModeLock === 'cycle') {
         hourOfDay += dt * 0.028;
@@ -625,8 +632,8 @@ export function createWeatherClimateSystem(
         fog.density = Math.max(fog.density, 0.0024);
       }
 
-      // 7. Update Dynamic Sky IBL Reflections (for clearcoat cars & glass skyscrapers!)
-      if (!iblInitialized || Math.floor(elapsed * 0.5) !== Math.floor((elapsed - dt) * 0.5)) {
+      // 7. Update Dynamic Sky IBL Reflections (skipped when live CubeCamera DynamicReflectionSystem owns scene.environment)
+      if (!dynamicEnvManaged && (!iblInitialized || Math.floor(elapsed * 0.5) !== Math.floor((elapsed - dt) * 0.5))) {
         if (nightFactor > 0.15 && nightFactor < 0.72 && loadedSunsetHdr && pmremGenerator) {
           const bucket = `hdr_sunset_${Math.round(nightFactor * 4)}`;
           if (bucket !== lastEnvBucket) {
@@ -805,6 +812,24 @@ export function createWeatherClimateSystem(
 
     get festival() {
       return leafPoints.visible;
+    },
+
+    get sunLight() {
+      return sunLight;
+    },
+
+    get sunIntensity() {
+      return sunLight.intensity;
+    },
+
+    get windDir() {
+      const ws = shared.uWindStrength.value;
+      const a = lastElapsed * 0.35;
+      return new THREE.Vector2(Math.cos(a) * ws * 0.65, Math.sin(a) * ws * 0.65);
+    },
+
+    setDynamicEnvManaged(managed: boolean) {
+      dynamicEnvManaged = managed;
     },
 
     setFestival(on: boolean) {

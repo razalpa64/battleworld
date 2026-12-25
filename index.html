@@ -187,11 +187,13 @@
     <div id="hud" class="hud hidden">
       <!-- Top Left: Tappable Minimap & Compact District Info (Strict Width Cap — Zero Overlap!) -->
       <div id="hud-top-left" class="hud-top-left hud-panel">
-        <button id="btn-hud-minimap" class="minimap-wrap" type="button" aria-label="Open Solara Bay World Map">
-          <canvas id="minimap-canvas" width="160" height="160"></canvas>
-          <div class="minimap-north">N</div>
-          <span class="minimap-map-tag">MAP</span>
-        </button>
+        <div class="minimap-wrap">
+          <button id="btn-hud-minimap" class="minimap-canvas-btn" type="button" aria-label="Open Solara Bay World Map">
+            <canvas id="minimap-canvas" width="160" height="160"></canvas>
+            <span class="minimap-map-tag">MAP</span>
+          </button>
+          <button id="btn-minimap-north" class="minimap-north" type="button" title="Toggle Minimap North-Up / Heading-Up" aria-label="Toggle Minimap Orientation">N</button>
+        </div>
         <div class="district-meta">
           <div class="district-title-row">
             <div id="hud-district" class="district-name">AURORA BAY DOWNTOWN</div>
@@ -575,13 +577,25 @@
         </div>
         <div class="worldmap-layout">
           <div class="worldmap-canvas-wrap">
-            <canvas id="worldmap-canvas" width="640" height="540"></canvas>
+            <canvas id="worldmap-canvas" width="660" height="540"></canvas>
+            <div class="map-controls-bar">
+              <button id="btn-map-zoom-in" class="map-ctrl-btn" type="button" title="Zoom In">+</button>
+              <button id="btn-map-zoom-out" class="map-ctrl-btn" type="button" title="Zoom Out">−</button>
+              <button id="btn-map-recenter" class="map-ctrl-btn" type="button" title="Center on Player">◎</button>
+              <button id="btn-map-style-toggle" class="map-ctrl-btn wide" type="button" title="Toggle Satellite / Tactical Map">SAT</button>
+            </div>
+            <div class="map-layer-bar">
+              <button id="btn-layer-landmarks" class="map-chip active" type="button">Landmarks</button>
+              <button id="btn-layer-events" class="map-chip active" type="button">Events</button>
+              <button id="btn-layer-stations" class="map-chip active" type="button">Stations</button>
+              <span class="map-hint-tag">Scroll to zoom · Drag to pan · Click road to set GPS waypoint</span>
+            </div>
             <div class="map-legend">
               <span><i class="dot player"></i>You</span>
               <span><i class="dot event"></i>Events</span>
               <span><i class="dot service"></i>Service &amp; Dealer</span>
               <span><i class="dot landmark"></i>Landmarks</span>
-              <span><i class="dot bridge"></i>Bridge</span>
+              <span><i class="dot bridge"></i>Bridge &amp; Cliffs</span>
             </div>
           </div>
           <aside class="worldmap-sidebar">

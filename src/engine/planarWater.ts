@@ -160,6 +160,13 @@ export function createPlanarOceanSystem(
       planarMat.uniforms.uSkyTopColor.value.copy(skyTop);
       planarMat.uniforms.uSkyHorizonColor.value.copy(skyHorizon);
       planarMat.uniforms.uNightFactor.value = nightFactor;
+      // Synchronize live GPU Ripple Simulation uniforms into ocean water shaders
+      if (shared.uRippleTex.value) {
+        planarMat.uniforms.uRippleTex.value = shared.uRippleTex.value;
+        planarMat.uniforms.uHasRippleTex.value = 1.0;
+        planarMat.uniforms.uRippleCenter.value.copy(shared.uRippleCenter.value);
+        planarMat.uniforms.uRippleHalfSize.value = shared.uRippleHalfSize.value;
+      }
 
       if (!usePlanar || !reflRT) return;
       frameCounter++;
