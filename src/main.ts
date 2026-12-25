@@ -2,9 +2,18 @@ import { MissionCompletionSummary } from './engine/missions';
 import { LANDMARKS, SERVICE_STATIONS } from './engine/worldData';
 import { ApexGame, AppScreen, HudSnapshot } from './game/ApexGame';
 import { computeCareerLevel, createDefaultVehicleCustom, SaveData } from './game/saveSystem';
-import { GameSettings, GraphicsPreset } from './game/settings';
+import {
+  detectMobileLayoutInfo,
+  GameSettings,
+  GraphicsPreset,
+  TouchButtonScale,
+  TouchControlsMode,
+  TouchLayoutMode,
+  TouchOpacity,
+  TouchSteeringMode,
+} from './game/settings';
 
-const TIPS = [
+const DESKTOP_TIPS = [
   'Hold Space while cornering to initiate controlled drifts and earn bonus credits.',
   'Press Shift to fire Nitro boost — boost recharges automatically as you drive.',
   'Pull into any cyan Service Station to repair vehicle body and refill nitro for free.',
@@ -12,6 +21,16 @@ const TIPS = [
   'Complete Street Races, Time Trials, Drift Runs, and Cargo Deliveries to unlock supercars.',
   'Press F3 anytime to inspect live FPS, frame times, draw calls, triangles, and physics cost.',
   'Visit all 8 landmarks across Solara Bay to earn discovery credits and career XP.',
+];
+
+const MOBILE_TIPS = [
+  'Slide your left thumb on the STEER pad and hold GAS to accelerate — tap AUTO GAS for effortless driving.',
+  'Hold DRIFT while turning into corners to chain drift combos and earn bonus credits.',
+  'Tap MAP anytime to set GPS routes or fast-travel directly to Service Stations and Dealership.',
+  'Tap CAM to cycle Chase, Hood, Cockpit, and Cinematic views — or drag the road to look around.',
+  'Tap EVENTS to launch Street Races, Time Trials, Drift Challenges, and Cargo Deliveries.',
+  'Pull into any cyan Service Station to repair your vehicle and refill nitro for free.',
+  'Rotate your phone to Landscape for the widest, smoothest driving view across Solara Bay.',
 ];
 
 const MISSION_TYPE_LABEL: Record<string, string> = {
@@ -43,6 +62,7 @@ class BattleworldApp {
   private toastTimers: number[] = [];
 
   private garageFilter: 'all' | 'owned' | 'dealer' = 'all';
+  private garageMobileTab: 'custom' | 'upgrades' | 'stats' = 'custom';
   private selectedGarageId = 'veloce_gt';
   private careerFilter = 'all';
   private mapTab: 'events' | 'stations' | 'landmarks' = 'events';
@@ -53,6 +73,7 @@ class BattleworldApp {
   private currentSave!: SaveData;
 
   constructor() {
+    this.applyInitialDeviceClasses();
     this.bindStaticUiEvents();
     this.startLoadingTips();
     this.bootGame();
@@ -60,6 +81,84 @@ class BattleworldApp {
 
   private el<T extends HTMLElement = HTMLElement>(id: string): T {
     return document.getElementById(id) as T;
+  }
+
+  private applyInitialDeviceClasses(): void {
+    const layout = detectMobileLayoutInfo();
+    document.body.classList.toggle('is-touch', layout.isMobileViewport || layout.isCoarsePointer);
+    document.body.classList.toggle('is-mobile', layout.isMobileViewport);
+    document.body.classList.toggle('is-portrait', layout.isPortrait);
+    document.body.classList.toggle('is-landscape-mobile', layout.isLandscapeMobile);
+  }
+
+  private syncDeviceClasses(settings?: GameSettings, hud?: HudSnapshot | null): void {
+    const layout = detectMobileLayoutInfo();
+    const touchOn = hud ? hud.touchEnabled : layout.isMobileViewport || layout.isCoarsePointer;
+    const mobileView = hud ? hud.isMobileViewport : layout.isMobileViewport;
+    const portrait = hud ? hud.isPortrait : layout.isPortrait;
+    const landscapeMob = hud ? hud.isLandscapeMobile : layout.isLandscapeMobile;
+
+    const body = document.body;
+    body.classList.toggle('is-touch', touchOn);
+    body.classList.toggle('is-mobile', mobileView);
+    body.classList.toggle('is-portrait', portrait);
+    body.classList.toggle('is-landscape-mobile', landscapeMob);
+
+    const s = settings ?? this.game?.getSettings();
+    if (s) {
+      body.classList.toggle('layout-lefty', s.touchLayout === 'lefty');
+      body.classList.toggle('touch-scale-compact', s.touchButtonScale === 'compact');
+      body.classList.toggle('touch-scale-standard', s.touchButtonScale === 'standard');
+      body.classList.toggle('touch-scale-large', s.touchButtonScale === 'large');
+      body.classList.toggle('touch-opacity-subtle', s.touchOpacity === 'subtle');
+      body.classList.toggle('touch-opacity-standard', s.touchOpacity === 'standard');
+      body.classList.toggle('touch-opacity-solid', s.touchOpacity === 'solid');
+    }
+
+    const touchBadge = document.getElementById('menu-touch-badge');
+    if (touchBadge) {
+      touchBadge.textContent = landscapeMob
+        ? 'LANDSCAPE TOUCH MODE · READY'
+        : portrait
+          ? 'PORTRAIT & LANDSCAPE TOUCH READY'
+          : 'TOUCH CONTROLS ENABLED';
+    }
+  }
+
+  private toggleFullscreen(): void {
+    try {
+      const doc = document as Document & {
+        webkitExitFullscreen?: () => void;
+      };
+      const docEl = document.documentElement as HTMLElement & {
+        webkitRequestFullscreen?: () => Promise<void> | void;
+      };
+      if (document.fullscreenElement || (doc as unknown as { webkitFullscreenElement?: Element }).webkitFullscreenElement) {
+        if (document.exitFullscreen) void document.exitFullscreen();
+        else doc.webkitExitFullscreen?.();
+        this.showToast('Exited fullscreen', 'info');
+      } else if (docEl.requestFullscreen) {
+        void docEl.requestFullscreen()
+          .then(() => {
+            const orient = screen.orientation as (ScreenOrientation & { lock?: (o: string) => Promise<void> }) | undefined;
+            if (orient && typeof orient.lock === 'function') {
+              orient.lock('landscape').catch(() => {
+                // Optional — user may stay in portrait if preferred
+              });
+            }
+            this.showToast('Fullscreen active', 'success');
+          })
+          .catch(() => {
+            this.showToast('Fullscreen not permitted by this browser', 'info');
+          });
+      } else if (docEl.webkitRequestFullscreen) {
+        docEl.webkitRequestFullscreen();
+      } else {
+        this.showToast('On iPhone Safari, tap Share → Add to Home Screen for fullscreen', 'info');
+      }
+    } catch {
+      this.showToast('Fullscreen unavailable in this browser', 'info');
+    }
   }
 
   private bindStaticUiEvents(): void {
@@ -83,8 +182,10 @@ class BattleworldApp {
     this.el('btn-menu-career').addEventListener('click', () => this.game.openCareer());
     this.el('btn-menu-map').addEventListener('click', () => this.game.openWorldMap());
     this.el('btn-menu-settings').addEventListener('click', () => this.game.openSettings());
+    this.el('btn-mobile-fullscreen').addEventListener('click', () => this.toggleFullscreen());
 
     // HUD Quick Actions
+    this.el('btn-hud-minimap').addEventListener('click', () => this.game.openWorldMap());
     this.el('hud-btn-garage').addEventListener('click', () => {
       this.selectedGarageId = this.currentSave.equippedVehicleId;
       this.game.openGarage(this.selectedGarageId, false);
@@ -98,10 +199,14 @@ class BattleworldApp {
     this.el('hud-btn-recover').addEventListener('click', () => this.game.recoverVehicleToNearestRoad());
     this.el('hud-btn-mute').addEventListener('click', () => this.game.toggleMute());
     this.el('btn-cancel-mission').addEventListener('click', () => this.game.abortActiveMission());
+    this.el('hud-prompt').addEventListener('click', () => {
+      if (this.lastHud?.canInteract) {
+        this.game.handleEnterExitOrDealershipPublic();
+      }
+    });
 
-    // Touch Extra Buttons
-    this.el('touch-interact').addEventListener('click', () => this.game.handleEnterExitOrDealershipPublic());
-    this.el('touch-cam').addEventListener('click', () => this.game.cycleCamera());
+    // Resize / orientation change class sync
+    window.addEventListener('resize', () => this.syncDeviceClasses(this.game?.getSettings(), this.lastHud));
 
     // Pause Menu
     this.el('btn-pause-resume').addEventListener('click', () => this.game.resumePlaying());
@@ -127,6 +232,14 @@ class BattleworldApp {
         this.renderGarage();
       });
     });
+    document.querySelectorAll<HTMLButtonElement>('[data-gtab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.garageMobileTab = (btn.dataset.gtab as 'custom' | 'upgrades' | 'stats') || 'custom';
+        document.querySelectorAll('[data-gtab]').forEach((b) => b.classList.toggle('active', b === btn));
+        const pane = document.querySelector<HTMLElement>('.garage-right');
+        if (pane) pane.dataset.gactiveTab = this.garageMobileTab;
+      });
+    });
     const glbInput = this.el<HTMLInputElement>('custom-glb-input');
     glbInput.addEventListener('change', async () => {
       const file = glbInput.files?.[0];
@@ -136,7 +249,7 @@ class BattleworldApp {
       }
     });
 
-    // World Map Controls
+    // World Map Controls (including direct tap on canvas pins!)
     this.el('btn-map-close').addEventListener('click', () => this.game.closeOverlayScreen());
     this.el('btn-map-clear-route').addEventListener('click', () => {
       this.game.clearNavigationRoute();
@@ -152,6 +265,8 @@ class BattleworldApp {
         this.renderWorldMap();
       });
     });
+    const mapCanvas = this.el<HTMLCanvasElement>('worldmap-canvas');
+    mapCanvas.addEventListener('click', (e) => this.handleWorldMapCanvasTap(e, mapCanvas));
 
     // Career Controls
     this.el('btn-career-close').addEventListener('click', () => this.game.closeOverlayScreen());
@@ -185,12 +300,62 @@ class BattleworldApp {
     });
   }
 
+  private handleWorldMapCanvasTap(e: MouseEvent, canvas: HTMLCanvasElement): void {
+    if (!this.game) return;
+    const rect = canvas.getBoundingClientRect();
+    const cx = ((e.clientX - rect.left) / Math.max(1, rect.width)) * canvas.width;
+    const cy = ((e.clientY - rect.top) / Math.max(1, rect.height)) * canvas.height;
+    const mapMinX = -580;
+    const mapMaxX = 585;
+    const mapMinZ = -570;
+    const mapMaxZ = 420;
+    const toX = (wx: number) => ((wx - mapMinX) / (mapMaxX - mapMinX)) * canvas.width;
+    const toY = (wz: number) => ((wz - mapMinZ) / (mapMaxZ - mapMinZ)) * canvas.height;
+
+    let bestDistSq = 36 * 36;
+    let bestMatch: { tab: 'events' | 'stations' | 'landmarks'; id: string } | null = null;
+
+    for (const m of this.game.getMissionCatalog()) {
+      const dSq = (toX(m.startX) - cx) ** 2 + (toY(m.startZ) - cy) ** 2;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestMatch = { tab: 'events', id: m.id };
+      }
+    }
+    for (const st of SERVICE_STATIONS) {
+      const dSq = (toX(st.x) - cx) ** 2 + (toY(st.z) - cy) ** 2;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestMatch = { tab: 'stations', id: st.id };
+      }
+    }
+    for (const lm of LANDMARKS) {
+      const dSq = (toX(lm.x) - cx) ** 2 + (toY(lm.z) - cy) ** 2;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestMatch = { tab: 'landmarks', id: lm.id };
+      }
+    }
+
+    if (bestMatch) {
+      this.mapTab = bestMatch.tab;
+      this.mapSelectedId = bestMatch.id;
+      this.selectedEventHighlight = bestMatch.tab === 'events' ? bestMatch.id : undefined;
+      document.querySelectorAll<HTMLButtonElement>('[data-mtab]').forEach((b) =>
+        b.classList.toggle('active', b.dataset.mtab === bestMatch!.tab)
+      );
+      this.renderWorldMap();
+    }
+  }
+
   private startLoadingTips(): void {
+    const layout = detectMobileLayoutInfo();
+    const tips = layout.isMobileViewport || layout.isCoarsePointer ? MOBILE_TIPS : DESKTOP_TIPS;
     let idx = 0;
-    this.el('loading-tip').innerHTML = TIPS[0];
+    this.el('loading-tip').innerHTML = tips[0];
     this.tipInterval = window.setInterval(() => {
-      idx = (idx + 1) % TIPS.length;
-      this.el('loading-tip').innerHTML = TIPS[idx];
+      idx = (idx + 1) % tips.length;
+      this.el('loading-tip').innerHTML = tips[idx];
     }, 3200);
   }
 
@@ -215,6 +380,7 @@ class BattleworldApp {
         onReady: () => {
           this.stopLoadingTips();
           this.currentSave = this.game.getSaveData();
+          this.syncDeviceClasses(this.currentSave.settings, null);
           this.el('loading-screen').classList.add('hidden');
           this.applyScreenVisibility('menu');
           this.renderMenuProfile();
@@ -238,6 +404,7 @@ class BattleworldApp {
         },
         onSaveChanged: (save) => {
           this.currentSave = save;
+          this.syncDeviceClasses(save.settings, this.lastHud);
           this.renderMenuProfile();
           this.updateWalletDisplays();
         },
@@ -284,7 +451,7 @@ class BattleworldApp {
   }
 
   private renderMenuProfile(): void {
-    if (!this.currentSave) return;
+    if (!this.currentSave || !this.game) return;
     const save = this.currentSave;
     const lvl = computeCareerLevel(save.career.xp);
     const equippedSpec = this.game.getVehicleSpecs().find((v) => v.id === save.equippedVehicleId);
@@ -313,6 +480,7 @@ class BattleworldApp {
 
   private updateHud(hud: HudSnapshot): void {
     this.lastHud = hud;
+    this.syncDeviceClasses(this.game.getSettings(), hud);
     if (hud.screen !== 'playing') return;
 
     const fpsEl = this.el('hud-fps');
@@ -380,11 +548,13 @@ class BattleworldApp {
       if (hud.activeRouteTarget) {
         titleEl.textContent = `Routing to ${hud.activeRouteTarget}`;
         detailEl.textContent = 'Follow cyan GPS markers along Solara Bay roads';
-        progEl.textContent = 'PRESS M TO CHANGE ROUTE';
+        progEl.textContent = hud.touchEnabled ? 'TAP MAP TO CHANGE ROUTE' : 'PRESS M TO CHANGE ROUTE';
         barWrap.classList.add('hidden');
       } else {
         titleEl.textContent = 'Explore Solara Bay';
-        detailEl.textContent = 'Press J for Events · G for Garage · M for Map';
+        detailEl.textContent = hud.touchEnabled
+          ? 'Tap Events for Races · Map for GPS · Garage to Tune'
+          : 'Press J for Events · G for Garage · M for Map';
         progEl.textContent = hud.inCar ? `Driving ${hud.vehicleName}` : 'On Foot';
         barWrap.classList.add('hidden');
       }
@@ -399,26 +569,39 @@ class BattleworldApp {
       driftBanner.classList.add('hidden');
     }
 
-    // Prompt
-    const promptEl = this.el('hud-prompt');
+    // Tappable Prompt
+    const promptEl = this.el<HTMLButtonElement>('hud-prompt');
     if (hud.nearbyPrompt) {
       promptEl.textContent = hud.nearbyPrompt;
+      promptEl.classList.toggle('can-action', hud.canInteract);
       promptEl.classList.remove('hidden');
     } else {
       promptEl.classList.add('hidden');
     }
 
-    // Enter/Exit button label
+    // Enter/Exit button label (desktop quick row)
     this.el('hud-btn-exit').innerHTML = hud.inCar ? 'Exit Car <kbd>E</kbd>' : 'Enter Car <kbd>E</kbd>';
 
-    // Speedometer & Tachometer
-    this.el('hud-speed').textContent = hud.inCar ? `${hud.speedDisplay}` : '--';
-    this.el('hud-speed-unit').textContent = hud.inCar ? (hud.speedUnit === 'mph' ? 'MPH' : 'KM/H') : 'FOOT';
+    // Speedometer & Tachometer (Desktop Dial + Mobile Compact Telemetry Bar)
+    const speedText = hud.inCar ? `${hud.speedDisplay}` : '--';
+    const unitText = hud.inCar ? (hud.speedUnit === 'mph' ? 'MPH' : 'KM/H') : 'FOOT';
+
+    this.el('hud-speed').textContent = speedText;
+    this.el('hud-speed-unit').textContent = unitText;
     this.el('hud-trans-mode').textContent = hud.inCar
       ? this.game.getSettings().transmission.toUpperCase().slice(0, 3)
       : 'WALK';
     this.el('hud-gear').textContent = hud.gearLabel;
     this.el('hud-veh-name').textContent = hud.inCar ? hud.vehicleName : 'On Foot · Solara Bay';
+
+    // Mobile Compact Horizontal Telemetry Bar
+    this.el('hud-mob-speed').textContent = speedText;
+    this.el('hud-mob-unit').textContent = unitText;
+    this.el('hud-mob-gear').textContent = hud.gearLabel;
+    const mobDrift = this.el('hud-mob-drift');
+    mobDrift.classList.toggle('hidden', !hud.isDrifting);
+    const mobBoost = this.el('hud-mob-boost');
+    mobBoost.classList.toggle('hidden', !hud.isBoosting);
 
     const driftFlag = this.el('hud-drift-flag');
     driftFlag.classList.toggle('hidden', !hud.isDrifting);
@@ -433,27 +616,37 @@ class BattleworldApp {
     rpmArc.style.stroke = rpmRatio > 0.88 ? '#ff3b5c' : hud.isBoosting ? '#00e5ff' : '#38bdf8';
 
     const condFill = this.el('hud-condition-fill');
+    const mobCondFill = this.el('hud-mob-cond-fill');
     condFill.style.width = `${hud.condition}%`;
+    mobCondFill.style.width = `${hud.condition}%`;
     condFill.classList.toggle('warn', hud.condition < 55 && hud.condition >= 28);
     condFill.classList.toggle('crit', hud.condition < 28);
+    mobCondFill.classList.toggle('warn', hud.condition < 55 && hud.condition >= 28);
+    mobCondFill.classList.toggle('crit', hud.condition < 28);
     this.el('hud-condition-num').textContent = `${hud.condition}%`;
 
-    this.el('hud-nitro-fill').style.width = `${hud.nitro}%`;
+    const nitroFill = this.el('hud-nitro-fill');
+    const mobNitroFill = this.el('hud-mob-nitro-fill');
+    nitroFill.style.width = `${hud.nitro}%`;
+    mobNitroFill.style.width = `${hud.nitro}%`;
     this.el('hud-nitro-num').textContent = `${hud.nitro}%`;
 
-    // Touch controls visibility
+    // Touch Controls Visibility & Live Multi-Touch Context (Zero inline bottom/transform hacks!)
     const touchEl = this.el('touch-controls');
     const showTouch = hud.touchEnabled && hud.screen === 'playing';
     touchEl.classList.toggle('hidden', !showTouch);
+
     if (showTouch) {
-      this.el('hud-bottom-left').classList.add('hidden');
-      this.el('hud-speedo').style.bottom = '82px';
-      this.el('hud-speedo').style.transform = 'scale(0.82)';
-      this.el('hud-speedo').style.transformOrigin = 'bottom right';
-    } else {
-      this.el('hud-bottom-left').classList.toggle('hidden', hud.simplifiedHud);
-      this.el('hud-speedo').style.bottom = '';
-      this.el('hud-speedo').style.transform = '';
+      const interactShortLabel = hud.interactActionLabel ?? (hud.inCar ? 'EXIT' : 'ENTER');
+      this.game.syncTouchContext({
+        inCar: hud.inCar,
+        canInteract: hud.canInteract || !hud.inCar,
+        interactShortLabel,
+        nitroPct: hud.nitro,
+        autoThrottle: hud.touchAutoThrottle,
+        steeringMode: hud.touchSteeringMode,
+        isManualTransmission: this.game.getSettings().transmission === 'manual',
+      });
     }
   }
 
@@ -542,6 +735,8 @@ class BattleworldApp {
       `;
       btn.addEventListener('click', () => {
         this.selectedGarageId = spec.id;
+        if (!owned) this.garageMobileTab = 'stats';
+        this.syncGarageMobileTabUi();
         this.game.selectShowroomVehicle(spec.id);
         this.renderGarage();
       });
@@ -557,14 +752,12 @@ class BattleworldApp {
     const effective = this.game.getShowroomEffectiveStats(spec.id);
     const lvl = computeCareerLevel(save.career.xp).level;
 
-    // Info
     this.el('garage-selected-info').innerHTML = `
       <div class="bw-kicker">${spec.brand} · ${spec.category.toUpperCase()}</div>
       <h3>${spec.name}</h3>
       <div class="garage-car-sub">${spec.vehicleClass} · ${spec.physics.isAWD ? 'AWD' : 'RWD'} · ${spec.physics.maxSpeedKmh} km/h base · ${spec.physics.redlineRpm} RPM</div>
     `;
 
-    // Stat bars
     const statRows: [string, number, number][] = [
       ['Top Speed', effective.maxSpeed, spec.maxSpeed],
       ['Accel', effective.accel, spec.accel],
@@ -584,7 +777,6 @@ class BattleworldApp {
       )
       .join('');
 
-    // Customization (Paint & Wheels)
     const customSection = this.el('garage-custom-section');
     if (owned) {
       const paints = this.game.getPaintSwatches();
@@ -635,7 +827,6 @@ class BattleworldApp {
       `;
     }
 
-    // Performance Upgrades
     const upgSection = this.el('garage-upgrade-section');
     if (owned) {
       const defs = this.game.getUpgradeDefs();
@@ -679,7 +870,6 @@ class BattleworldApp {
       upgSection.innerHTML = '';
     }
 
-    // Footer actions
     const footer = this.el('garage-action-footer');
     if (owned) {
       footer.innerHTML = `
@@ -709,6 +899,15 @@ class BattleworldApp {
         if (!res.ok && res.reason) this.showToast(res.reason, 'warn');
       });
     }
+    this.syncGarageMobileTabUi();
+  }
+
+  private syncGarageMobileTabUi(): void {
+    document.querySelectorAll<HTMLButtonElement>('[data-gtab]').forEach((b) =>
+      b.classList.toggle('active', b.dataset.gtab === this.garageMobileTab)
+    );
+    const pane = document.querySelector<HTMLElement>('.garage-right');
+    if (pane) pane.dataset.gactiveTab = this.garageMobileTab;
   }
 
   // ==================== WORLD MAP ====================
@@ -1028,8 +1227,63 @@ class BattleworldApp {
       body.innerHTML = `
         <div class="setting-row">
           <div class="setting-label">
+            <span class="setting-name">Mobile Touch Controls</span>
+            <span class="setting-desc">Auto-detect phones/tablets, force on anytime, or hide</span>
+          </div>
+          <div class="setting-control">
+            <button class="seg-btn ${s.touchControlsMode === 'auto' ? 'active' : ''}" data-tctrl="auto">AUTO</button>
+            <button class="seg-btn ${s.touchControlsMode === 'on' ? 'active' : ''}" data-tctrl="on">ALWAYS ON</button>
+            <button class="seg-btn ${s.touchControlsMode === 'off' ? 'active' : ''}" data-tctrl="off">OFF</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label">
+            <span class="setting-name">Touch Steering Input</span>
+            <span class="setting-desc">Smooth proportional analog steering wheel or tactile arrow buttons</span>
+          </div>
+          <div class="setting-control">
+            <button class="seg-btn ${s.touchSteeringMode === 'wheel' ? 'active' : ''}" data-tsteer="wheel">ANALOG WHEEL</button>
+            <button class="seg-btn ${s.touchSteeringMode === 'buttons' ? 'active' : ''}" data-tsteer="buttons">ARROWS</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label">
+            <span class="setting-name">Auto-Gas Cruise &amp; Haptics</span>
+            <span class="setting-desc">Automatic throttle while steering + subtle vibration feedback</span>
+          </div>
+          <div class="setting-control">
+            <button id="set-autogas" class="seg-btn ${s.touchAutoThrottle ? 'active' : ''}">${s.touchAutoThrottle ? 'AUTO-GAS ON' : 'AUTO-GAS OFF'}</button>
+            <button id="set-haptic" class="seg-btn ${s.hapticFeedback ? 'active' : ''}" style="margin-left:6px;">${s.hapticFeedback ? 'HAPTICS ON' : 'HAPTICS OFF'}</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label">
+            <span class="setting-name">Touch Handedness &amp; Button Size</span>
+            <span class="setting-desc">Swap steering/pedals for left-handed driving and adjust thumb pad size</span>
+          </div>
+          <div class="setting-control">
+            <button class="seg-btn ${s.touchLayout === 'standard' ? 'active' : ''}" data-tlayout="standard">RIGHT PEDALS</button>
+            <button class="seg-btn ${s.touchLayout === 'lefty' ? 'active' : ''}" data-tlayout="lefty">LEFT-HANDED</button>
+            <button class="seg-btn ${s.touchButtonScale === 'compact' ? 'active' : ''}" data-tscale="compact" style="margin-left:6px;">S</button>
+            <button class="seg-btn ${s.touchButtonScale === 'standard' ? 'active' : ''}" data-tscale="standard">M</button>
+            <button class="seg-btn ${s.touchButtonScale === 'large' ? 'active' : ''}" data-tscale="large">L</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label">
+            <span class="setting-name">Touch Control Opacity</span>
+            <span class="setting-desc">Adjust transparency of driving thumb buttons over the road</span>
+          </div>
+          <div class="setting-control">
+            <button class="seg-btn ${s.touchOpacity === 'subtle' ? 'active' : ''}" data-topac="subtle">SUBTLE</button>
+            <button class="seg-btn ${s.touchOpacity === 'standard' ? 'active' : ''}" data-topac="standard">STANDARD</button>
+            <button class="seg-btn ${s.touchOpacity === 'solid' ? 'active' : ''}" data-topac="solid">SOLID</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label">
             <span class="setting-name">Transmission Mode</span>
-            <span class="setting-desc">Automatic shifting or Manual (Shift Up / Shift Down)</span>
+            <span class="setting-desc">Automatic shifting or Manual (touch −/+ buttons or E/Q keys)</span>
           </div>
           <div class="setting-control">
             <button class="seg-btn ${s.transmission === 'automatic' ? 'active' : ''}" data-trans="automatic">AUTOMATIC</button>
@@ -1049,7 +1303,7 @@ class BattleworldApp {
         <div class="setting-row">
           <div class="setting-label">
             <span class="setting-name">Steering &amp; Camera Sensitivity</span>
-            <span class="setting-desc">Fine-tune turn response and mouse/gamepad orbit speed</span>
+            <span class="setting-desc">Fine-tune turn response and swipe/mouse camera orbit speed</span>
           </div>
           <div class="setting-control">
             <span style="font-size:11px;color:var(--text-muted);">Steer</span>
@@ -1072,6 +1326,45 @@ class BattleworldApp {
           </div>
         </div>
       `;
+
+      body.querySelectorAll<HTMLButtonElement>('[data-tctrl]').forEach((b) => {
+        b.addEventListener('click', () => {
+          update({ touchControlsMode: b.dataset.tctrl as TouchControlsMode });
+          this.renderSettings();
+        });
+      });
+      body.querySelectorAll<HTMLButtonElement>('[data-tsteer]').forEach((b) => {
+        b.addEventListener('click', () => {
+          update({ touchSteeringMode: b.dataset.tsteer as TouchSteeringMode });
+          this.renderSettings();
+        });
+      });
+      body.querySelectorAll<HTMLButtonElement>('[data-tlayout]').forEach((b) => {
+        b.addEventListener('click', () => {
+          update({ touchLayout: b.dataset.tlayout as TouchLayoutMode });
+          this.renderSettings();
+        });
+      });
+      body.querySelectorAll<HTMLButtonElement>('[data-tscale]').forEach((b) => {
+        b.addEventListener('click', () => {
+          update({ touchButtonScale: b.dataset.tscale as TouchButtonScale });
+          this.renderSettings();
+        });
+      });
+      body.querySelectorAll<HTMLButtonElement>('[data-topac]').forEach((b) => {
+        b.addEventListener('click', () => {
+          update({ touchOpacity: b.dataset.topac as TouchOpacity });
+          this.renderSettings();
+        });
+      });
+      this.el('set-autogas').addEventListener('click', () => {
+        update({ touchAutoThrottle: !s.touchAutoThrottle });
+        this.renderSettings();
+      });
+      this.el('set-haptic').addEventListener('click', () => {
+        update({ hapticFeedback: !s.hapticFeedback });
+        this.renderSettings();
+      });
       body.querySelectorAll<HTMLButtonElement>('[data-trans]').forEach((b) => {
         b.addEventListener('click', () => {
           update({ transmission: b.dataset.trans as GameSettings['transmission'] });
@@ -1230,8 +1523,17 @@ class BattleworldApp {
             <span class="setting-desc">Auto-saved safely on events, upgrades, landmarks, and every few seconds while driving</span>
           </div>
           <div class="setting-control">
-            <span class="setting-val" style="min-width:170px;color:#cbd5e1;">Last saved: ${updatedStr}</span>
+            <span class="setting-val" style="min-width:150px;color:#cbd5e1;">Last saved: ${updatedStr}</span>
             <button id="set-save-now" class="bw-btn primary">Save Now</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label">
+            <span class="setting-name">Mobile Fullscreen</span>
+            <span class="setting-desc">Expand game to full viewport (locks landscape where supported)</span>
+          </div>
+          <div class="setting-control">
+            <button id="set-fullscreen" class="bw-btn">Toggle Fullscreen</button>
           </div>
         </div>
         <div class="setting-row">
@@ -1248,6 +1550,7 @@ class BattleworldApp {
         this.game.saveNowManual();
         this.renderSettings();
       });
+      this.el('set-fullscreen').addEventListener('click', () => this.toggleFullscreen());
       this.el('set-reset-save').addEventListener('click', () => {
         const btn = this.el('set-reset-save');
         if (btn.dataset.confirm !== '1') {

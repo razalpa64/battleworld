@@ -24,6 +24,7 @@ export class CameraRig {
   public sensitivity = 1.0;
   public shakeScale = 0.85;
   private shakeAmount = 0;
+  private manualOrbitTimer = 0;
   private camLookPos = new THREE.Vector3();
   private initialized = false;
   private justSnapped = false;
@@ -82,6 +83,7 @@ export class CameraRig {
     const sens = 0.0045 * this.sensitivity;
     this.camYaw -= dx * sens;
     this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * sens * 0.8, -0.06, 0.88);
+    this.manualOrbitTimer = 1.8;
   }
 
   isPointInsideBuilding(x: number, y: number, z: number): boolean {
@@ -234,10 +236,15 @@ export class CameraRig {
       return;
     }
 
+    const isPortraitAspect = camera.aspect < 0.85;
+    if (this.manualOrbitTimer > 0) {
+      this.manualOrbitTimer = Math.max(0, this.manualOrbitTimer - dt);
+    }
+
     // Cinematic / Garage Showcase Orbit
     if ((mode === 'Cinematic' && inCar) || isParkedShowcase) {
       this.camYaw += dt * 0.36;
-    } else if (inCar) {
+    } else if (inCar && this.manualOrbitTimer <= 0) {
       let diff = heading - this.camYaw;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
@@ -248,8 +255,8 @@ export class CameraRig {
     const isCine = mode === 'Cinematic' && inCar;
     const speedPull = inCar && !isCine ? Math.min(1.45, Math.abs(speedMps) * 0.024) + (isBoosting ? 0.7 : 0) : 0;
     const gOffset = inCar && !isCine ? THREE.MathUtils.clamp(longG * 0.42, -0.55, 0.9) : 0;
-    const dist = !inCar ? 4.9 : isCine ? 7.8 : 6.6 + speedPull + gOffset;
-    const height = !inCar ? 2.15 : isCine ? 2.05 : 1.65 + measuredH * 0.44 + Math.sin(this.camPitch) * 2.1;
+    const dist = !inCar ? 4.9 : isCine ? 7.8 : (isPortraitAspect ? 7.4 : 6.6) + speedPull + gOffset;
+    const height = !inCar ? 2.15 : isCine ? 2.05 : (isPortraitAspect ? 1.95 : 1.65) + measuredH * 0.44 + Math.sin(this.camPitch) * 2.1;
 
     this.desiredPos.set(
       targetPos.x - Math.sin(this.camYaw) * Math.cos(this.camPitch * 0.45) * dist,
@@ -280,7 +287,7 @@ export class CameraRig {
     this.camLookPos.lerp(this.desiredLook, 1 - Math.exp(-dt * 15));
     camera.lookAt(this.camLookPos);
 
-    const baseFov = isCine ? 52 : 60 + Math.min(18, Math.abs(speedMps) * 0.22) + (isBoosting ? 5.5 : 0);
+    const baseFov = isCine ? (isPortraitAspect ? 62 : 52) : (isPortraitAspect ? 72 : 60) + Math.min(18, Math.abs(speedMps) * 0.22) + (isBoosting ? 5.5 : 0);
     const nextFov = camera.fov + (baseFov - camera.fov) * (1 - Math.exp(-dt * 6.5));
     if (Math.abs(nextFov - camera.fov) > 0.05) {
       camera.fov = nextFov;

@@ -2,6 +2,11 @@ export type GraphicsPreset = 'low' | 'medium' | 'high' | 'ultra';
 export type SpeedUnit = 'kmh' | 'mph';
 export type TransmissionMode = 'automatic' | 'manual';
 export type FrameRateLimit = 0 | 30 | 60 | 120;
+export type TouchControlsMode = 'auto' | 'on' | 'off';
+export type TouchSteeringMode = 'wheel' | 'buttons';
+export type TouchLayoutMode = 'standard' | 'lefty';
+export type TouchButtonScale = 'compact' | 'standard' | 'large';
+export type TouchOpacity = 'subtle' | 'standard' | 'solid';
 
 export interface PresetValues {
   resolutionScale: number;
@@ -128,6 +133,13 @@ export interface GameSettings {
   effectsVolume: number; // 0..1
   ambienceVolume: number; // 0..1
   muted: boolean;
+  touchControlsMode: TouchControlsMode;
+  touchSteeringMode: TouchSteeringMode;
+  touchAutoThrottle: boolean;
+  touchLayout: TouchLayoutMode;
+  touchButtonScale: TouchButtonScale;
+  touchOpacity: TouchOpacity;
+  hapticFeedback: boolean;
 }
 
 export const DEFAULT_SETTINGS: GameSettings = {
@@ -156,16 +168,89 @@ export const DEFAULT_SETTINGS: GameSettings = {
   effectsVolume: 0.78,
   ambienceVolume: 0.62,
   muted: false,
+  touchControlsMode: 'auto',
+  touchSteeringMode: 'wheel',
+  touchAutoThrottle: false,
+  touchLayout: 'standard',
+  touchButtonScale: 'standard',
+  touchOpacity: 'standard',
+  hapticFeedback: true,
 };
+
+export interface MobileLayoutInfo {
+  hasTouchHardware: boolean;
+  isCoarsePointer: boolean;
+  isMobileViewport: boolean;
+  isPortrait: boolean;
+  isLandscapeMobile: boolean;
+}
+
+export function detectMobileLayoutInfo(): MobileLayoutInfo {
+  if (typeof window === 'undefined') {
+    return {
+      hasTouchHardware: false,
+      isCoarsePointer: false,
+      isMobileViewport: false,
+      isPortrait: false,
+      isLandscapeMobile: false,
+    };
+  }
+  const w = window.innerWidth || 1280;
+  const h = window.innerHeight || 720;
+  const nav = typeof navigator !== 'undefined' ? navigator : undefined;
+  const hasTouchHardware = Boolean(
+    (nav && typeof nav.maxTouchPoints === 'number' && nav.maxTouchPoints > 0) ||
+      'ontouchstart' in window ||
+      (typeof window.matchMedia === 'function' && window.matchMedia('(any-pointer: coarse)').matches)
+  );
+  const isCoarsePointer =
+    typeof window.matchMedia === 'function' ? window.matchMedia('(pointer: coarse)').matches : hasTouchHardware;
+  const isPortrait = h > w;
+  const shortSide = Math.min(w, h);
+  const longSide = Math.max(w, h);
+  const isLandscapeMobile = w > h && h <= 540 && (hasTouchHardware || isCoarsePointer);
+  const isMobileViewport =
+    isLandscapeMobile ||
+    (hasTouchHardware && (w <= 1180 || longSide <= 1366)) ||
+    (shortSide <= 600 && (hasTouchHardware || isCoarsePointer));
+
+  return {
+    hasTouchHardware,
+    isCoarsePointer,
+    isMobileViewport,
+    isPortrait,
+    isLandscapeMobile,
+  };
+}
+
+export function detectTouchDevice(): boolean {
+  const info = detectMobileLayoutInfo();
+  return info.hasTouchHardware || info.isCoarsePointer;
+}
+
+export function shouldEnableTouchControls(
+  mode: TouchControlsMode,
+  layout: MobileLayoutInfo = detectMobileLayoutInfo(),
+  touchSeenThisSession = false
+): boolean {
+  if (mode === 'on') return true;
+  if (mode === 'off') return false;
+  return layout.isMobileViewport || layout.isCoarsePointer || touchSeenThisSession;
+}
 
 export function detectRecommendedPreset(): GraphicsPreset {
   if (typeof window === 'undefined') return 'high';
+  const info = detectMobileLayoutInfo();
   const nav = navigator as Navigator & { deviceMemory?: number };
-  const isTouch = 'ontouchstart' in window || navigator.maxTouchPoints > 1;
   const cores = navigator.hardwareConcurrency ?? 4;
   const mem = nav.deviceMemory ?? 8;
-  const smallScreen = Math.min(window.innerWidth, window.innerHeight) < 540;
-  if (isTouch && smallScreen) return 'low';
+  if (info.isLandscapeMobile) {
+    return cores >= 6 && mem >= 4 ? 'medium' : 'low';
+  }
+  if (info.hasTouchHardware && info.isMobileViewport) {
+    if (cores >= 8 && mem >= 6 && Math.min(window.innerWidth, window.innerHeight) >= 700) return 'medium';
+    return 'low';
+  }
   if (cores <= 4 || mem <= 4) return 'medium';
   return 'high';
 }
@@ -239,10 +324,13 @@ export function resolveGraphicsConfig(
     Math.min(1.35, p.trafficDensity * settings.trafficDensityScale)
   );
 
+  const mobileInfo = detectMobileLayoutInfo();
+  const mobileDprCap = mobileInfo.isMobileViewport && (mobileInfo.hasTouchHardware || mobileInfo.isCoarsePointer) ? 1.35 : p.maxDpr;
+
   return {
     preset: settings.graphicsPreset,
     effectiveResolutionScale,
-    maxDpr: p.maxDpr,
+    maxDpr: Math.min(p.maxDpr, mobileDprCap),
     shadowsEnabled,
     shadowMapSize,
     shadowDistance: Math.max(40, p.shadowDistance * (settings.shadowQuality === 'high' ? 1.25 : settings.shadowQuality === 'low' ? 0.72 : 1.0)),
@@ -298,5 +386,12 @@ export function sanitizeSettings(raw: unknown): GameSettings {
     effectsVolume: clamp(r.effectsVolume, 0, 1, base.effectsVolume),
     ambienceVolume: clamp(r.ambienceVolume, 0, 1, base.ambienceVolume),
     muted: typeof r.muted === 'boolean' ? r.muted : base.muted,
+    touchControlsMode: oneOf(r.touchControlsMode, ['auto', 'on', 'off'] as const, base.touchControlsMode),
+    touchSteeringMode: oneOf(r.touchSteeringMode, ['wheel', 'buttons'] as const, base.touchSteeringMode),
+    touchAutoThrottle: typeof r.touchAutoThrottle === 'boolean' ? r.touchAutoThrottle : base.touchAutoThrottle,
+    touchLayout: oneOf(r.touchLayout, ['standard', 'lefty'] as const, base.touchLayout),
+    touchButtonScale: oneOf(r.touchButtonScale, ['compact', 'standard', 'large'] as const, base.touchButtonScale),
+    touchOpacity: oneOf(r.touchOpacity, ['subtle', 'standard', 'solid'] as const, base.touchOpacity),
+    hapticFeedback: typeof r.hapticFeedback === 'boolean' ? r.hapticFeedback : base.hapticFeedback,
   };
 }

@@ -3,6 +3,9 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="theme-color" content="#060b14" />
     <meta name="description" content="BATTLEWORLD — Solara Bay Open-World 3D Driving Experience" />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23060b14'/%3E%3Cpath d='M12 18h22c9 0 15 4 15 12 0 5-3 8-7 10 5 1 8 5 8 11 0 9-7 14-17 14H12V18zm12 10v9h9c3 0 5-2 5-4.5S36 28 33 28h-9zm0 18v9h10c4 0 6-2 6-4.5S38 46 34 46H24z' fill='%2300e5ff'/%3E%3C/svg%3E" />
@@ -14,10 +17,14 @@
         width: 100%;
         height: 100%;
         overflow: hidden;
+        overscroll-behavior: none;
         background: #060b14;
         color: #f1f5f9;
         font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
         -webkit-font-smoothing: antialiased;
+        -webkit-user-select: none;
+        user-select: none;
+        -webkit-touch-callout: none;
       }
       .hidden { display: none !important; }
     </style>
@@ -41,7 +48,7 @@
         </div>
 
         <div id="loading-tip" class="loading-tip">
-          Hold <b>Space</b> while turning to initiate controlled drifts and earn bonus credits.
+          Hold Space while turning to initiate controlled drifts and earn bonus credits.
         </div>
 
         <div class="loading-progress-box">
@@ -93,7 +100,7 @@
 
         <main class="menu-nav-panel">
           <div class="menu-hero-copy">
-            <div class="hero-pill">4 CONNECTED DISTRICTS · DYNAMIC CLIMATE · 11 VEHICLES</div>
+            <div class="hero-pill">4 DISTRICTS · DYNAMIC CLIMATE · 11 VEHICLES</div>
             <p class="hero-desc">
               Cruise Aurora Bay Downtown, cross Bayview Arch Bridge to Solaris Pier, drift through Palm Heights, and climb Sierra Crest Pass.
             </p>
@@ -119,22 +126,34 @@
 
           <nav class="menu-grid" aria-label="Main Navigation">
             <button id="btn-menu-garage" class="menu-tile">
-              <span class="tile-tag">FLEET &amp; DEALER</span>
+              <span class="tile-head">
+                <span class="tile-ico" aria-hidden="true">🏎️</span>
+                <span class="tile-tag">FLEET &amp; DEALER</span>
+              </span>
               <span class="tile-title">GARAGE</span>
               <span id="menu-garage-sub" class="tile-sub">3 Owned · Paint &amp; Upgrades</span>
             </button>
             <button id="btn-menu-career" class="menu-tile">
-              <span class="tile-tag">EVENTS &amp; REWARDS</span>
+              <span class="tile-head">
+                <span class="tile-ico" aria-hidden="true">🏆</span>
+                <span class="tile-tag">EVENTS &amp; REWARDS</span>
+              </span>
               <span class="tile-title">CAREER</span>
               <span id="menu-career-sub" class="tile-sub">8 Events · Races &amp; Drift</span>
             </button>
             <button id="btn-menu-map" class="menu-tile">
-              <span class="tile-tag">SOLARA BAY</span>
+              <span class="tile-head">
+                <span class="tile-ico" aria-hidden="true">🗺️</span>
+                <span class="tile-tag">SOLARA BAY</span>
+              </span>
               <span class="tile-title">WORLD MAP</span>
               <span id="menu-map-sub" class="tile-sub">8 Landmarks · 4 Districts</span>
             </button>
             <button id="btn-menu-settings" class="menu-tile">
-              <span class="tile-tag">PREFERENCES</span>
+              <span class="tile-head">
+                <span class="tile-ico" aria-hidden="true">⚙️</span>
+                <span class="tile-tag">PREFERENCES</span>
+              </span>
               <span class="tile-title">SETTINGS</span>
               <span id="menu-settings-sub" class="tile-sub">Graphics · Audio · Controls</span>
             </button>
@@ -142,7 +161,7 @@
         </main>
 
         <footer class="menu-footer">
-          <div class="menu-keys">
+          <div class="menu-keys desktop-only">
             <span><kbd>WASD</kbd> Drive</span>
             <span><kbd>SPACE</kbd> Drift</span>
             <span><kbd>SHIFT</kbd> Nitro</span>
@@ -150,6 +169,10 @@
             <span><kbd>E</kbd> Enter/Exit</span>
             <span><kbd>M</kbd> Map</span>
             <span><kbd>F3</kbd> Telemetry</span>
+          </div>
+          <div class="menu-mobile-bar mobile-only">
+            <span id="menu-touch-badge" class="menu-touch-pill">TOUCH CONTROLS · PORTRAIT &amp; LANDSCAPE</span>
+            <button id="btn-mobile-fullscreen" class="hud-chip fullscreen-chip" type="button">⛶ Fullscreen</button>
           </div>
           <div id="menu-live-status" class="menu-live-status">
             <span class="live-dot"></span>
@@ -161,12 +184,13 @@
 
     <!-- In-Game Driving HUD -->
     <div id="hud" class="hud hidden">
-      <!-- Top Left: Minimap & District Info -->
-      <div class="hud-top-left hud-panel">
-        <div class="minimap-wrap">
+      <!-- Top Left: Tappable Minimap & District Info -->
+      <div id="hud-top-left" class="hud-top-left hud-panel">
+        <button id="btn-hud-minimap" class="minimap-wrap" type="button" aria-label="Open Solara Bay World Map">
           <canvas id="minimap-canvas" width="160" height="160"></canvas>
           <div class="minimap-north">N</div>
-        </div>
+          <span class="minimap-map-tag">MAP</span>
+        </button>
         <div class="district-meta">
           <div id="hud-district" class="district-name">AURORA BAY DOWNTOWN</div>
           <div class="district-sub">
@@ -184,7 +208,7 @@
           <div class="mission-header">
             <span id="hud-mission-badge" class="mission-badge">FREE ROAM</span>
             <span id="hud-mission-timer" class="mission-timer"></span>
-            <button id="btn-cancel-mission" class="mission-cancel hidden" title="Cancel Event">✕</button>
+            <button id="btn-cancel-mission" class="mission-cancel hidden" title="Cancel Event" aria-label="Cancel Event">✕</button>
           </div>
           <div id="hud-mission-title" class="mission-title">Explore Solara Bay</div>
           <div id="hud-mission-detail" class="mission-detail">Press J for Events · G for Garage · M for Map</div>
@@ -217,18 +241,18 @@
           </div>
         </div>
         <div class="hud-quick-bar">
-          <button id="hud-btn-garage" class="hud-chip">Garage <kbd>G</kbd></button>
-          <button id="hud-btn-career" class="hud-chip">Events <kbd>J</kbd></button>
-          <button id="hud-btn-map" class="hud-chip">Map <kbd>M</kbd></button>
-          <button id="hud-btn-save" class="hud-chip">Save</button>
-          <button id="hud-btn-pause" class="hud-chip accent">Pause <kbd>ESC</kbd></button>
+          <button id="hud-btn-map" class="hud-chip"><span class="chip-ico mobile-only">🗺️</span><span>Map</span><kbd class="desktop-only">M</kbd></button>
+          <button id="hud-btn-career" class="hud-chip"><span class="chip-ico mobile-only">🏁</span><span>Events</span><kbd class="desktop-only">J</kbd></button>
+          <button id="hud-btn-garage" class="hud-chip"><span class="chip-ico mobile-only">🔧</span><span>Garage</span><kbd class="desktop-only">G</kbd></button>
+          <button id="hud-btn-save" class="hud-chip desktop-only"><span>Save</span></button>
+          <button id="hud-btn-pause" class="hud-chip accent"><span class="chip-ico mobile-only">⏸</span><span>Pause</span><kbd class="desktop-only">ESC</kbd></button>
         </div>
       </div>
 
-      <!-- Context Interaction Prompt -->
-      <div id="hud-prompt" class="hud-panel hud-prompt hidden"></div>
+      <!-- Tappable Context Interaction Prompt -->
+      <button id="hud-prompt" type="button" class="hud-panel hud-prompt hidden"></button>
 
-      <!-- Bottom Left: Controls & Quick Actions -->
+      <!-- Bottom Left: Desktop Quick Controls & Hints -->
       <div id="hud-bottom-left" class="hud-bottom-left">
         <div class="hud-quick-row">
           <button id="hud-btn-cam" class="hud-chip">Cam <kbd>C</kbd></button>
@@ -245,28 +269,30 @@
         </div>
       </div>
 
-      <!-- Bottom Right: Precision Tachometer & Speedometer Cluster -->
+      <!-- Speedometer Cluster (Desktop Circular Dial + Mobile Compact Bar) -->
       <div id="hud-speedo" class="speedo-cluster">
-        <svg class="tacho-svg" viewBox="0 0 220 220" aria-hidden="true">
-          <circle class="tacho-outer" cx="110" cy="110" r="96" />
-          <circle class="tacho-track" cx="110" cy="110" r="86" stroke-dasharray="405 540" stroke-dashoffset="0" />
-          <circle id="hud-rpm-arc" class="tacho-arc" cx="110" cy="110" r="86" stroke-dasharray="405 540" stroke-dashoffset="405" />
-        </svg>
-        <div class="speedo-inner">
-          <div class="veh-telemetry-flags">
-            <span id="hud-gear" class="gear-pill">1</span>
-            <span id="hud-drift-flag" class="flag-pill drift hidden">DRIFT</span>
-            <span id="hud-boost-flag" class="flag-pill boost hidden">NITRO</span>
+        <div class="speedo-dial-wrap">
+          <svg class="tacho-svg" viewBox="0 0 220 220" aria-hidden="true">
+            <circle class="tacho-outer" cx="110" cy="110" r="96" />
+            <circle class="tacho-track" cx="110" cy="110" r="86" stroke-dasharray="405 540" stroke-dashoffset="0" />
+            <circle id="hud-rpm-arc" class="tacho-arc" cx="110" cy="110" r="86" stroke-dasharray="405 540" stroke-dashoffset="405" />
+          </svg>
+          <div class="speedo-inner">
+            <div class="veh-telemetry-flags">
+              <span id="hud-gear" class="gear-pill">1</span>
+              <span id="hud-drift-flag" class="flag-pill drift hidden">DRIFT</span>
+              <span id="hud-boost-flag" class="flag-pill boost hidden">NITRO</span>
+            </div>
+            <div id="hud-speed" class="speed-value">0</div>
+            <div class="speed-unit-row">
+              <span id="hud-speed-unit">KM/H</span>
+              <span class="sep">·</span>
+              <span id="hud-trans-mode">AUTO</span>
+            </div>
+            <div id="hud-veh-name" class="speedo-car">Veloce V8 Strada</div>
           </div>
-          <div id="hud-speed" class="speed-value">0</div>
-          <div class="speed-unit-row">
-            <span id="hud-speed-unit">KM/H</span>
-            <span class="sep">·</span>
-            <span id="hud-trans-mode">AUTO</span>
-          </div>
-          <div id="hud-veh-name" class="speedo-car">Veloce V8 Strada</div>
         </div>
-        <div class="speedo-bars hud-panel">
+        <div class="speedo-bars hud-panel desktop-only">
           <div class="mini-bar-row">
             <span class="mb-lbl">BODY</span>
             <div class="mb-track"><div id="hud-condition-fill" class="mb-fill cond"></div></div>
@@ -278,23 +304,114 @@
             <span id="hud-nitro-num" class="mb-val">100%</span>
           </div>
         </div>
+
+        <!-- Mobile Compact Horizontal Telemetry Bar (Zero Overlap!) -->
+        <div class="mobile-telemetry-bar hud-panel mobile-only">
+          <div class="mtb-speed-block">
+            <span id="hud-mob-gear" class="gear-pill sm">1</span>
+            <div class="mtb-num-wrap">
+              <span id="hud-mob-speed" class="mtb-speed">0</span>
+              <span id="hud-mob-unit" class="mtb-unit">KM/H</span>
+            </div>
+          </div>
+          <div class="mtb-bars">
+            <div class="mtb-bar-line">
+              <span class="mb-lbl">NOS</span>
+              <div class="mb-track"><div id="hud-mob-nitro-fill" class="mb-fill nos"></div></div>
+            </div>
+            <div class="mtb-bar-line">
+              <span class="mb-lbl">BODY</span>
+              <div class="mb-track"><div id="hud-mob-cond-fill" class="mb-fill cond"></div></div>
+            </div>
+          </div>
+          <div class="mtb-flags">
+            <span id="hud-mob-drift" class="flag-pill drift hidden">DRIFT</span>
+            <span id="hud-mob-boost" class="flag-pill boost hidden">NOS</span>
+          </div>
+        </div>
       </div>
 
-      <!-- Touch Driving Controls (Mobile / Tablet) -->
-      <div id="touch-controls" class="touch-controls hidden">
-        <div class="touch-cluster-left">
-          <button id="touch-left" class="t-btn t-steer" aria-label="Steer Left">◀</button>
-          <button id="touch-right" class="t-btn t-steer" aria-label="Steer Right">▶</button>
+      <!-- Smart Mobile / Multi-Touch Driving & On-Foot Controls -->
+      <div id="touch-controls" class="touch-controls hidden mode-wheel">
+        <!-- Slim Utility Strip (100% of driving actions in 1 tap!) -->
+        <div id="touch-utility-bar" class="touch-utility-bar">
+          <button id="touch-autogas" class="t-pill t-autogas" type="button" aria-pressed="false">AUTO GAS</button>
+          <button id="touch-cam" class="t-pill" type="button">CAM</button>
+          <button id="touch-interact" class="t-pill t-interact-pill" type="button">
+            <span id="touch-interact-label">EXIT</span>
+          </button>
+          <button id="touch-reset" class="t-pill" type="button">RESET</button>
+          <button id="touch-lights" class="t-pill" type="button">LIGHTS</button>
+          <button id="touch-horn" class="t-pill" type="button">HORN</button>
         </div>
-        <div class="touch-cluster-center">
-          <button id="touch-interact" class="t-btn t-mini">USE</button>
-          <button id="touch-cam" class="t-btn t-mini">CAM</button>
+
+        <!-- Optional Manual Gear Shifters -->
+        <div id="touch-manual-shifters" class="touch-manual-shifters">
+          <button id="touch-shift-down" class="t-shift-btn" type="button" aria-label="Shift Down">− GEAR</button>
+          <button id="touch-shift-up" class="t-shift-btn" type="button" aria-label="Shift Up">+ GEAR</button>
         </div>
-        <div class="touch-cluster-right">
-          <button id="touch-nitro" class="t-btn t-nitro">NOS</button>
-          <button id="touch-handbrake" class="t-btn t-hbk">DRIFT</button>
-          <button id="touch-brake" class="t-btn t-brk">BRAKE</button>
-          <button id="touch-gas" class="t-btn t-gas">GAS</button>
+
+        <!-- Ergonomic Multi-Touch Thumb Dock -->
+        <div class="touch-dock">
+          <!-- Left Thumb Zone: Analog Wheel Pad OR Arrow Buttons (In Car) / 360° Walk Joystick (On Foot) -->
+          <div class="touch-zone touch-zone-steer">
+            <!-- Analog Steering Wheel / Slide Pad -->
+            <div id="touch-steer-pad" class="steer-pad" role="slider" aria-label="Analog Steering Pad">
+              <div class="steer-pad-ticks" aria-hidden="true">
+                <span>◀</span>
+                <i></i><i></i><i></i><i></i><i></i>
+                <span>▶</span>
+              </div>
+              <div class="steer-pad-knob" aria-hidden="true">
+                <span class="knob-ring"></span>
+              </div>
+              <span class="steer-pad-lbl">STEER</span>
+            </div>
+
+            <!-- Classic Arrow Steering Buttons -->
+            <div class="steer-arrows">
+              <button id="touch-left" class="t-btn t-steer-btn" type="button" aria-label="Steer Left">◀</button>
+              <button id="touch-right" class="t-btn t-steer-btn" type="button" aria-label="Steer Right">▶</button>
+            </div>
+
+            <!-- 360° On-Foot Movement Joystick -->
+            <div id="touch-move-joy" class="move-joy" role="application" aria-label="On-Foot Movement Joystick">
+              <div class="joy-crosshair" aria-hidden="true"></div>
+              <div class="joy-stick" aria-hidden="true"></div>
+              <span class="joy-lbl">MOVE</span>
+            </div>
+          </div>
+
+          <!-- Right Thumb Zone: Driving Pedals (In Car) / On-Foot Action Buttons -->
+          <div class="touch-zone touch-zone-pedals">
+            <!-- In-Car Driving Pedals -->
+            <div class="pedals-grid">
+              <button id="touch-nitro" class="t-btn t-nitro" type="button" aria-label="Nitro Boost">
+                <span class="nitro-fill-bg" aria-hidden="true"></span>
+                <span class="t-btn-txt">NOS</span>
+              </button>
+              <button id="touch-handbrake" class="t-btn t-hbk" type="button" aria-label="Drift Handbrake">
+                <span class="t-btn-txt">DRIFT</span>
+              </button>
+              <button id="touch-brake" class="t-btn t-brk" type="button" aria-label="Brake / Reverse">
+                <span class="t-btn-txt">BRAKE</span>
+              </button>
+              <button id="touch-gas" class="t-btn t-gas" type="button" aria-label="Accelerate">
+                <span class="t-btn-txt">GAS</span>
+                <span class="t-gas-auto-tag">AUTO</span>
+              </button>
+            </div>
+
+            <!-- On-Foot Contextual Actions -->
+            <div class="foot-actions">
+              <button id="touch-sprint" class="t-btn t-sprint" type="button" aria-label="Sprint">
+                <span class="t-btn-txt">RUN</span>
+              </button>
+              <button id="touch-interact-foot" class="t-btn t-enter-car" type="button" aria-label="Enter Vehicle">
+                <span class="t-btn-txt" id="touch-interact-foot-label">ENTER</span>
+              </button>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -311,27 +428,27 @@
         </div>
         <div class="pause-grid">
           <button id="pause-garage" class="pause-tile">
-            <span class="pt-title">Garage &amp; Dealership</span>
+            <span class="pt-title">🔧 Garage &amp; Dealership</span>
             <span class="pt-sub">Tune, paint, upgrade &amp; buy vehicles</span>
           </button>
           <button id="pause-career" class="pause-tile">
-            <span class="pt-title">Career &amp; Events</span>
+            <span class="pt-title">🏁 Career &amp; Events</span>
             <span class="pt-sub">Races, time trials, drift &amp; cargo</span>
           </button>
           <button id="pause-map" class="pause-tile">
-            <span class="pt-title">World Map &amp; GPS</span>
+            <span class="pt-title">🗺️ World Map &amp; GPS</span>
             <span class="pt-sub">Routes, landmarks &amp; fast travel</span>
           </button>
           <button id="pause-settings" class="pause-tile">
-            <span class="pt-title">Settings</span>
-            <span class="pt-sub">Graphics, audio, weather &amp; controls</span>
+            <span class="pt-title">⚙️ Settings</span>
+            <span class="pt-sub">Graphics, audio, weather &amp; touch controls</span>
           </button>
           <button id="pause-save" class="pause-tile">
-            <span class="pt-title">Save Progress</span>
+            <span class="pt-title">💾 Save Progress</span>
             <span class="pt-sub">Write validated save to local storage</span>
           </button>
           <button id="pause-menu" class="pause-tile danger">
-            <span class="pt-title">Main Menu</span>
+            <span class="pt-title">🏠 Main Menu</span>
             <span class="pt-sub">Save &amp; return to title screen</span>
           </button>
         </div>
@@ -353,13 +470,13 @@
             <span class="cr-lbl">CREDITS</span>
             <span id="garage-credits" class="cr-val">₵2,400</span>
           </div>
-          <span class="drag-hint">Drag background to orbit 3D vehicle</span>
-          <button id="btn-garage-close" class="bw-btn">Back</button>
+          <span class="drag-hint">Swipe background to orbit 3D vehicle</span>
+          <button id="btn-garage-close" class="bw-btn">← Back</button>
         </div>
       </div>
 
       <div class="garage-layout">
-        <!-- Left Drawer: Vehicle Roster -->
+        <!-- Left Drawer (Horizontal Carousel on Mobile): Vehicle Roster -->
         <aside class="garage-pane garage-left">
           <div class="garage-filter-row">
             <button class="seg-btn active" data-gfilter="all">All (11)</button>
@@ -369,12 +486,17 @@
           <div id="garage-vehicle-list" class="garage-vehicle-list"></div>
         </aside>
 
-        <!-- Right Drawer: Specs, Customization, Upgrades & Purchase -->
-        <aside class="garage-pane garage-right">
+        <!-- Right Drawer (Tabbed Bottom Sheet on Mobile): Specs, Customization, Upgrades & Purchase -->
+        <aside class="garage-pane garage-right" data-gactive-tab="custom">
+          <div id="garage-mobile-tabs" class="garage-mobile-tabs mobile-only">
+            <button class="seg-btn active" data-gtab="custom">Style</button>
+            <button class="seg-btn" data-gtab="upgrades">Upgrades</button>
+            <button class="seg-btn" data-gtab="stats">Specs</button>
+          </div>
           <div id="garage-selected-info" class="garage-selected-info"></div>
-          <div id="garage-stats-bars" class="garage-stats-bars"></div>
-          <div id="garage-custom-section" class="garage-section"></div>
-          <div id="garage-upgrade-section" class="garage-section"></div>
+          <div id="garage-stats-bars" class="garage-stats-bars g-block-stats"></div>
+          <div id="garage-custom-section" class="garage-section g-block-custom"></div>
+          <div id="garage-upgrade-section" class="garage-section g-block-upgrades"></div>
           <div id="garage-action-footer" class="garage-action-footer"></div>
         </aside>
       </div>
@@ -387,11 +509,11 @@
         <div class="overlay-head">
           <div>
             <div class="bw-kicker">SOLARA BAY REGION</div>
-            <h2>WORLD MAP &amp; NAVIGATION</h2>
+            <h2>WORLD MAP</h2>
           </div>
           <div class="head-actions">
             <button id="btn-map-clear-route" class="bw-btn subtle">Clear GPS</button>
-            <button id="btn-map-close" class="bw-btn primary">Close Map</button>
+            <button id="btn-map-close" class="bw-btn primary">Close</button>
           </div>
         </div>
         <div class="worldmap-layout">
@@ -408,7 +530,7 @@
           <aside class="worldmap-sidebar">
             <div class="map-tabs">
               <button class="seg-btn active" data-mtab="events">Events</button>
-              <button class="seg-btn" data-mtab="stations">Stations &amp; Dealer</button>
+              <button class="seg-btn" data-mtab="stations">Stations</button>
               <button class="seg-btn" data-mtab="landmarks">Landmarks</button>
             </div>
             <div id="worldmap-list" class="worldmap-list"></div>
@@ -463,10 +585,10 @@
         </div>
         <div class="settings-tabs">
           <button class="seg-btn active" data-stab="graphics">Graphics</button>
-          <button class="seg-btn" data-stab="driving">Driving &amp; Camera</button>
-          <button class="seg-btn" data-stab="world">World &amp; Climate</button>
+          <button class="seg-btn" data-stab="driving">Controls</button>
+          <button class="seg-btn" data-stab="world">World</button>
           <button class="seg-btn" data-stab="audio">Audio</button>
-          <button class="seg-btn" data-stab="save">Save Data</button>
+          <button class="seg-btn" data-stab="save">Save</button>
         </div>
         <div id="settings-body" class="settings-body"></div>
       </div>
@@ -482,7 +604,7 @@
         <div id="result-metrics" class="result-metrics"></div>
         <div class="result-actions">
           <button id="btn-result-drive" class="bw-btn primary">Continue Driving</button>
-          <button id="btn-result-garage" class="bw-btn amber">Upgrade Vehicle in Garage</button>
+          <button id="btn-result-garage" class="bw-btn amber">Upgrade in Garage</button>
         </div>
       </div>
     </div>

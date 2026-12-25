@@ -1,3 +1,11 @@
+import {
+  MobileContextState,
+  MobileDriveOutput,
+  MobileTouchController,
+  triggerHaptic,
+} from './mobileControls';
+import { TouchSteeringMode } from './settings';
+
 export interface DrivingInputState {
   throttle: number; // 0..1
   brake: number; // 0..1 (S / Down / LT)
@@ -20,6 +28,7 @@ export interface DrivingInputState {
   moveZ: number; // on-foot (-1..1, +1 = screen forward)
   sprint: boolean;
   usingGamepad: boolean;
+  usingTouch: boolean;
 }
 
 export interface TouchInputState {
@@ -28,10 +37,13 @@ export interface TouchInputState {
   steer: number; // +1 left, -1 right
   handbrake: boolean;
   boost: boolean;
+  moveX?: number;
+  moveZ?: number;
+  sprint?: boolean;
 }
 
 export type ActionCallback = (
-  action: 'pause' | 'camera' | 'reset' | 'map' | 'debug' | 'interact' | 'lights' | 'horn' | 'garage' | 'career' | 'save'
+  action: 'pause' | 'camera' | 'reset' | 'map' | 'debug' | 'interact' | 'lights' | 'horn' | 'garage' | 'career' | 'save' | 'toggleAutoThrottle'
 ) => void;
 
 function applyDeadzone(v: number, dz = 0.14): number {
@@ -43,20 +55,24 @@ function applyDeadzone(v: number, dz = 0.14): number {
 export class InputManager {
   private keys = new Set<string>();
   private pressedOnce = new Set<string>();
-  private touch: TouchInputState = { throttle: 0, brake: 0, steer: 0, handbrake: false, boost: false };
+  private mobileCtrl: MobileTouchController;
   private prevGamepadButtons: boolean[] = [];
   private pendingShiftUp = false;
   private pendingShiftDown = false;
   private enabled = false;
+  private touchWanted = false;
+  private inCar = true;
   private actionHandler: ActionCallback | null = null;
   private onCameraDrag: ((dx: number, dy: number) => void) | null = null;
   private onFirstInteraction: (() => void) | null = null;
+  private onTouchDetected: (() => void) | null = null;
   private canvasEl: HTMLElement | null = null;
-  private dragging = false;
+  private cameraPointerId: number | null = null;
   private lastDragX = 0;
   private lastDragY = 0;
   private interacted = false;
-  private touchCleanup: (() => void) | null = null;
+  private touchSeenSession = false;
+  private hapticEnabled = true;
   private isEditableTarget: (target: EventTarget | null) => boolean;
 
   constructor() {
@@ -65,14 +81,55 @@ export class InputManager {
       const tag = target.tagName;
       return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
     };
+    this.mobileCtrl = new MobileTouchController((action) => {
+      if (action === 'interact') {
+        this.pressedOnce.add('KeyE');
+        this.actionHandler?.('interact');
+      } else if (action === 'camera') {
+        this.actionHandler?.('camera');
+      } else if (action === 'reset') {
+        this.actionHandler?.('reset');
+      } else if (action === 'lights') {
+        this.actionHandler?.('lights');
+      } else if (action === 'horn') {
+        this.actionHandler?.('horn');
+      } else if (action === 'toggleAutoThrottle') {
+        this.actionHandler?.('toggleAutoThrottle');
+      } else {
+        this.actionHandler?.(action);
+      }
+    });
   }
 
-  attach(onAction: ActionCallback): void {
+  attach(onAction: ActionCallback, onTouchDetected?: () => void): void {
     this.actionHandler = onAction;
+    this.onTouchDetected = onTouchDetected ?? null;
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('blur', this.clearAll);
     window.addEventListener('pointerdown', this.handleGlobalInteract, { passive: true });
+  }
+
+  configureTouch(opts: {
+    enabled: boolean;
+    inCar: boolean;
+    steeringMode: TouchSteeringMode;
+    autoThrottle: boolean;
+    hapticFeedback: boolean;
+    steeringSensitivity: number;
+  }): void {
+    this.inCar = opts.inCar;
+    this.touchWanted = opts.enabled;
+    this.hapticEnabled = opts.hapticFeedback;
+    this.mobileCtrl.configure({ ...opts, enabled: this.enabled && opts.enabled });
+  }
+
+  updateTouchContext(ctx: MobileContextState): void {
+    this.mobileCtrl.updateContextDom(ctx);
+  }
+
+  triggerHapticPulse(pattern: number | number[]): void {
+    triggerHaptic(pattern, this.hapticEnabled);
   }
 
   bindCanvasOrbit(
@@ -86,59 +143,42 @@ export class InputManager {
     canvas.addEventListener('pointerdown', this.handlePointerDown);
     window.addEventListener('pointermove', this.handlePointerMove, { passive: true });
     window.addEventListener('pointerup', this.handlePointerUp, { passive: true });
+    canvas.addEventListener('pointercancel', this.handlePointerUp, { passive: true });
   }
 
   bindTouchButtons(root: ParentNode): void {
-    this.touchCleanup?.();
-    const cleanups: (() => void)[] = [];
-    const bindHold = (id: string, downPatch: Partial<TouchInputState>, upPatch: Partial<TouchInputState>) => {
-      const el = root.querySelector(`#${id}`);
-      if (!el) return;
-      const dn = (e: Event) => {
-        e.preventDefault();
-        this.setTouchInput(downPatch);
-      };
-      const up = (e: Event) => {
-        e.preventDefault();
-        this.setTouchInput(upPatch);
-      };
-      el.addEventListener('pointerdown', dn);
-      el.addEventListener('pointerup', up);
-      el.addEventListener('pointerleave', up);
-      el.addEventListener('pointercancel', up);
-      cleanups.push(() => {
-        el.removeEventListener('pointerdown', dn);
-        el.removeEventListener('pointerup', up);
-        el.removeEventListener('pointerleave', up);
-        el.removeEventListener('pointercancel', up);
-      });
-    };
-    bindHold('touch-left', { steer: 1 }, { steer: 0 });
-    bindHold('touch-right', { steer: -1 }, { steer: 0 });
-    bindHold('touch-gas', { throttle: 1 }, { throttle: 0 });
-    bindHold('touch-brake', { brake: 1 }, { brake: 0 });
-    bindHold('touch-handbrake', { handbrake: true }, { handbrake: false });
-    bindHold('touch-nitro', { boost: true }, { boost: false });
-    this.touchCleanup = () => cleanups.forEach((fn) => fn());
+    this.mobileCtrl.bindDom(root);
   }
 
-  private handleGlobalInteract = (): void => {
+  private handleGlobalInteract = (e: PointerEvent): void => {
     if (!this.interacted) {
       this.interacted = true;
       this.onFirstInteraction?.();
     }
+    if (e.pointerType === 'touch' && !this.touchSeenSession) {
+      this.touchSeenSession = true;
+      this.onTouchDetected?.();
+    }
   };
 
   private handlePointerDown = (e: PointerEvent): void => {
-    this.handleGlobalInteract();
+    this.handleGlobalInteract(e);
     if (!this.enabled) return;
-    this.dragging = true;
+    if (this.cameraPointerId !== null) return;
+    this.cameraPointerId = e.pointerId;
     this.lastDragX = e.clientX;
     this.lastDragY = e.clientY;
+    try {
+      if (typeof this.canvasEl?.setPointerCapture === 'function') {
+        this.canvasEl.setPointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
   };
 
   private handlePointerMove = (e: PointerEvent): void => {
-    if (!this.dragging) return;
+    if (this.cameraPointerId === null || e.pointerId !== this.cameraPointerId) return;
     const dx = e.clientX - this.lastDragX;
     const dy = e.clientY - this.lastDragY;
     this.lastDragX = e.clientX;
@@ -146,13 +186,14 @@ export class InputManager {
     this.onCameraDrag?.(dx, dy);
   };
 
-  private handlePointerUp = (): void => {
-    this.dragging = false;
+  private handlePointerUp = (e: PointerEvent): void => {
+    if (this.cameraPointerId !== null && e.pointerId === this.cameraPointerId) {
+      this.cameraPointerId = null;
+    }
   };
 
   detach(): void {
-    this.touchCleanup?.();
-    this.touchCleanup = null;
+    this.mobileCtrl.detachDom();
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('blur', this.clearAll);
@@ -160,11 +201,13 @@ export class InputManager {
     this.canvasEl?.removeEventListener('pointerdown', this.handlePointerDown);
     window.removeEventListener('pointermove', this.handlePointerMove);
     window.removeEventListener('pointerup', this.handlePointerUp);
+    this.canvasEl?.removeEventListener('pointercancel', this.handlePointerUp);
     this.clearAll();
   }
 
   setEnabled(on: boolean): void {
     this.enabled = on;
+    this.mobileCtrl.configure({ enabled: on && this.touchWanted });
     if (!on) {
       this.keys.clear();
       this.pressedOnce.clear();
@@ -173,15 +216,11 @@ export class InputManager {
   }
 
   setTouchInput(patch: Partial<TouchInputState>): void {
-    Object.assign(this.touch, patch);
+    this.mobileCtrl.setTouchInputPatch(patch);
   }
 
   clearTouch(): void {
-    this.touch.throttle = 0;
-    this.touch.brake = 0;
-    this.touch.steer = 0;
-    this.touch.handbrake = false;
-    this.touch.boost = false;
+    this.mobileCtrl.clearAll();
   }
 
   queueShift(dir: 'up' | 'down'): void {
@@ -302,6 +341,7 @@ export class InputManager {
         moveZ: 0,
         sprint: false,
         usingGamepad: false,
+        usingTouch: false,
       };
     }
 
@@ -312,6 +352,22 @@ export class InputManager {
     if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) kbSteer -= 1;
     kbHandbrake = this.keys.has('Space');
     kbBoost = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+
+    // Poll Multi-Pointer Mobile Touch Controller
+    const touchOut: MobileDriveOutput = this.mobileCtrl.poll(
+      typeof performance !== 'undefined' ? performance.now() : Date.now()
+    );
+    const usingTouch =
+      touchOut.throttle > 0.01 ||
+      touchOut.brake > 0.01 ||
+      Math.abs(touchOut.steer) > 0.01 ||
+      touchOut.handbrake ||
+      touchOut.boost ||
+      Math.abs(touchOut.moveX) > 0.01 ||
+      Math.abs(touchOut.moveZ) > 0.01;
+
+    if (touchOut.shiftUp) shiftUp = true;
+    if (touchOut.shiftDown) shiftDown = true;
 
     // Poll Standard Gamepad API
     let gpThrottle = 0;
@@ -360,19 +416,24 @@ export class InputManager {
       }
     }
 
-    const totalFwd = Math.max(-1, Math.min(1, kbFwd + this.touch.throttle - this.touch.brake + gpThrottle - gpBrake));
-    const rawSteer = Math.max(-1, Math.min(1, kbSteer + this.touch.steer + gpSteer));
-    const steer = Math.max(-1, Math.min(1, rawSteer * steeringSensitivity));
+    const kbThrottle = Math.max(0, kbFwd);
+    const kbBrake = Math.max(0, -kbFwd);
+    const throttle = Math.max(kbThrottle, gpThrottle, touchOut.throttle);
+    const brake = Math.max(kbBrake, gpBrake, touchOut.brake);
+    const kbGpSteer = Math.max(-1, Math.min(1, (kbSteer + gpSteer) * steeringSensitivity));
+    const steer = Math.abs(touchOut.steer) > 0.001 ? touchOut.steer : kbGpSteer;
 
-    const moveX = -steer;
-    const moveZ = totalFwd;
+    const kbMoveX = -kbGpSteer;
+    const kbMoveZ = kbFwd;
+    const moveX = Math.abs(touchOut.moveX) > 0.001 ? touchOut.moveX : kbMoveX;
+    const moveZ = Math.abs(touchOut.moveZ) > 0.001 ? touchOut.moveZ : kbMoveZ;
 
     return {
-      throttle: Math.max(0, totalFwd),
-      brake: Math.max(0, -totalFwd),
+      throttle,
+      brake,
       steer,
-      handbrake: kbHandbrake || this.touch.handbrake || gpHandbrake,
-      boost: kbBoost || this.touch.boost || gpBoost,
+      handbrake: kbHandbrake || touchOut.handbrake || gpHandbrake,
+      boost: kbBoost || touchOut.boost || gpBoost,
       shiftUp,
       shiftDown,
       interact: interactPressed,
@@ -387,8 +448,9 @@ export class InputManager {
       indicatorRight: indR,
       moveX,
       moveZ,
-      sprint: kbBoost || gpBoost,
+      sprint: kbBoost || touchOut.sprint || gpBoost,
       usingGamepad,
+      usingTouch,
     };
   }
 }
