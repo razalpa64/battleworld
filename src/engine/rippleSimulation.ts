@@ -386,11 +386,16 @@ export class RippleSimulationSystem {
     const prevAutoClear = this.renderer.autoClear;
 
     if (!this.initialized) {
+      // Save/restore the renderer's global clear state — previously the wave-field init leaked
+      // a (0.5, 0.5, 0.0) clear color + alpha 0 into the main renderer permanently!
+      const prevClearColor = this.renderer.getClearColor(new THREE.Color());
+      const prevClearAlpha = this.renderer.getClearAlpha();
       this.renderer.setRenderTarget(this.rtA);
       this.renderer.setClearColor(new THREE.Color(0.5, 0.5, 0.0), 0.0);
       this.renderer.clear(true, false, false);
       this.renderer.setRenderTarget(this.rtB);
       this.renderer.clear(true, false, false);
+      this.renderer.setClearColor(prevClearColor, prevClearAlpha);
       this.initialized = true;
     }
 

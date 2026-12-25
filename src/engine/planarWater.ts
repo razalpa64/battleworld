@@ -5,6 +5,14 @@ export interface PlanarOceanSystem {
   mesh: THREE.Mesh;
   setUsePlanarReflection: (enabled: boolean) => void;
   setPlanarResolution?: (size: number) => void;
+  updateUniforms: (
+    sunDir: THREE.Vector3,
+    sunColor: THREE.Color,
+    skyTop: THREE.Color,
+    skyHorizon: THREE.Color,
+    nightFactor: number,
+    time: number
+  ) => void;
   renderWithReflection: (
     renderer: THREE.WebGLRenderer,
     scene: THREE.Scene,
@@ -156,8 +164,37 @@ export function createPlanarOceanSystem(
     planarMatrixReady = true;
   }
 
+  function updateUniforms(
+    sunDir: THREE.Vector3,
+    sunColor: THREE.Color,
+    skyTop: THREE.Color,
+    skyHorizon: THREE.Color,
+    nightFactor: number,
+    time: number
+  ): void {
+    analyticMat.uniforms.uTime.value = time;
+    analyticMat.uniforms.uNightFactor.value = nightFactor;
+    planarMat.uniforms.uTime.value = time;
+    planarMat.uniforms.uSunDir.value.copy(sunDir);
+    planarMat.uniforms.uSunColor.value.copy(sunColor);
+    planarMat.uniforms.uSkyTopColor.value.copy(skyTop);
+    planarMat.uniforms.uSkyHorizonColor.value.copy(skyHorizon);
+    planarMat.uniforms.uNightFactor.value = nightFactor;
+    // Synchronize live GPU Ripple Simulation uniforms into ocean water shaders
+    if (shared.uRippleTex.value) {
+      planarMat.uniforms.uRippleTex.value = shared.uRippleTex.value;
+      planarMat.uniforms.uHasRippleTex.value = 1.0;
+      planarMat.uniforms.uRippleCenter.value.copy(shared.uRippleCenter.value);
+      planarMat.uniforms.uRippleHalfSize.value = shared.uRippleHalfSize.value;
+    }
+    // If no planar reflection has ever been rendered (e.g. camera inland), tell the planar
+    // shader to fall back to the analytic sky reflection instead of sampling an empty target.
+    planarMat.uniforms.uReflectionValid.value = usePlanar && planarMatrixReady ? 1.0 : 0.0;
+  }
+
   return {
     mesh,
+    updateUniforms,
     setUsePlanarReflection(enabled: boolean) {
       if (enabled) {
         const rt = ensureReflRT(reflSize);
@@ -171,6 +208,7 @@ export function createPlanarOceanSystem(
         }
       }
       mesh.material = usePlanar ? planarMat : analyticMat;
+      planarMat.uniforms.uReflectionValid.value = 0.0;
     },
     setPlanarResolution(size: number) {
       const clamped = Math.max(128, Math.min(512, Math.round(size)));
@@ -182,27 +220,14 @@ export function createPlanarOceanSystem(
       }
     },
     renderWithReflection(renderer, scene, camera, sunDir, sunColor, skyTop, skyHorizon, nightFactor, time) {
-      analyticMat.uniforms.uTime.value = time;
-      analyticMat.uniforms.uNightFactor.value = nightFactor;
-      planarMat.uniforms.uTime.value = time;
-      planarMat.uniforms.uSunDir.value.copy(sunDir);
-      planarMat.uniforms.uSunColor.value.copy(sunColor);
-      planarMat.uniforms.uSkyTopColor.value.copy(skyTop);
-      planarMat.uniforms.uSkyHorizonColor.value.copy(skyHorizon);
-      planarMat.uniforms.uNightFactor.value = nightFactor;
-      // Synchronize live GPU Ripple Simulation uniforms into ocean water shaders
-      if (shared.uRippleTex.value) {
-        planarMat.uniforms.uRippleTex.value = shared.uRippleTex.value;
-        planarMat.uniforms.uHasRippleTex.value = 1.0;
-        planarMat.uniforms.uRippleCenter.value.copy(shared.uRippleCenter.value);
-        planarMat.uniforms.uRippleHalfSize.value = shared.uRippleHalfSize.value;
-      }
+      updateUniforms(sunDir, sunColor, skyTop, skyHorizon, nightFactor, time);
 
       if (!usePlanar || !reflRT) return;
       frameCounter++;
       if (!planarMatrixReady || frameCounter % 2 === 0) {
         computePlanarReflection(renderer, scene, camera);
       }
+      planarMat.uniforms.uReflectionValid.value = planarMatrixReady ? 1.0 : 0.0;
     },
     dispose() {
       geo.dispose();

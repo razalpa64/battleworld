@@ -459,7 +459,11 @@ export class AAAPostPipeline {
         );
         this.outputPass.enabled = prevOutputEnabled;
         this.outputPass.renderToScreen = true;
-        this.outputPass.render(this.renderer, this.composer.writeBuffer, this.composer.readBuffer, dt, false);
+        // NOTE: Pass.render(renderer, writeBuffer, readBuffer) samples the THIRD argument
+        // (readBuffer). The blurred composite lives in composer.writeBuffer, so it must be
+        // passed as the readBuffer argument — previously the un-blurred image was displayed
+        // and the motion blur result was discarded!
+        this.outputPass.render(this.renderer, this.composer.readBuffer, this.composer.writeBuffer, dt, false);
         this.outputPass.renderToScreen = false;
       } else {
         this.composer.render();
