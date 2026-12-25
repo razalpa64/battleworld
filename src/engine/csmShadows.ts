@@ -297,6 +297,11 @@ export class CSMShadowSystem {
 
     this.primarySun.color.copy(sunColor);
     this.primarySun.intensity = this.enabled ? 0 : intensity;
+    // CRITICAL: WeatherClimateSystem.update() re-enables sunLight.castShadow every frame, which
+    // would double the shadow passes (primary sun + cascade lights) while CSM is active.
+    if (this.enabled) {
+      this.primarySun.castShadow = false;
+    }
 
     if (!this.csm || !this.enabled) return;
 

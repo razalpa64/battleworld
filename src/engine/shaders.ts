@@ -990,6 +990,7 @@ export const PlanarWaterShader = {
     uHasRippleTex: { value: 0.0 },
     uRippleCenter: { value: new THREE.Vector2(0, 0) },
     uRippleHalfSize: { value: 120.0 },
+    uReflectionValid: { value: 0.0 },
   },
   vertexShader: /* glsl */ `
     uniform mat4 textureMatrix;
@@ -1019,6 +1020,7 @@ export const PlanarWaterShader = {
     uniform float uCausticsStrength;
     uniform float uFresnelStrength;
     uniform float uCoastShallowX;
+    uniform float uReflectionValid;
 
     varying vec4 vUvReflect;
     varying vec3 vWorldPos;
@@ -1088,6 +1090,10 @@ export const PlanarWaterShader = {
       reflUV += waveSlope * 0.028 + ripSample.gb * 0.045;
       reflUV = clamp(reflUV, vec2(0.002), vec2(0.998));
       vec3 planarRefl = texture2D(tDiffuse, reflUV).rgb;
+      // When no live planar reflection is available (camera inland / not yet rendered),
+      // fall back to the analytic sky reflection instead of sampling an empty black target!
+      vec3 skyFallbackEarly = mix(uSkyHorizonColor, uSkyTopColor, clamp(dot(N, V), 0.0, 1.0));
+      planarRefl = mix(skyFallbackEarly, planarRefl, uReflectionValid);
 
       // Schlick Fresnel blending water base with real planar reflection
       float NdotV = max(dot(N, V), 0.0);

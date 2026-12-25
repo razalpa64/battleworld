@@ -452,7 +452,7 @@ export async function preloadAllAssets(
       '/assets/textures/Road012A/Road012A_1K-JPG_NormalGL.jpg',
       '/assets/textures/Road012A/Road012A_1K-JPG_Roughness.jpg',
       '/assets/textures/Road012A/Road012A_1K-JPG_AmbientOcclusion.jpg',
-      '/assets/textures/Road012A/Road012A_1K-JPG_Displacement.jpg',
+      undefined,
       1,
       1
     ).then((r) => {
@@ -464,7 +464,7 @@ export async function preloadAllAssets(
       '/assets/textures/Asphalt033/Asphalt033_1K-JPG_NormalGL.jpg',
       '/assets/textures/Asphalt033/Asphalt033_1K-JPG_Roughness.jpg',
       '/assets/textures/Asphalt033/Asphalt033_1K-JPG_AmbientOcclusion.jpg',
-      '/assets/textures/Asphalt033/Asphalt033_1K-JPG_Displacement.jpg',
+      undefined,
       4,
       4
     ).then((r) => {
@@ -488,7 +488,7 @@ export async function preloadAllAssets(
       '/assets/textures/Concrete049/Concrete049_1K-JPG_NormalGL.jpg',
       '/assets/textures/Concrete049/Concrete049_1K-JPG_Roughness.jpg',
       '/assets/textures/Concrete049/Concrete049_1K-JPG_AmbientOcclusion.jpg',
-      '/assets/textures/Concrete049/Concrete049_1K-JPG_Displacement.jpg',
+      undefined,
       4,
       4
     ).then((r) => {
@@ -500,7 +500,7 @@ export async function preloadAllAssets(
       '/assets/textures/precast_concrete_wall/precast_concrete_wall_nor_gl_1k.jpg',
       '/assets/textures/precast_concrete_wall/precast_concrete_wall_rough_1k.jpg',
       undefined,
-      '/assets/textures/precast_concrete_wall/precast_concrete_wall_disp_1k.jpg',
+      undefined,
       3,
       3
     ).then((r) => {
@@ -512,7 +512,7 @@ export async function preloadAllAssets(
       '/assets/textures/red_brick/red_brick_nor_gl_1k.jpg',
       '/assets/textures/red_brick/red_brick_rough_1k.jpg',
       undefined,
-      '/assets/textures/red_brick/red_brick_disp_1k.jpg',
+      undefined,
       4,
       3
     ).then((r) => {
@@ -899,7 +899,7 @@ export async function loadStagedCoreAssetsForBoot(
       '/assets/textures/Road012A/Road012A_1K-JPG_NormalGL.jpg',
       '/assets/textures/Road012A/Road012A_1K-JPG_Roughness.jpg',
       '/assets/textures/Road012A/Road012A_1K-JPG_AmbientOcclusion.jpg',
-      '/assets/textures/Road012A/Road012A_1K-JPG_Displacement.jpg',
+      undefined,
       1,
       1
     ).then((r) => { step('Road PBR ready'); return r; }),
@@ -908,7 +908,7 @@ export async function loadStagedCoreAssetsForBoot(
       '/assets/textures/Asphalt033/Asphalt033_1K-JPG_NormalGL.jpg',
       '/assets/textures/Asphalt033/Asphalt033_1K-JPG_Roughness.jpg',
       '/assets/textures/Asphalt033/Asphalt033_1K-JPG_AmbientOcclusion.jpg',
-      '/assets/textures/Asphalt033/Asphalt033_1K-JPG_Displacement.jpg',
+      undefined,
       4,
       4
     ).then((r) => { step('Asphalt PBR ready'); return r; }),
@@ -922,36 +922,36 @@ export async function loadStagedCoreAssetsForBoot(
       12
     ).then((r) => { step('Pavement PBR ready'); return r; }),
     loadPBR(
-      '/assets/textures/concrete_wall_008/concrete_wall_008_diff_1k.jpg',
-      '/assets/textures/concrete_wall_008/concrete_wall_008_nor_gl_1k.jpg',
-      '/assets/textures/concrete_wall_008/concrete_wall_008_rough_1k.jpg',
+      '/assets/textures/Concrete049/Concrete049_1K-JPG_Color.jpg',
+      '/assets/textures/Concrete049/Concrete049_1K-JPG_NormalGL.jpg',
+      '/assets/textures/Concrete049/Concrete049_1K-JPG_Roughness.jpg',
       undefined,
       undefined,
       4,
       4
     ),
     loadPBR(
-      '/assets/textures/PrecastConcrete038/PrecastConcrete038_1K-JPG_Color.jpg',
-      '/assets/textures/PrecastConcrete038/PrecastConcrete038_1K-JPG_NormalGL.jpg',
-      '/assets/textures/PrecastConcrete038/PrecastConcrete038_1K-JPG_Roughness.jpg',
+      '/assets/textures/precast_concrete_wall/precast_concrete_wall_diff_1k.jpg',
+      '/assets/textures/precast_concrete_wall/precast_concrete_wall_nor_gl_1k.jpg',
+      '/assets/textures/precast_concrete_wall/precast_concrete_wall_rough_1k.jpg',
       undefined,
       undefined,
       2,
       2
     ),
     loadPBR(
-      '/assets/textures/red_brick_03/red_brick_03_diff_1k.jpg',
-      '/assets/textures/red_brick_03/red_brick_03_nor_gl_1k.jpg',
-      '/assets/textures/red_brick_03/red_brick_03_rough_1k.jpg',
+      '/assets/textures/red_brick/red_brick_diff_1k.jpg',
+      '/assets/textures/red_brick/red_brick_nor_gl_1k.jpg',
+      '/assets/textures/red_brick/red_brick_rough_1k.jpg',
       undefined,
       undefined,
       3,
       3
     ),
     loadPBR(
-      '/assets/textures/cobblestone_05/cobblestone_05_diff_1k.jpg',
-      '/assets/textures/cobblestone_05/cobblestone_05_nor_gl_1k.jpg',
-      '/assets/textures/cobblestone_05/cobblestone_05_rough_1k.jpg',
+      '/assets/textures/cobblestone_floor_02/cobblestone_floor_02_diff_1k.jpg',
+      '/assets/textures/cobblestone_floor_02/cobblestone_floor_02_nor_gl_1k.jpg',
+      '/assets/textures/cobblestone_floor_02/cobblestone_floor_02_rough_1k.jpg',
       undefined,
       undefined,
       4,

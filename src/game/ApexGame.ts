@@ -657,8 +657,18 @@ export class ApexGame {
       await new Promise((r) => setTimeout(r, 0));
 
       this.ai.initAll(this.activeGraphicsConfig.preset);
-      this.weather = createWeatherClimateSystem(this.scene, this.shared, this.assets);
+      // CRITICAL: pass the WebGLRenderer so the dynamic sky PMREM IBL can actually be generated!
+      this.weather = createWeatherClimateSystem(this.scene, this.shared, this.assets, this.renderer);
+      // Remove the boot-only fallback lights now that WeatherClimateSystem owns the authoritative
+      // sun + hemisphere lighting (keeping both caused washed-out double lighting!).
+      this.hemiLight.intensity = 0;
+      this.ambientLight.intensity = 0;
+      this.sunLight.intensity = 0;
+      this.sunLight.castShadow = false;
       this.applyTimeAndWeatherFromSettings();
+      // Enable the physically-based sky IBL so PBR materials get real ambient reflections
+      // (weatherClimate skips Minimum/Low automatically and hands over to the dynamic probe when active).
+      this.weather.setEnvIblEnabled(this.activeGraphicsConfig.reflectionQuality !== 'off');
 
       this.postPipeline = new AAAPostPipeline(this.renderer, this.scene, this.camera);
 
@@ -884,6 +894,12 @@ export class ApexGame {
       if (!dynOn) this.shared.uDynamicReflStrength.value = 0;
     }
 
+    // Keep the procedural sky IBL in sync with the live reflection settings (weatherClimate
+    // itself skips Minimum/Low presets and yields to the dynamic probe when it is active).
+    if (this.weather) {
+      this.weather.setEnvIblEnabled(cfg.reflectionQuality !== 'off' && !prot.forceDisableReflections);
+    }
+
     if (this.rippleSim) {
       if (cfg.rippleSimulationEnabled && allowHeavy) {
         this.rippleSim.setQuality(toRippleTier(cfg.preset));
@@ -1037,6 +1053,11 @@ export class ApexGame {
 
   private renderWorldFrame(dt = 1 / 60): void {
     if (this.contextLost || this.disposed) return;
+
+    // CRITICAL: advance the shared shader clock EVERY frame (menu + playing). Previously
+    // shared.uTime was never written, freezing ocean waves, foliage sway & cloud drift!
+    this.shared.uTime.value = this.elapsedTime;
+
     const focusPos =
       this.screen === 'menu' && this.menuShowcaseVehicle
         ? this.menuShowcaseVehicle.pos
@@ -1050,10 +1071,13 @@ export class ApexGame {
 
     // 1. Update Cascaded Shadow Maps frustums at safe cadence (disabled on low/minimum/protection L3+)
     if (this.csmShadows?.isEnabled() && this.weather && prot.tier <= 1) {
+      // CRITICAL: weather.update() re-writes sunLight.intensity/castShadow EVERY frame, so the
+      // CSM must re-assert its sun state EVERY frame (cheap) — previously this only ran every
+      // 3rd tick, causing a double-sun lighting & shadow-map flicker on 2 of every 3 frames!
+      this.csmShadows.setSunState(this.shared.uSunDir.value, this.weather.sunLight.color, this.weather.sunIntensity);
       this.csmShadowTick++;
       const skipRate = this.activeGraphicsConfig.preset === 'ultra' ? 2 : 3;
       if (this.csmShadowTick % skipRate === 0 || this.csmShadowTick <= 2) {
-        this.csmShadows.setSunState(this.shared.uSunDir.value, this.weather.sunLight.color, this.weather.sunIntensity);
         this.csmShadows.update(this.camera.position);
       }
     }
@@ -1134,24 +1158,38 @@ export class ApexGame {
     const usePlanarOcean =
       this.world?.oceanSystem &&
       this.weather &&
-      this.activeGraphicsConfig.reflectionQuality === 'high' &&
       !prot.forceDisableReflections &&
-      !this.touchEnabled;
+      !this.touchEnabled &&
+      this.activeGraphicsConfig.reflectionQuality === 'high';
 
-    if (usePlanarOcean) {
+    if (this.world?.oceanSystem && this.weather) {
+      // CRITICAL: the ocean shader uniforms (wave time, sun direction, sky colors, night factor)
+      // must be updated EVERY frame on ALL presets — previously this was gated behind the High
+      // planar-reflection path, leaving the ocean frozen/black on Medium & other configurations.
       this.tmpScratchA.copy(this.shared.uSunDir.value).normalize();
       this.sunColorScratch.copy(this.shared.uSunColor.value);
-      this.world.oceanSystem.renderWithReflection(
-        this.renderer,
-        this.scene,
-        this.camera,
-        this.tmpScratchA,
-        this.sunColorScratch,
-        this.shared.uSkyTopColor.value,
-        this.shared.uSkyHorizonColor.value,
-        this.weather.nightFactor,
-        this.elapsedTime
-      );
+      if (usePlanarOcean) {
+        this.world.oceanSystem.renderWithReflection(
+          this.renderer,
+          this.scene,
+          this.camera,
+          this.tmpScratchA,
+          this.sunColorScratch,
+          this.shared.uSkyTopColor.value,
+          this.shared.uSkyHorizonColor.value,
+          this.weather.nightFactor,
+          this.elapsedTime
+        );
+      } else {
+        this.world.oceanSystem.updateUniforms(
+          this.tmpScratchA,
+          this.sunColorScratch,
+          this.shared.uSkyTopColor.value,
+          this.shared.uSkyHorizonColor.value,
+          this.weather.nightFactor,
+          this.elapsedTime
+        );
+      }
     }
     doFinalRender();
   }
@@ -3072,8 +3110,11 @@ export class ApexGame {
 
     this.renderer.shadowMap.enabled = this.activeGraphicsConfig.shadowsEnabled;
     const sRes = Math.max(512, this.activeGraphicsConfig.shadowMapSize || 512);
-    this.sunLight.castShadow = this.activeGraphicsConfig.shadowsEnabled;
-    this.sunLight.shadow.mapSize.set(sRes, sRes);
+    // NOTE: the boot-only fallback sunLight stays fully disabled — WeatherClimateSystem owns
+    // the real sun light & shadow configuration (re-enabling this one caused a wasted second
+    // shadow pass and washed-out double lighting).
+    this.sunLight.castShadow = false;
+    this.sunLight.intensity = 0;
     this.physics.transmission = clean.transmission;
     if (this.debugVisible !== clean.showDebugOverlay) {
       this.toggleDebugPanel();

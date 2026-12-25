@@ -2859,6 +2859,19 @@ export async function buildSolaraBayWorld(
     chunk.group.add(bInst, fInst);
   };
 
+  // Solara Botanic Park Lush Leaf-Translucent Canopy Ring around Lake (-212, 268)
+  // NOTE: must be registered BEFORE the chunk instantiation loop below — previously these 18
+  // trees were pushed into the chunk maps AFTER instantiation, so they never rendered at all!
+  for (let i = 0; i < 18; i++) {
+    const a = (i / 18) * Math.PI * 2;
+    const rad = 26 + (i % 3) * 4.5;
+    const tx = -212 + Math.cos(a) * rad;
+    const tz = 268 + Math.sin(a) * (rad * 0.78);
+    const ty = getTerrainHeight(tx, tz);
+    if (i % 2 === 0) pushToChunk(magnoliaByChunk, tx, ty, tz, randRange(0.95, 1.32), rand() * Math.PI * 2);
+    else pushToChunk(londonByChunk, tx, ty, tz, randRange(0.88, 1.24), rand() * Math.PI * 2);
+  }
+
   for (const [key, chunk] of chunkMap.entries()) {
     const palms = palmsByChunk.get(key);
     if (palms && palms.length > 0) {
@@ -2910,17 +2923,6 @@ export async function buildSolaraBayWorld(
     }
 
     if (chunk.group.children.length === 0) chunk.group.visible = false;
-  }
-
-  // Solara Botanic Park Lush Leaf-Translucent Canopy Ring around Lake (-212, 268)
-  for (let i = 0; i < 18; i++) {
-    const a = (i / 18) * Math.PI * 2;
-    const rad = 26 + (i % 3) * 4.5;
-    const tx = -212 + Math.cos(a) * rad;
-    const tz = 268 + Math.sin(a) * (rad * 0.78);
-    const ty = getTerrainHeight(tx, tz);
-    if (i % 2 === 0) pushToChunk(magnoliaByChunk, tx, ty, tz, randRange(0.95, 1.32), rand() * Math.PI * 2);
-    else pushToChunk(londonByChunk, tx, ty, tz, randRange(0.88, 1.24), rand() * Math.PI * 2);
   }
 
   // Real CC0 Photoscanned Boulders (DECIMATED to <=280 tris each & SPATIALLY CHUNKED — cuts ~2.25M tris -> ~9k tris!)
