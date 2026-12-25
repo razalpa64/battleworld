@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { LoadedAssets } from './assetLoader';
 import { VehiclePhysicsConfig, VehicleTelemetry } from './physicsWorld';
-import { SharedShaderUniforms } from './shaders';
+import { enhanceVehicleFresnelMaterial, SharedShaderUniforms } from './shaders';
 import { BuildingCollider, getDriveHeight } from './worldData';
 
 export type VehicleClass = 'Sports' | 'Sedan' | 'SUV';
@@ -549,7 +549,7 @@ function groupAndWrapWheels(
   };
 }
 
-function buildNormalizedGLB(spec: VehicleSpec): GLBMountResult | null {
+function buildNormalizedGLB(spec: VehicleSpec, shared: SharedShaderUniforms): GLBMountResult | null {
   if (!sharedAssetsRef) return null;
   const raw = sharedAssetsRef.vehicles[spec.glbKey];
   if (!raw) return null;
@@ -630,8 +630,17 @@ function buildNormalizedGLB(spec: VehicleSpec): GLBMountResult | null {
         if (isPaint) {
           const cloned = (mat as THREE.MeshStandardMaterial).clone();
           if (cloned.color) cloned.color.setHex(spec.color);
-          if ('metalness' in cloned) cloned.metalness = Math.max(0.45, cloned.metalness ?? 0.55);
-          if ('roughness' in cloned) cloned.roughness = Math.min(0.28, cloned.roughness ?? 0.22);
+          if ('metalness' in cloned) cloned.metalness = Math.max(0.55, cloned.metalness ?? 0.65);
+          if ('roughness' in cloned) cloned.roughness = Math.min(0.22, cloned.roughness ?? 0.16);
+          if ((cloned as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial) {
+            const phys = cloned as THREE.MeshPhysicalMaterial;
+            phys.clearcoat = 1.0;
+            phys.clearcoatRoughness = 0.06;
+            enhanceVehicleFresnelMaterial(phys, shared, 0.58);
+          } else {
+            // Apply Fresnel rim light sheen onto standard GLB paint materials too!
+            enhanceVehicleFresnelMaterial(cloned as unknown as THREE.MeshPhysicalMaterial, shared, 0.52);
+          }
           paintMats.push(cloned);
           return cloned;
         }
@@ -834,7 +843,7 @@ function createSteeringWheelMesh(carbonMat: THREE.Material, rimMat: THREE.Materi
 
 export function createVehicleMesh(
   spec: VehicleSpec,
-  _shared: SharedShaderUniforms,
+  shared: SharedShaderUniforms,
   isPlayerOrHero = false
 ): VehicleInstance {
   const group = new THREE.Group();
@@ -843,11 +852,12 @@ export function createVehicleMesh(
 
   const paintMat = new THREE.MeshPhysicalMaterial({
     color: spec.color,
-    metalness: 0.62,
-    roughness: 0.18,
+    metalness: 0.68,
+    roughness: 0.16,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.08,
+    clearcoatRoughness: 0.06,
   });
+  enhanceVehicleFresnelMaterial(paintMat, shared, 0.58);
 
   const carbonMat = new THREE.MeshStandardMaterial({
     color: 0x151821,
@@ -887,7 +897,7 @@ export function createVehicleMesh(
     emissiveIntensity: 0.1,
   });
 
-  const glbMounted = buildNormalizedGLB(spec);
+  const glbMounted = buildNormalizedGLB(spec, shared);
   const paintMaterials: THREE.MeshStandardMaterial[] = [paintMat];
   let wheelRigs: WheelRig[] = [];
   let glbSteeringWheel: THREE.Object3D | undefined;

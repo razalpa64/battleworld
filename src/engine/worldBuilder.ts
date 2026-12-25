@@ -157,13 +157,13 @@ export function buildWorld(
     vertexColors: true,
     map: assets.pbr.grass.map,
     normalMap: assets.pbr.grass.normalMap,
-    normalScale: new THREE.Vector2(0.75, 0.75),
+    normalScale: new THREE.Vector2(1.15, 1.15),
     roughnessMap: assets.pbr.grass.roughnessMap,
     displacementMap: assets.pbr.grass.displacementMap,
     displacementScale: 0.12,
     displacementBias: -0.14,
-    roughness: 0.92,
-    metalness: 0.03,
+    roughness: 0.88,
+    metalness: 0.04,
   });
   enhanceTerrainMaterial(terrainMat, shared);
 
@@ -197,12 +197,12 @@ export function buildWorld(
   const roadMat = new THREE.MeshStandardMaterial({
     map: assets.pbr.roadMarked.map,
     normalMap: assets.pbr.roadMarked.normalMap,
-    normalScale: new THREE.Vector2(0.85, 0.85),
+    normalScale: new THREE.Vector2(1.25, 1.25),
     roughnessMap: assets.pbr.roadMarked.roughnessMap,
-    roughness: 0.8,
-    metalness: 0.08,
+    roughness: 0.78,
+    metalness: 0.1,
     aoMap: assets.pbr.roadMarked.aoMap,
-    aoMapIntensity: 0.55,
+    aoMapIntensity: 0.7,
     polygonOffset: true,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,

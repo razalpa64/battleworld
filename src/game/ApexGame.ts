@@ -220,9 +220,9 @@ export class ApexGame {
       this.renderPass = new RenderPass(this.scene, this.camera);
       this.bloomEffect = new BloomEffect({
         mipmapBlur: true,
-        luminanceThreshold: 1.65,
-        luminanceSmoothing: 0.3,
-        intensity: 0.48,
+        luminanceThreshold: 1.22,
+        luminanceSmoothing: 0.28,
+        intensity: 0.52,
       });
       this.smaaEffect = new SMAAEffect();
       this.toneMappingEffect = new ToneMappingEffect({ mode: ToneMappingMode.ACES_FILMIC });
@@ -232,10 +232,23 @@ export class ApexGame {
     this.composer.removeAllPasses();
     this.composer.addPass(this.renderPass!);
 
-    this.bloomEffect!.intensity = preset === 'high' ? 0.5 : 0.38;
+    this.bloomEffect!.intensity = preset === 'high' ? 0.58 : 0.46;
 
-    // On HIGH, add lean SSAO + God Rays. On MEDIUM, skip the extra NormalPass scene render
-    // for 3x-4x higher FPS with crisp Bloom + SMAA + ACES Filmic!
+    // Lean half-res volumetric God Rays on both Medium & High for smooth atmospheric depth!
+    if (!this.godRaysEffect && this.weather?.sunMesh) {
+      this.godRaysEffect = new GodRaysEffect(this.camera, this.weather.sunMesh, {
+        resolutionScale: 0.35,
+        density: 0.72,
+        decay: 0.93,
+        weight: 0.18,
+        exposure: 0.38,
+        samples: preset === 'high' ? 20 : 12,
+        clampMax: 0.88,
+      });
+    }
+
+    // On HIGH, add lean half-res SSAO via NormalPass. On MEDIUM, skip NormalPass for 2x-3x higher FPS
+    // while keeping God Rays + Emissive Bloom + SMAA + ACES Filmic active!
     if (preset === 'high') {
       if (!this.normalPass) {
         this.normalPass = new NormalPass(this.scene, this.camera);
@@ -244,25 +257,13 @@ export class ApexGame {
 
       if (!this.ssaoEffect) {
         this.ssaoEffect = new SSAOEffect(this.camera, this.normalPass.texture, {
-          intensity: 1.2,
-          radius: 0.25,
+          intensity: 1.25,
+          radius: 0.26,
           bias: 0.025,
           samples: 8,
           rings: 2,
           resolutionScale: 0.5,
           luminanceInfluence: 0.65,
-        });
-      }
-
-      if (!this.godRaysEffect && this.weather?.sunMesh) {
-        this.godRaysEffect = new GodRaysEffect(this.camera, this.weather.sunMesh, {
-          resolutionScale: 0.4,
-          density: 0.72,
-          decay: 0.93,
-          weight: 0.2,
-          exposure: 0.4,
-          samples: 20,
-          clampMax: 0.9,
         });
       }
 
@@ -275,12 +276,13 @@ export class ApexGame {
       ];
       this.mainEffectPass = new EffectPass(this.camera, ...effects);
     } else {
-      this.mainEffectPass = new EffectPass(
-        this.camera,
+      const effects = [
+        ...(this.godRaysEffect ? [this.godRaysEffect] : []),
         this.bloomEffect!,
         this.smaaEffect!,
-        this.toneMappingEffect!
-      );
+        this.toneMappingEffect!,
+      ];
+      this.mainEffectPass = new EffectPass(this.camera, ...effects);
     }
     this.composer.addPass(this.mainEffectPass);
   }
