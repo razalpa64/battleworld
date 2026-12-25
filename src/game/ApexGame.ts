@@ -38,6 +38,7 @@ import {
   WORLD_HALF,
 } from '../engine/worldData';
 import { ActionCallback, DrivingInputState, InputManager } from './input';
+import { MobileContextState } from './mobileControls';
 import { PerformanceMonitor, PerfSnapshot } from './perfMonitor';
 import {
   computeCareerLevel,
@@ -51,12 +52,17 @@ import {
 } from './saveSystem';
 import {
   applyPresetToSettings,
+  detectMobileLayoutInfo,
   GameSettings,
   GraphicsPreset,
+  MobileLayoutInfo,
   ResolvedGraphicsConfig,
   resolveGraphicsConfig,
   sanitizeSettings,
+  shouldEnableTouchControls,
   SpeedUnit,
+  TouchLayoutMode,
+  TouchSteeringMode,
 } from './settings';
 export type { GraphicsPreset };
 
@@ -93,6 +99,14 @@ export interface HudSnapshot {
   fps: number;
   lowHealth: boolean;
   touchEnabled: boolean;
+  isMobileViewport: boolean;
+  isPortrait: boolean;
+  isLandscapeMobile: boolean;
+  touchAutoThrottle: boolean;
+  touchSteeringMode: TouchSteeringMode;
+  touchLayout: TouchLayoutMode;
+  canInteract: boolean;
+  interactActionLabel: string | null;
   simplifiedHud: boolean;
 }
 
@@ -193,7 +207,12 @@ export class ApexGame {
   private activeRouteLabel: string | null = null;
   private activeRouteWorldMarker: THREE.Mesh | null = null;
   private nearbyPrompt: string | null = null;
+  private nearbyPromptIsAction = false;
+  private nearbyInteractShortLabel: string | null = null;
   private touchEnabled = false;
+  private touchSeenThisSession = false;
+  private mobileLayout: MobileLayoutInfo = detectMobileLayoutInfo();
+  private wasBoosting = false;
   private previewSpecId = 'veloce_gt';
   private debugPanelEl: HTMLElement | null = null;
   private debugGraphCanvas: HTMLCanvasElement | null = null;
@@ -210,12 +229,10 @@ export class ApexGame {
   constructor(canvasContainer: HTMLElement, callbacks: EventCallbacks = {}) {
     this.callbacks = callbacks;
     this.saveSystem = new SaveSystem(VEHICLE_SPECS.map((v) => v.id));
-    this.touchEnabled =
-      typeof window !== 'undefined' &&
-      ('ontouchstart' in window || navigator.maxTouchPoints > 0) &&
-      window.innerWidth <= 1024;
+    this.mobileLayout = detectMobileLayoutInfo();
 
     const initialSettings = this.saveSystem.state.settings;
+    this.touchEnabled = shouldEnableTouchControls(initialSettings.touchControlsMode, this.mobileLayout, false);
     this.activeGraphicsConfig = resolveGraphicsConfig(initialSettings, 1.0);
     this.lastAppliedScale = this.activeGraphicsConfig.effectiveResolutionScale;
     this.cameraRig.sensitivity = initialSettings.cameraSensitivity;
@@ -271,7 +288,10 @@ export class ApexGame {
     this.activeCustomConfig = this.saveSystem.getVehicleCustom(this.saveSystem.state.equippedVehicleId);
 
     const actionCb: ActionCallback = (action) => this.handleInputAction(action);
-    this.input.attach(actionCb);
+    this.input.attach(actionCb, () => {
+      this.touchSeenThisSession = true;
+      this.syncMobileState();
+    });
     this.input.bindCanvasOrbit(
       this.renderer.domElement,
       (dx, dy) => {
@@ -281,6 +301,25 @@ export class ApexGame {
       () => this.audio.unlock()
     );
     this.input.bindTouchButtons(document);
+    this.syncMobileState();
+  }
+
+  private syncMobileState(): void {
+    this.mobileLayout = detectMobileLayoutInfo();
+    const s = this.saveSystem.state.settings;
+    this.touchEnabled = shouldEnableTouchControls(s.touchControlsMode, this.mobileLayout, this.touchSeenThisSession);
+    this.input.configureTouch({
+      enabled: this.screen === 'playing' && this.touchEnabled,
+      inCar: this.inCar,
+      steeringMode: s.touchSteeringMode,
+      autoThrottle: s.touchAutoThrottle,
+      hapticFeedback: s.hapticFeedback,
+      steeringSensitivity: s.steeringSensitivity,
+    });
+  }
+
+  private triggerHaptic(pattern: number | number[]): void {
+    this.input.triggerHapticPulse(pattern);
   }
 
   public async init(): Promise<void> {
@@ -669,11 +708,17 @@ export class ApexGame {
       const tel = this.lastTelemetry;
       const speedAbs = Math.abs(tel.forwardSpeedMps);
 
+      if (tel.isBoosting && !this.wasBoosting) {
+        this.triggerHaptic(14);
+      }
+      this.wasBoosting = tel.isBoosting;
+
       if (tel.lastImpactForce > 0.22) {
         this.vehicleCondition = Math.max(0, 100 - tel.damage);
         applyVehicleDamage(this.playerVehicle, tel.damage);
         this.cameraRig.addShake(Math.min(1.0, tel.lastImpactForce * 1.15));
         this.audio.playCollision(tel.lastImpactForce);
+        if (tel.lastImpactForce > 0.42) this.triggerHaptic([22, 25, 32]);
         this.tmpScratchA.set(this.playerVehicle.pos.x, this.playerVehicle.pos.y + 0.55, this.playerVehicle.pos.z);
         this.tmpScratchB.set(-Math.sin(this.playerVehicle.heading), 0.25, -Math.cos(this.playerVehicle.heading));
         this.vfx.emitSparks(this.tmpScratchA, this.tmpScratchB, 10);
@@ -709,6 +754,8 @@ export class ApexGame {
             this.saveSystem.addCredits(bonusCredits);
             this.saveSystem.state.career.driftScoreTotal += Math.round(this.driftComboScore);
             const xpRes = this.saveSystem.addXp(Math.round(this.driftComboScore * 0.05));
+            this.audio.playCheckpoint();
+            this.triggerHaptic([16, 22, 16]);
             this.callbacks.onToast?.(`Clean Drift! +${Math.round(this.driftComboScore)} pts · +₵${bonusCredits}`, 'success');
             if (xpRes.leveledUp) this.callbacks.onToast?.(`Career Level ${xpRes.level}: ${xpRes.title}!`, 'success');
             this.callbacks.onSaveChanged?.(this.saveSystem.state);
@@ -724,7 +771,10 @@ export class ApexGame {
         this.playerVehicle.pos,
         driftGain,
         this.vehicleCondition,
-        () => this.audio.playCheckpoint()
+        () => {
+          this.audio.playCheckpoint();
+          this.triggerHaptic(14);
+        }
       );
       if (finished) this.handleMissionFinished(finished);
 
@@ -748,7 +798,10 @@ export class ApexGame {
         this.playerChar.pos,
         0,
         this.vehicleCondition,
-        () => this.audio.playCheckpoint()
+        () => {
+          this.audio.playCheckpoint();
+          this.triggerHaptic(14);
+        }
       );
       if (finished) this.handleMissionFinished(finished);
     }
@@ -762,6 +815,7 @@ export class ApexGame {
       if (Math.hypot(focusPos.x - lm.x, focusPos.z - lm.z) < (lm.radius ?? 28)) {
         if (this.saveSystem.discoverLandmark(lm.id, 250, 80)) {
           this.audio.playRewardChime();
+          this.triggerHaptic([18, 24, 18]);
           this.callbacks.onToast?.(`Landmark Discovered: ${lm.name} (+₵250 · +80 XP)`, 'success');
           this.callbacks.onSaveChanged?.(this.saveSystem.state);
         }
@@ -769,6 +823,10 @@ export class ApexGame {
     }
 
     this.nearbyPrompt = null;
+    this.nearbyPromptIsAction = false;
+    this.nearbyInteractShortLabel = null;
+    const useTouchText = this.touchEnabled;
+
     for (let i = 0; i < SERVICE_STATIONS.length; i++) {
       const st = SERVICE_STATIONS[i];
       const d = Math.hypot(focusPos.x - st.x, focusPos.z - st.z);
@@ -781,12 +839,17 @@ export class ApexGame {
             this.stationCooldown = 6.0;
             this.saveSystem.saveNow();
             this.audio.playRewardChime();
+            this.triggerHaptic([14, 20, 14]);
             this.callbacks.onToast?.(`${st.name}: Repaired 100% & Nitro Refilled (Free)`, 'success');
           } else if (!this.inCar) {
-            this.nearbyPrompt = `[E] Enter Vehicle · ${st.name}`;
+            this.nearbyPrompt = useTouchText ? `Tap ENTER · ${this.playerVehicle.spec.name}` : `[E] Enter Vehicle · ${st.name}`;
+            this.nearbyPromptIsAction = true;
+            this.nearbyInteractShortLabel = 'ENTER';
           }
         } else {
-          this.nearbyPrompt = `[E] Enter ${st.name} Dealership`;
+          this.nearbyPrompt = useTouchText ? `Tap ENTER · ${st.name} Dealership` : `[E] Enter ${st.name} Dealership`;
+          this.nearbyPromptIsAction = true;
+          this.nearbyInteractShortLabel = 'DEALER';
         }
       }
     }
@@ -794,13 +857,23 @@ export class ApexGame {
     if (!this.inCar && !this.nearbyPrompt) {
       const dOwn = Math.hypot(this.playerVehicle.pos.x - this.playerChar.pos.x, this.playerVehicle.pos.z - this.playerChar.pos.z);
       if (dOwn < 4.0) {
-        this.nearbyPrompt = `[E] Enter ${this.playerVehicle.spec.name}`;
+        this.nearbyPrompt = useTouchText ? `Tap ENTER · ${this.playerVehicle.spec.name}` : `[E] Enter ${this.playerVehicle.spec.name}`;
+        this.nearbyPromptIsAction = true;
+        this.nearbyInteractShortLabel = 'ENTER';
       } else {
         const parked = this.ai.findNearestEnterableCar(this.playerChar.pos, 4.4);
-        this.nearbyPrompt = parked
-          ? `[E] Drive ${parked.vehicle.spec.name}`
-          : '[E] Enter Vehicle · [G] Garage · [M] Map';
+        if (parked) {
+          this.nearbyPrompt = useTouchText
+            ? `Tap ENTER · Drive ${parked.vehicle.spec.name}`
+            : `[E] Drive ${parked.vehicle.spec.name}`;
+          this.nearbyPromptIsAction = true;
+          this.nearbyInteractShortLabel = 'DRIVE';
+        } else {
+          this.nearbyPrompt = useTouchText ? 'Move closer to any parked car to enter' : '[E] Enter Vehicle · [G] Garage · [M] Map';
+        }
       }
+    } else if (this.inCar && !this.nearbyPrompt && useTouchText && focusSpeed < 1.2) {
+      this.nearbyInteractShortLabel = 'EXIT';
     }
 
     if (this.activeRouteWorldMarker && this.activeRoutePts.length > 0 && !this.missions.progress.activeMission) {
@@ -905,14 +978,19 @@ export class ApexGame {
 
     if (this.screen !== 'playing') return;
 
-    if (action === 'camera') {
+    if (action === 'toggleAutoThrottle') {
+      this.toggleTouchAutoThrottle();
+    } else if (action === 'camera') {
       const nextMode = this.cameraRig.cycle();
       this.applyCockpitVisibility();
+      this.triggerHaptic(10);
       this.callbacks.onToast?.(`Camera: ${nextMode}`, 'info');
     } else if (action === 'reset') {
+      this.triggerHaptic(12);
       this.recoverVehicleToNearestRoad();
     } else if (action === 'lights') {
       this.playerVehicle.highBeam = !this.playerVehicle.highBeam;
+      this.triggerHaptic(10);
       this.callbacks.onToast?.(this.playerVehicle.highBeam ? 'Headlights: High Beam' : 'Headlights: Standard', 'info');
     } else if (action === 'horn') {
       this.audio.playHonk();
@@ -951,7 +1029,12 @@ export class ApexGame {
       this.playerChar.group.rotation.y = this.playerChar.heading;
       this.playerChar.group.visible = true;
       this.cameraRig.snapBehind(this.playerChar.pos, this.playerChar.heading, 1.7);
-      this.callbacks.onToast?.('Exited Vehicle — Press E near any car to enter', 'info');
+      this.syncMobileState();
+      this.triggerHaptic(12);
+      this.callbacks.onToast?.(
+        this.touchEnabled ? 'Exited Vehicle — Use left joystick to walk & tap ENTER near any car' : 'Exited Vehicle — Press E near any car to enter',
+        'info'
+      );
     } else {
       const dOwn = Math.hypot(
         this.playerVehicle.pos.x - this.playerChar.pos.x,
@@ -964,6 +1047,8 @@ export class ApexGame {
         this.mountPhysicsForCurrentCar(this.playerVehicle.pos, this.playerVehicle.heading);
         this.cameraRig.snapBehind(this.playerVehicle.pos, this.playerVehicle.heading, this.playerVehicle.measuredH);
         this.applyCockpitVisibility();
+        this.syncMobileState();
+        this.triggerHaptic(12);
         this.callbacks.onToast?.(`Driving ${this.playerVehicle.spec.name}`, 'info');
       } else {
         const parked = this.ai.findNearestEnterableCar(this.playerChar.pos, 4.6);
@@ -981,6 +1066,8 @@ export class ApexGame {
           this.mountPhysicsForCurrentCar(pos, hdg);
           this.cameraRig.snapBehind(pos, hdg, this.playerVehicle.measuredH);
           this.applyCockpitVisibility();
+          this.syncMobileState();
+          this.triggerHaptic(12);
           this.callbacks.onToast?.(`Entered ${parked.vehicle.spec.name}`, 'info');
         } else {
           this.callbacks.onToast?.('Move closer to a vehicle to enter', 'warn');
@@ -1102,6 +1189,7 @@ export class ApexGame {
   public setScreen(next: AppScreen): void {
     this.screen = next;
     this.input.setEnabled(next === 'playing');
+    this.syncMobileState();
     if (this.menuShowcaseVehicle) {
       this.menuShowcaseVehicle.group.visible = next === 'menu';
     }
@@ -1124,7 +1212,12 @@ export class ApexGame {
       this.resetPlayerToSpawn(PLAYER_START_SPAWN.x, PLAYER_START_SPAWN.z, PLAYER_START_SPAWN.heading, true);
     }
     this.setScreen('playing');
-    this.callbacks.onToast?.('Welcome to Solara Bay — Cruise freely or launch an Event [J]!', 'info');
+    this.callbacks.onToast?.(
+      this.touchEnabled
+        ? 'Welcome to Solara Bay — Use touch controls to cruise, drift, or tap Events!'
+        : 'Welcome to Solara Bay — Cruise freely or launch an Event [J]!',
+      'info'
+    );
   }
 
   public returnToMainMenu(): void {
@@ -1359,6 +1452,7 @@ export class ApexGame {
     this.physics.refuelAndRepair();
     this.setScreen('playing');
     this.audio.playCheckpoint();
+    this.triggerHaptic([14, 20, 14]);
     this.callbacks.onToast?.(`${def.title} Started! Hit every checkpoint.`, 'info');
     return true;
   }
@@ -1383,8 +1477,13 @@ export class ApexGame {
     } else {
       this.saveSystem.addCredits(summary.creditsEarned);
     }
-    if (summary.success) this.audio.playRewardChime();
-    else this.audio.playCollision(0.4);
+    if (summary.success) {
+      this.audio.playRewardChime();
+      this.triggerHaptic([22, 35, 28]);
+    } else {
+      this.audio.playCollision(0.4);
+      this.triggerHaptic([28, 35, 28]);
+    }
     this.callbacks.onSaveChanged?.(this.saveSystem.state);
     this.callbacks.onMissionFinished?.(summary, xpRes.leveledUp, xpRes.level);
   }
@@ -1439,8 +1538,23 @@ export class ApexGame {
     return next;
   }
 
+  public toggleTouchAutoThrottle(): boolean {
+    const next = !this.saveSystem.state.settings.touchAutoThrottle;
+    this.applySettings({ ...this.saveSystem.state.settings, touchAutoThrottle: next });
+    this.triggerHaptic(12);
+    this.callbacks.onToast?.(
+      next ? 'Auto-Gas ON — Car cruises automatically while you steer' : 'Auto-Gas OFF — Hold GAS pedal to accelerate',
+      'info'
+    );
+    return next;
+  }
+
   public setTouchInput(patch: Partial<import('./input').TouchInputState>): void {
     this.input.setTouchInput(patch);
+  }
+
+  public syncTouchContext(ctx: MobileContextState): void {
+    this.input.updateTouchContext(ctx);
   }
 
   public fastTravelToStation(stationId: string): void {
@@ -1484,7 +1598,9 @@ export class ApexGame {
     }
     if (this.weather) this.applyTimeAndWeatherFromSettings();
 
+    this.syncMobileState();
     this.applyResolutionAndSystems();
+    this.emitHudSnapshot();
     this.callbacks.onSaveChanged?.(this.saveSystem.state);
   }
 
@@ -1980,6 +2096,14 @@ export class ApexGame {
       fps: this.perfMonitor.getCurrentFps(),
       lowHealth: this.vehicleCondition < 28,
       touchEnabled: this.touchEnabled,
+      isMobileViewport: this.mobileLayout.isMobileViewport,
+      isPortrait: this.mobileLayout.isPortrait,
+      isLandscapeMobile: this.mobileLayout.isLandscapeMobile,
+      touchAutoThrottle: this.saveSystem.state.settings.touchAutoThrottle,
+      touchSteeringMode: this.saveSystem.state.settings.touchSteeringMode,
+      touchLayout: this.saveSystem.state.settings.touchLayout,
+      canInteract: this.nearbyPromptIsAction,
+      interactActionLabel: this.nearbyInteractShortLabel,
       simplifiedHud: this.saveSystem.state.settings.simplifiedHud,
     });
   }
@@ -2040,7 +2164,9 @@ export class ApexGame {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    this.syncMobileState();
     this.applyResolutionAndSystems();
+    this.emitHudSnapshot();
   };
 
   private handleVisibilityChange = (): void => {
@@ -2048,8 +2174,13 @@ export class ApexGame {
     if (this.isHidden) {
       this.persistSafePosition();
       this.saveSystem.flushPendingSave();
+      this.input.clearAll();
+      if (this.ready && this.screen === 'playing' && this.touchEnabled) {
+        this.setScreen('paused');
+      }
     } else {
       this.lastFrameMs = performance.now();
+      this.syncMobileState();
       if (!this.saveSystem.state.settings.muted) this.audio.unlock();
     }
   };
