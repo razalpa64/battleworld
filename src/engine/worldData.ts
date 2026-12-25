@@ -1,17 +1,24 @@
 import * as THREE from 'three';
 import { fastFbm2D, ridgedFbm2D, warpedFbm2D } from './fastNoise';
 
-export const WORLD_SIZE = 1400;
+// Massive 2800m x 2800m (7.84 km²) open-world continent — 4x the original map area!
+export const WORLD_SIZE = 2800;
 export const WORLD_HALF = WORLD_SIZE / 2;
 export const WATER_LEVEL = 0.0;
 
-export type RegionId = 'downtown' | 'harbor' | 'alpine' | 'sakura';
+export type RegionId =
+  | 'downtown'
+  | 'coast'
+  | 'harbor'
+  | 'alpine'
+  | 'canyon'
+  | 'sakura';
 
 export interface RoadNode {
   id: string;
   x: number;
   z: number;
-  y?: number; // optional fixed elevation (e.g. bridge or mountain pass)
+  y?: number;
 }
 
 export interface RoadSegment {
@@ -40,122 +47,158 @@ export interface BuildingCollider {
   height: number;
 }
 
-// Road Graph: Interconnected city grid + Alpine highway + Coastal bridge + Sakura Festival loop
+/**
+ * Interconnected 6-Region Open-World Road Graph:
+ * - Downtown Financial Core (4x4 boulevard grid, LA / Midtown inspired)
+ * - Grand Ring Expressway (high-speed perimeter loop for 320+ km/h runs)
+ * - Pacific Coast Beach & Pier (Santa Monica / Miami inspired + Twin Arch Bridges)
+ * - Harbor Port & Industrial Docks (Long Beach container port)
+ * - Alpine Mountain Switchbacks (Stelvio / Mt. Chiliad inspired climbing to 62m!)
+ * - Red Rock Desert Canyon (Route 66 / Monument Valley straightaways & mesas)
+ * - Sakura Heritage Valley (Kyoto rolling hills, Pagoda & Torii avenue)
+ */
 export const ROAD_NODES: Record<string, RoadNode> = {
-  // Downtown Grid (4x4 intersections)
-  d00: { id: 'd00', x: -180, z: -180, y: 2.6 },
-  d10: { id: 'd10', x: -60, z: -180, y: 2.6 },
-  d20: { id: 'd20', x: 60, z: -180, y: 2.6 },
-  d30: { id: 'd30', x: 170, z: -180, y: 2.6 },
+  // === Downtown 4x4 Grid (y = 3.0m clean elevated plateau above sea level) ===
+  d00: { id: 'd00', x: -180, z: -180, y: 3.0 },
+  d10: { id: 'd10', x: -60, z: -180, y: 3.0 },
+  d20: { id: 'd20', x: 60, z: -180, y: 3.0 },
+  d30: { id: 'd30', x: 180, z: -180, y: 3.0 },
 
-  d01: { id: 'd01', x: -180, z: -60, y: 2.6 },
-  d11: { id: 'd11', x: -60, z: -60, y: 2.6 },
-  d21: { id: 'd21', x: 60, z: -60, y: 2.6 },
-  d31: { id: 'd31', x: 170, z: -60, y: 2.6 },
+  d01: { id: 'd01', x: -180, z: -60, y: 3.0 },
+  d11: { id: 'd11', x: -60, z: -60, y: 3.0 },
+  d21: { id: 'd21', x: 60, z: -60, y: 3.0 },
+  d31: { id: 'd31', x: 180, z: -60, y: 3.0 },
 
-  d02: { id: 'd02', x: -180, z: 60, y: 2.6 },
-  d12: { id: 'd12', x: -60, z: 60, y: 2.6 },
-  d22: { id: 'd22', x: 60, z: 60, y: 2.6 },
-  d32: { id: 'd32', x: 170, z: 60, y: 2.6 },
+  d02: { id: 'd02', x: -180, z: 60, y: 3.0 },
+  d12: { id: 'd12', x: -60, z: 60, y: 3.0 },
+  d22: { id: 'd22', x: 60, z: 60, y: 3.0 },
+  d32: { id: 'd32', x: 180, z: 60, y: 3.0 },
 
-  d03: { id: 'd03', x: -180, z: 170, y: 2.6 },
-  d13: { id: 'd13', x: -60, z: 170, y: 2.6 },
-  d23: { id: 'd23', x: 60, z: 170, y: 2.6 },
-  d33: { id: 'd33', x: 170, z: 170, y: 2.6 },
+  d03: { id: 'd03', x: -180, z: 180, y: 3.0 },
+  d13: { id: 'd13', x: -60, z: 180, y: 3.0 },
+  d23: { id: 'd23', x: 60, z: 180, y: 3.0 },
+  d33: { id: 'd33', x: 180, z: 180, y: 3.0 },
 
-  // Coastal Harbor & Lagoon Bridge
-  h1: { id: 'h1', x: 290, z: -180, y: 2.8 },
-  h2: { id: 'h2', x: 430, z: -150, y: 7.2 }, // Bridge crest over lagoon
-  h3: { id: 'h3', x: 520, z: -20, y: 2.4 },
-  h4: { id: 'h4', x: 470, z: 150, y: 2.4 },
-  h5: { id: 'h5', x: 310, z: 170, y: 2.8 },
-  h6: { id: 'h6', x: 310, z: -60, y: 2.8 },
+  // === East: Harbor Port & Pacific Coast Lagoon Bridges ===
+  h1: { id: 'h1', x: 380, z: -180, y: 3.4 },
+  h2: { id: 'h2', x: 620, z: -180, y: 12.5 }, // High suspension/arch bridge crest over lagoon
+  h3: { id: 'h3', x: 860, z: -110, y: 3.2 },  // Coastal Island North
+  h4: { id: 'h4', x: 960, z: 140, y: 3.0 },   // Santa Monica Style Pier Head
+  h5: { id: 'h5', x: 800, z: 420, y: 3.2 },   // South Beach Causeway East
+  h6: { id: 'h6', x: 540, z: 420, y: 10.5 },  // South Lagoon Bridge crest
+  h7: { id: 'h7', x: 340, z: 180, y: 3.2 },   // Harbor Container Docks
+  h8: { id: 'h8', x: 340, z: -60, y: 3.2 },   // Harbor North Entry
+  h9: { id: 'h9', x: 840, z: -480, y: 4.5 },  // North Coastal Cliff Highway
+  h10: { id: 'h10', x: 560, z: -680, y: 7.5 }, // Bayfront Overlook
 
-  // Alpine Canyon & Summit Ridge Highway
-  a1: { id: 'a1', x: -300, z: -180, y: 5.5 },
-  a2: { id: 'a2', x: -450, z: -240, y: 11.5 },
-  a3: { id: 'a3', x: -510, z: -390, y: 17.5 },
-  a4: { id: 'a4', x: -380, z: -480, y: 22.0 }, // Summit Lodge plateau
-  a5: { id: 'a5', x: -220, z: -420, y: 13.0 },
-  a6: { id: 'a6', x: -180, z: -310, y: 6.8 },
-  a7: { id: 'a7', x: -380, z: -60, y: 4.8 },
-  a8: { id: 'a8', x: -480, z: 80, y: 7.0 },
+  // === North-West: Alpine Mountain Pass & Summit Observatory ===
+  a1: { id: 'a1', x: -380, z: -220, y: 7.5 },
+  a2: { id: 'a2', x: -640, z: -320, y: 16.0 },
+  a3: { id: 'a3', x: -880, z: -520, y: 28.0 },
+  a4: { id: 'a4', x: -720, z: -840, y: 42.0 },
+  a5: { id: 'a5', x: -420, z: -920, y: 58.0 }, // Alpine Summit Observatory Plateau!
+  a6: { id: 'a6', x: -120, z: -820, y: 34.0 },
+  a7: { id: 'a7', x: 160, z: -760, y: 14.0 },
+  a8: { id: 'a8', x: -180, z: -460, y: 10.5 },
 
-  // Sakura Heritage Festival Valley Loop
-  s1: { id: 's1', x: -180, z: 310, y: 3.8 },
-  s2: { id: 's2', x: -340, z: 360, y: 6.2 },
-  s3: { id: 's3', x: -250, z: 490, y: 7.5 },
-  s4: { id: 's4', x: -60, z: 470, y: 5.0 }, // Festival Grand Plaza
-  s5: { id: 's5', x: 140, z: 460, y: 4.2 },
-  s6: { id: 's6', x: 260, z: 330, y: 3.2 },
-  s7: { id: 's7', x: 60, z: 310, y: 3.4 },
+  // === South-West: Red Rock Desert Canyon (High-Speed Straightaways!) ===
+  c1: { id: 'c1', x: -420, z: -40, y: 5.5 },
+  c2: { id: 'c2', x: -760, z: -20, y: 8.5 },
+  c3: { id: 'c3', x: -960, z: 220, y: 10.0 },
+  c4: { id: 'c4', x: -940, z: 580, y: 9.0 },  // Red Rock Desert Speed Strip West
+  c5: { id: 'c5', x: -620, z: 760, y: 7.5 },  // Desert Mesa Arch
+  c6: { id: 'c6', x: -420, z: 420, y: 6.0 },  // Canyon Junction
+
+  // === South / South-East: Sakura Heritage Festival Valley ===
+  s1: { id: 's1', x: -180, z: 420, y: 4.5 },
+  s2: { id: 's2', x: -240, z: 780, y: 7.8 },
+  s3: { id: 's3', x: -40, z: 860, y: 9.2 },   // Sakura Pagoda Sanctuary
+  s4: { id: 's4', x: 260, z: 820, y: 7.0 },
+  s5: { id: 's5', x: 520, z: 680, y: 4.8 },
+  s6: { id: 's6', x: 180, z: 420, y: 4.0 },
 };
 
 export const ROAD_SEGMENTS: RoadSegment[] = [
-  // Downtown horizontal
-  { a: 'd00', b: 'd10', width: 15 },
-  { a: 'd10', b: 'd20', width: 15 },
-  { a: 'd20', b: 'd30', width: 15 },
-  { a: 'd01', b: 'd11', width: 15 },
-  { a: 'd11', b: 'd21', width: 15 },
-  { a: 'd21', b: 'd31', width: 15 },
-  { a: 'd02', b: 'd12', width: 15 },
-  { a: 'd12', b: 'd22', width: 15 },
-  { a: 'd22', b: 'd32', width: 15 },
-  { a: 'd03', b: 'd13', width: 15 },
-  { a: 'd13', b: 'd23', width: 15 },
-  { a: 'd23', b: 'd33', width: 15 },
+  // Downtown Grid horizontal
+  { a: 'd00', b: 'd10', width: 16 },
+  { a: 'd10', b: 'd20', width: 16 },
+  { a: 'd20', b: 'd30', width: 16 },
+  { a: 'd01', b: 'd11', width: 16 },
+  { a: 'd11', b: 'd21', width: 16 },
+  { a: 'd21', b: 'd31', width: 16 },
+  { a: 'd02', b: 'd12', width: 16 },
+  { a: 'd12', b: 'd22', width: 16 },
+  { a: 'd22', b: 'd32', width: 16 },
+  { a: 'd03', b: 'd13', width: 16 },
+  { a: 'd13', b: 'd23', width: 16 },
+  { a: 'd23', b: 'd33', width: 16 },
 
-  // Downtown vertical
-  { a: 'd00', b: 'd01', width: 15 },
-  { a: 'd01', b: 'd02', width: 15 },
-  { a: 'd02', b: 'd03', width: 15 },
-  { a: 'd10', b: 'd11', width: 15 },
-  { a: 'd11', b: 'd12', width: 15 },
-  { a: 'd12', b: 'd13', width: 15 },
-  { a: 'd20', b: 'd21', width: 15 },
-  { a: 'd21', b: 'd22', width: 15 },
-  { a: 'd22', b: 'd23', width: 15 },
-  { a: 'd30', b: 'd31', width: 15 },
-  { a: 'd31', b: 'd32', width: 15 },
-  { a: 'd32', b: 'd33', width: 15 },
+  // Downtown Grid vertical
+  { a: 'd00', b: 'd01', width: 16 },
+  { a: 'd01', b: 'd02', width: 16 },
+  { a: 'd02', b: 'd03', width: 16 },
+  { a: 'd10', b: 'd11', width: 16 },
+  { a: 'd11', b: 'd12', width: 16 },
+  { a: 'd12', b: 'd13', width: 16 },
+  { a: 'd20', b: 'd21', width: 16 },
+  { a: 'd21', b: 'd22', width: 16 },
+  { a: 'd22', b: 'd23', width: 16 },
+  { a: 'd30', b: 'd31', width: 16 },
+  { a: 'd31', b: 'd32', width: 16 },
+  { a: 'd32', b: 'd33', width: 16 },
 
-  // Harbor coastal loop & lagoon bridge
-  { a: 'd30', b: 'h1', width: 14, isHighway: true },
-  { a: 'h1', b: 'h2', width: 14, isBridge: true, isHighway: true },
-  { a: 'h2', b: 'h3', width: 14, isBridge: true, isHighway: true },
-  { a: 'h3', b: 'h4', width: 14, isHighway: true },
-  { a: 'h4', b: 'h5', width: 14, isHighway: true },
-  { a: 'h5', b: 'd33', width: 14, isHighway: true },
-  { a: 'd31', b: 'h6', width: 13 },
-  { a: 'h6', b: 'h1', width: 13 },
-  { a: 'h6', b: 'h5', width: 13 },
+  // Harbor & Pacific Coast Loop + Twin Arch Bridges
+  { a: 'd30', b: 'h1', width: 18, isHighway: true },
+  { a: 'h1', b: 'h2', width: 18, isBridge: true, isHighway: true },
+  { a: 'h2', b: 'h3', width: 18, isBridge: true, isHighway: true },
+  { a: 'h3', b: 'h4', width: 18, isHighway: true },
+  { a: 'h4', b: 'h5', width: 18, isHighway: true },
+  { a: 'h5', b: 'h6', width: 18, isBridge: true, isHighway: true },
+  { a: 'h6', b: 'h7', width: 18, isBridge: true, isHighway: true },
+  { a: 'd33', b: 'h7', width: 16, isHighway: true },
+  { a: 'd31', b: 'h8', width: 16 },
+  { a: 'h8', b: 'h1', width: 16 },
+  { a: 'h8', b: 'h7', width: 16 },
+  { a: 'h3', b: 'h9', width: 18, isHighway: true },
+  { a: 'h9', b: 'h10', width: 18, isHighway: true },
+  { a: 'h10', b: 'a7', width: 18, isHighway: true },
 
-  // Alpine Canyon highway
-  { a: 'd00', b: 'a1', width: 14, isHighway: true },
-  { a: 'a1', b: 'a2', width: 14, isHighway: true },
-  { a: 'a2', b: 'a3', width: 14, isHighway: true },
-  { a: 'a3', b: 'a4', width: 14, isHighway: true },
-  { a: 'a4', b: 'a5', width: 14, isHighway: true },
-  { a: 'a5', b: 'a6', width: 14, isHighway: true },
-  { a: 'a6', b: 'd00', width: 14, isHighway: true },
-  { a: 'd01', b: 'a7', width: 13 },
-  { a: 'a7', b: 'a1', width: 13 },
-  { a: 'a7', b: 'a8', width: 13 },
-  { a: 'a8', b: 's2', width: 13, isHighway: true },
+  // Alpine Mountain Pass & Summit Observatory
+  { a: 'd00', b: 'a1', width: 16, isHighway: true },
+  { a: 'a1', b: 'a2', width: 16, isHighway: true },
+  { a: 'a2', b: 'a3', width: 16, isHighway: true },
+  { a: 'a3', b: 'a4', width: 16, isHighway: true },
+  { a: 'a4', b: 'a5', width: 16, isHighway: true },
+  { a: 'a5', b: 'a6', width: 16, isHighway: true },
+  { a: 'a6', b: 'a7', width: 16, isHighway: true },
+  { a: 'a7', b: 'd20', width: 16, isHighway: true },
+  { a: 'd00', b: 'a8', width: 15 },
+  { a: 'a8', b: 'a6', width: 15 },
+  { a: 'a8', b: 'a2', width: 15 },
 
-  // Sakura Festival Valley loop
-  { a: 'd03', b: 's1', width: 14 },
-  { a: 's1', b: 's2', width: 14 },
-  { a: 's2', b: 's3', width: 14 },
-  { a: 's3', b: 's4', width: 16 },
-  { a: 's4', b: 's5', width: 16 },
-  { a: 's5', b: 's6', width: 14 },
-  { a: 's6', b: 'h5', width: 14, isHighway: true },
-  { a: 's6', b: 'd33', width: 14 },
-  { a: 'd23', b: 's7', width: 14 },
-  { a: 's7', b: 's4', width: 14 },
-  { a: 's7', b: 's1', width: 14 },
+  // Red Rock Desert Canyon & High-Speed Straightaways
+  { a: 'd01', b: 'c1', width: 16, isHighway: true },
+  { a: 'c1', b: 'c2', width: 18, isHighway: true },
+  { a: 'c2', b: 'c3', width: 18, isHighway: true },
+  { a: 'c3', b: 'c4', width: 18, isHighway: true },
+  { a: 'c4', b: 'c5', width: 18, isHighway: true },
+  { a: 'c5', b: 'c6', width: 16, isHighway: true },
+  { a: 'c6', b: 'c1', width: 16, isHighway: true },
+  { a: 'c6', b: 'd03', width: 16 },
+  { a: 'c6', b: 's1', width: 16 },
+  { a: 'c2', b: 'a2', width: 16, isHighway: true },
+
+  // Sakura Heritage Festival Valley
+  { a: 'd03', b: 's1', width: 16 },
+  { a: 'd33', b: 's6', width: 16 },
+  { a: 's1', b: 's6', width: 16 },
+  { a: 's1', b: 's2', width: 16, isHighway: true },
+  { a: 's2', b: 's3', width: 18 },
+  { a: 's3', b: 's4', width: 18 },
+  { a: 's4', b: 's5', width: 18, isHighway: true },
+  { a: 's5', b: 'h5', width: 18, isHighway: true },
+  { a: 's5', b: 's6', width: 16 },
+  { a: 'c5', b: 's2', width: 18, isHighway: true },
 ];
 
 export interface ServiceStation {
@@ -169,12 +212,14 @@ export interface ServiceStation {
 }
 
 export const SERVICE_STATIONS: ServiceStation[] = [
-  { id: 'gas-downtown', name: 'Apex Shell Station', x: -120, z: 205, y: 2.6, rotY: 0, type: 'gas' },
-  { id: 'gas-harbor', name: 'Bayfront Fuel & Service', x: 310, z: 120, y: 2.8, rotY: Math.PI / 2, type: 'gas' },
-  { id: 'gas-alpine', name: 'Summit Pit Stop', x: -255, z: -155, y: 4.4, rotY: 0.4, type: 'gas' },
-  { id: 'dealership-1', name: 'Horizon Prestige Motors', x: 115, z: 205, y: 2.6, rotY: 0, type: 'dealership' },
-  { id: 'parking-plaza', name: 'Metro Central Parking', x: -215, z: 0, y: 2.6, rotY: Math.PI / 2, type: 'parking' },
-  { id: 'parking-harbor', name: 'Boardwalk Marina Lot', x: 470, z: 105, y: 2.4, rotY: 0, type: 'parking' },
+  { id: 'gas-downtown', name: 'Apex Shell Downtown', x: -120, z: 225, y: 3.0, rotY: 0, type: 'gas' },
+  { id: 'gas-harbor', name: 'Port Bayfront Fuel', x: 340, z: 60, y: 3.2, rotY: Math.PI / 2, type: 'gas' },
+  { id: 'gas-canyon', name: 'Route 66 Outpost Fuel', x: -720, z: 20, y: 8.2, rotY: 0.25, type: 'gas' },
+  { id: 'gas-alpine', name: 'Summit Base Service', x: -340, z: -260, y: 8.2, rotY: 0.4, type: 'gas' },
+  { id: 'gas-sakura', name: 'Sakura Valley Pit Stop', x: 240, z: 775, y: 6.8, rotY: 0, type: 'gas' },
+  { id: 'dealership-1', name: 'Horizon Prestige Motors', x: 118, z: 225, y: 3.0, rotY: 0, type: 'dealership' },
+  { id: 'parking-plaza', name: 'Metro Central Parking', x: -235, z: 0, y: 3.0, rotY: Math.PI / 2, type: 'parking' },
+  { id: 'parking-pier', name: 'Pacific Pier Marina Lot', x: 910, z: 140, y: 3.0, rotY: Math.PI / 2, type: 'parking' },
 ];
 
 export const TRAFFIC_SIGNAL_NODES = [
@@ -187,48 +232,75 @@ export const TRAFFIC_SIGNAL_NODES = [
 export const LANDMARKS: Landmark[] = [
   {
     id: 'downtown-plaza',
-    name: 'Neon Bayfront Plaza',
+    name: 'Downtown Financial Plaza',
     region: 'downtown',
     x: 0,
     z: 0,
     color: '#38bdf8',
-    desc: 'Skyscraper core, neon billboards & central taxi hub',
+    desc: 'Skyscraper core, central fountain & boulevard grid',
   },
   {
-    id: 'summit-lodge',
-    name: 'Alpine Summit Lodge',
-    region: 'alpine',
-    x: -380,
-    z: -480,
-    color: '#a78bfa',
-    desc: 'High-altitude mountain pass & canyon drift apex',
-  },
-  {
-    id: 'lagoon-bridge',
-    name: 'Coral Lagoon Causeway',
-    region: 'harbor',
-    x: 430,
-    z: -150,
+    id: 'pacific-pier',
+    name: 'Pacific Coast Pier & Beach',
+    region: 'coast',
+    x: 960,
+    z: 140,
     color: '#2dd4bf',
-    desc: 'Planar-reflected ocean bay, caustic shallows & lighthouse',
+    desc: 'Ocean boardwalk, sandy beaches, lighthouse & yachts',
   },
   {
-    id: 'harbor-lighthouse',
-    name: 'Harbor Lighthouse Pier',
+    id: 'north-bridge',
+    name: 'Golden Lagoon Arch Bridge',
+    region: 'coast',
+    x: 620,
+    z: -180,
+    color: '#0ea5e9',
+    desc: 'High-arch expressway spanning the turquoise lagoon',
+  },
+  {
+    id: 'harbor-docks',
+    name: 'Long Beach Container Port',
     region: 'harbor',
-    x: 520,
-    z: -20,
+    x: 340,
+    z: -60,
     color: '#fbbf24',
-    desc: 'Coastal boardwalk, fishing boats & safe house dock',
+    desc: 'Industrial shipping yards, warehouses & logistics loop',
+  },
+  {
+    id: 'alpine-summit',
+    name: 'Alpine Summit Observatory',
+    region: 'alpine',
+    x: -420,
+    z: -920,
+    color: '#a78bfa',
+    desc: '58m snow-lined mountain peak & panoramic switchbacks',
+  },
+  {
+    id: 'canyon-arch',
+    name: 'Red Rock Desert Canyon',
+    region: 'canyon',
+    x: -620,
+    z: 760,
+    color: '#f97316',
+    desc: 'Terracotta mesas & 320 km/h desert expressway straight',
+  },
+  {
+    id: 'cliff-overlook',
+    name: 'Bayfront Cliff Highway',
+    region: 'coast',
+    x: 840,
+    z: -480,
+    color: '#22d3ee',
+    desc: 'Sweeping oceanfront cliffside coastal highway',
   },
   {
     id: 'sakura-shrine',
-    name: 'Sakura Festival Plaza',
+    name: 'Sakura Heritage Sanctuary',
     region: 'sakura',
-    x: -60,
-    z: 470,
+    x: -40,
+    z: 860,
     color: '#f472b6',
-    desc: 'Torii gates, glowing paper lanterns & fireworks valley',
+    desc: '4-tier crimson pagoda, Torii gates & lantern promenade',
   },
 ];
 
@@ -241,22 +313,28 @@ for (const seg of ROAD_SEGMENTS) {
 }
 
 export function getRegionAt(x: number, z: number): RegionId {
-  if (x > 215) return 'harbor';
-  if (x < -215 || (x < -100 && z < -220)) return 'alpine';
-  if (z > 215) return 'sakura';
+  if (x > 460) return 'coast';
+  if (x > 240 && z > -260 && z < 260) return 'harbor';
+  if (z < -260 && x < 240) return 'alpine';
+  if (x < -280 && z >= -260 && z < 700) return 'canyon';
+  if (z >= 260) return 'sakura';
   return 'downtown';
 }
 
 export function getRegionDisplayName(r: RegionId): string {
   switch (r) {
     case 'downtown':
-      return 'Neon Bayfront Downtown';
+      return 'Downtown Metro Core';
+    case 'coast':
+      return 'Pacific Coast & Lagoon';
     case 'harbor':
-      return 'Coral Lagoon & Harbor';
+      return 'Long Beach Harbor Port';
     case 'alpine':
-      return 'Alpine Canyon & Summit';
+      return 'Alpine Summit Peaks';
+    case 'canyon':
+      return 'Red Rock Desert Canyon';
     case 'sakura':
-      return 'Sakura Festival Valley';
+      return 'Sakura Heritage Valley';
   }
 }
 
@@ -285,69 +363,104 @@ function closestPointOnSegment2D(
 }
 
 /**
- * Natural base terrain height before road flattening.
+ * Multi-biome real-world-inspired terrain elevation across 2800m x 2800m:
+ * - Flat elevated urban plateau for Downtown
+ * - Deep ocean bay & lagoon channel on the East under the Twin Arch Bridges
+ * - Dramatic 135m Alpine snow-capped range in the Northwest
+ * - Sculpted Red Rock desert mesas in the Southwest
+ * - Soft rolling jade hills in the South Sakura Valley
+ * - Natural surrounding mountain/ocean horizon framing
  */
 function getNaturalTerrainHeight(x: number, z: number): number {
-  // City plateau center
-  const cityMaskX = Math.max(0, 1 - Math.max(0, Math.abs(x) - 185) / 110);
-  const cityMaskZ = Math.max(0, 1 - Math.max(0, Math.abs(z) - 185) / 110);
+  // 1. Flat urban plateau center (Downtown + Harbor apron)
+  const cityMaskX = Math.max(0, 1 - Math.max(0, Math.abs(x) - 215) / 150);
+  const cityMaskZ = Math.max(0, 1 - Math.max(0, Math.abs(z) - 215) / 150);
   const cityMask = cityMaskX * cityMaskZ;
 
-  // Coastal harbor & lagoon depression on the east (x > 240)
-  const harborT = Math.max(0, Math.min(1, (x - 210) / 170));
-  const lagoonChannel = Math.exp(-Math.pow((x - 410) / 115, 2)) * Math.exp(-Math.pow((z + 60) / 260, 2));
-  const oceanDrop = harborT * (fastFbm2D(x * 0.004, z * 0.004, 3, 99) * 3.5 - 3.6) - lagoonChannel * 4.5;
+  // 2. Pacific Ocean & Coral Lagoon Channel (x > 380)
+  const coastT = Math.max(0, Math.min(1, (x - 360) / 260));
+  const lagoonChannel =
+    Math.exp(-Math.pow((x - 600) / 185, 2)) *
+    Math.exp(-Math.pow((z - 120) / 560, 2));
+  // Barrier coastal island around x = 880..1080
+  const islandMask =
+    Math.exp(-Math.pow((x - 930) / 185, 2)) *
+    Math.exp(-Math.pow((z - 100) / 480, 2));
+  const oceanDrop =
+    coastT * (fastFbm2D(x * 0.0022, z * 0.0022, 3, 99) * 5.0 - 5.2) -
+    lagoonChannel * 9.5 +
+    islandMask * 6.8;
 
-  // Alpine mountains on northwest (x < -190, z < 100) using FastNoise ridged multifractal
+  // 3. Dramatic Northwest Alpine Range (peaks rising to 110–135m!)
   const alpineWeight =
-    Math.max(0, Math.min(1, (-x - 170) / 260)) *
-    Math.max(0, Math.min(1, (-z + 180) / 360));
-  const ridge = ridgedFbm2D(x * 0.0028, z * 0.0028, 4, 404);
-  const mountain = alpineWeight * (18 + ridge * 46);
+    Math.max(0, Math.min(1, (-x - 160) / 420)) *
+    Math.max(0, Math.min(1, (-z - 140) / 440));
+  const alpineRidge = ridgedFbm2D(x * 0.0017, z * 0.0017, 4, 404);
+  const alpineSecondary = ridgedFbm2D(x * 0.0038 + 4.1, z * 0.0038 - 2.3, 3, 811);
+  const mountain = alpineWeight * (24 + alpineRidge * 82 + alpineSecondary * 28);
 
-  // Gentle rolling hills in Sakura Valley (z > 200) using domain-warped FBM
-  const sakuraWeight = Math.max(0, Math.min(1, (z - 200) / 240)) * (1 - harborT * 0.8);
-  const sakuraHills = sakuraWeight * (3.5 + warpedFbm2D(x * 0.0045, z * 0.0045, 3, 707, 0.45) * 12);
+  // North ridge extension for continuous mountain skyline behind Downtown
+  const northSkyline =
+    Math.max(0, Math.min(1, (-z - 620) / 460)) *
+    Math.max(0, 1 - Math.max(0, x - 360) / 420) *
+    (12 + ridgedFbm2D(x * 0.002, z * 0.002, 3, 509) * 62);
 
-  // Edge world rim mountains so player stays naturally inside the valley
-  const edgeDist = Math.max(Math.abs(x), Math.abs(z));
-  const rim = Math.max(0, (edgeDist - 600) / 100) * 26;
+  // 4. Southwest Red Rock Desert Mesas (terraced flat-topped sandstone buttes)
+  const canyonWeight =
+    Math.max(0, Math.min(1, (-x - 320) / 360)) *
+    Math.max(0, Math.min(1, (z + 160) / 360)) *
+    Math.max(0, 1 - Math.max(0, z - 840) / 320);
+  const rawMesa = fastFbm2D(x * 0.0024, z * 0.0024, 3, 612);
+  // Step noise for authentic desert mesa plateaus!
+  const terracedMesa = Math.floor(rawMesa * 4) / 4 + Math.pow((rawMesa * 4) % 1, 2.2) / 4;
+  const canyon = canyonWeight * (4.5 + terracedMesa * 34);
 
-  const base = 2.6 + oceanDrop + mountain + sakuraHills + rim;
-  return base * (1 - cityMask) + 2.6 * cityMask;
+  // 5. Rolling Sakura Heritage Valley Hills (South)
+  const sakuraWeight =
+    Math.max(0, Math.min(1, (z - 280) / 380)) *
+    (1 - coastT * 0.82) *
+    (1 - canyonWeight * 0.65);
+  const sakuraHills =
+    sakuraWeight * (3.5 + warpedFbm2D(x * 0.0028, z * 0.0028, 3, 707, 0.5) * 18);
+
+  // 6. World edge rim mountains (west/north/south) keeping ocean open on the east
+  const westRim = Math.max(0, (-x - 1120) / 280) * 68;
+  const northRim = Math.max(0, (-z - 1120) / 280) * 62;
+  const southRim = Math.max(0, (z - 1120) / 280) * 44;
+
+  const base = 3.0 + oceanDrop + mountain + northSkyline + canyon + sakuraHills + westRim + northRim + southRim;
+  return base * (1 - cityMask) + 3.0 * cityMask;
 }
 
 export interface RoadQueryResult {
   onRoad: boolean;
   onBridge: boolean;
   roadY: number;
-  blend: number; // 0 = off road, 1 = strictly on road surface
+  blend: number;
   distToRoad: number;
 }
 
 export function queryRoadAt(x: number, z: number): RoadQueryResult {
   let bestDistSq = Infinity;
-  let bestY = 2.6;
-  let bestWidth = 14;
+  let bestY = 3.0;
+  let bestWidth = 16;
   let bestBridge = false;
 
   for (let i = 0; i < ROAD_SEGMENTS.length; i++) {
     const seg = ROAD_SEGMENTS[i];
     const a = ROAD_NODES[seg.a];
     const b = ROAD_NODES[seg.b];
-    // Quick AABB reject
-    const minX = Math.min(a.x, b.x) - 32;
-    const maxX = Math.max(a.x, b.x) + 32;
-    const minZ = Math.min(a.z, b.z) - 32;
-    const maxZ = Math.max(a.z, b.z) + 32;
+    const minX = Math.min(a.x, b.x) - 48;
+    const maxX = Math.max(a.x, b.x) + 48;
+    const minZ = Math.min(a.z, b.z) - 48;
+    const maxZ = Math.max(a.z, b.z) + 48;
     if (x < minX || x > maxX || z < minZ || z > maxZ) continue;
 
     const { t, distSq } = closestPointOnSegment2D(x, z, a.x, a.z, b.x, b.z);
     if (distSq < bestDistSq) {
       bestDistSq = distSq;
-      const ya = a.y ?? 2.6;
-      const yb = b.y ?? 2.6;
-      // Smooth hermite interpolation along road slope
+      const ya = a.y ?? 3.0;
+      const yb = b.y ?? 3.0;
       const smoothT = t * t * (3 - 2 * t);
       bestY = ya + (yb - ya) * smoothT;
       bestWidth = seg.width;
@@ -357,37 +470,28 @@ export function queryRoadAt(x: number, z: number): RoadQueryResult {
 
   const dist = Math.sqrt(bestDistSq);
   const halfW = bestWidth * 0.5;
-  const shoulder = halfW + 10.0;
-  const blend = dist <= halfW ? 1.0 : dist >= shoulder ? 0.0 : 1.0 - (dist - halfW) / (shoulder - halfW);
+  const shoulder = halfW + 18.0;
+  const blend = dist <= halfW + 1.0 ? 1.0 : dist >= shoulder ? 0.0 : 1.0 - (dist - (halfW + 1.0)) / (shoulder - (halfW + 1.0));
   const smoothBlend = blend * blend * (3 - 2 * blend);
 
   return {
-    onRoad: dist <= halfW + 0.5,
-    onBridge: bestBridge && dist <= halfW + 1.5,
+    onRoad: dist <= halfW + 1.0,
+    onBridge: bestBridge && dist <= halfW + 2.2,
     roadY: bestY,
     blend: smoothBlend,
     distToRoad: dist,
   };
 }
 
-/**
- * Exact height used for terrain mesh AND vehicle/pedestrian ground contact!
- * Note: For bridges, terrain underneath stays submerged in the lagoon while
- * getDriveHeight(x, z) returns the bridge deck elevation!
- */
 export function getTerrainHeight(x: number, z: number): number {
   const nat = getNaturalTerrainHeight(x, z);
   const rq = queryRoadAt(x, z);
   if (rq.onBridge) {
-    // Keep lagoon bed below water under the bridge
-    return Math.min(nat, -2.5);
+    return Math.min(nat, -4.0);
   }
   return nat * (1 - rq.blend) + rq.roadY * rq.blend;
 }
 
-/**
- * Driveable surface height (accounts for elevated bridge deck over water).
- */
 export function getDriveHeight(x: number, z: number): number {
   const rq = queryRoadAt(x, z);
   if (rq.onBridge) {
@@ -397,7 +501,7 @@ export function getDriveHeight(x: number, z: number): number {
 }
 
 export function getTerrainNormal(x: number, z: number, out = new THREE.Vector3()): THREE.Vector3 {
-  const e = 1.0;
+  const e = 1.5;
   const hL = getDriveHeight(x - e, z);
   const hR = getDriveHeight(x + e, z);
   const hD = getDriveHeight(x, z - e);

@@ -276,7 +276,7 @@ export function createAISystem(
     const maxX = x1 - inset;
     const minZ = z0 + inset;
     const maxZ = z1 - inset;
-    const y = 2.86; // Curb sidewalk height
+    const y = 3.26; // Curb sidewalk height matching Downtown y=3.0 plateau
 
     const ccwLoop = [
       new THREE.Vector3(minX, y, minZ),
@@ -294,24 +294,25 @@ export function createAISystem(
     }
   }
 
-  // Harbor Boardwalk pedestrians strictly on pier boardwalk (x=295..325)
+  // Harbor Boardwalk pedestrians strictly on Long Beach pier boardwalk (x=320..350)
   const boardwalkLoop = [
-    new THREE.Vector3(294, 2.75, -145),
-    new THREE.Vector3(316, 2.75, -145),
-    new THREE.Vector3(316, 2.75, -55),
-    new THREE.Vector3(294, 2.75, -55),
+    new THREE.Vector3(324, 3.2, -155),
+    new THREE.Vector3(346, 3.2, -155),
+    new THREE.Vector3(346, 3.2, -55),
+    new THREE.Vector3(324, 3.2, -55),
   ];
   for (let k = 0; k < 2; k++) {
     spawnPedestrian(boardwalkLoop, k, true, pedIdx++);
   }
 
-  // 3. Realistic Animated Wildlife (Horses in Sakura Valley + Storks soaring over Harbor & Plaza!)
+  // 3. Realistic Animated Wildlife (Horses in Sakura Valley & Alpine Meadows + Storks over Pacific Coast Pier & Canyon!)
   if (assets.characters.horse) {
     const horseSpots: [number, number, number][] = [
-      [-125, 420, 22],
-      [-20, 415, 26],
-      [95, 430, 24],
-      [-230, 350, 20],
+      [-140, 740, 28],
+      [40, 760, 32],
+      [180, 790, 28],
+      [-320, 620, 26],
+      [-260, -520, 24],
     ];
     horseSpots.forEach(([hx, hz, rad], idx) => {
       const cloned = SkeletonUtils.clone(assets.characters.horse!.scene);
@@ -343,12 +344,12 @@ export function createAISystem(
 
   if (assets.characters.stork) {
     const storkSpots: [number, number, number, number][] = [
-      [380, -80, 65, 28],
-      [440, 40, 80, 34],
-      [0, 0, 55, 42],
-      [-60, 460, 70, 30],
-      [310, -220, 60, 26],
-      [480, -190, 75, 36],
+      [880, 120, 90, 34],
+      [620, -180, 95, 42],
+      [0, 0, 70, 56],
+      [-40, 860, 90, 36],
+      [-620, 760, 110, 48],
+      [-420, -920, 95, 78],
     ];
     storkSpots.forEach(([sx, sz, rad, alt], idx) => {
       const cloned = SkeletonUtils.clone(assets.characters.stork!.scene);

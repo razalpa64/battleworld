@@ -187,7 +187,7 @@ export class ApexGame {
       62,
       container.clientWidth / container.clientHeight,
       0.22,
-      2400
+      4400
     );
 
     this.hemiLight = new THREE.HemisphereLight(0x7cb8ff, 0x363029, 0.56);
@@ -842,7 +842,7 @@ export class ApexGame {
       // World animations & Traffic Signals
       this.world.updateTrafficSignals(this.elapsedTime);
       this.world.waterReflector.visible =
-        this.graphicsPreset !== 'low' && (playerPos.x > 120 || this.camera.position.x > 140);
+        this.graphicsPreset !== 'low' && (playerPos.x > 260 || this.camera.position.x > 280);
       this.world.lighthousePivot.rotation.y = this.elapsedTime * 0.65;
       for (const b of this.world.boats) {
         b.mesh.position.y = b.basePos.y + Math.sin(this.elapsedTime * 1.8 + b.phase) * 0.22;
@@ -1108,16 +1108,16 @@ export class ApexGame {
 
     const w = canvas.width;
     const h = canvas.height;
-    const scale = 0.24;
+    const scale = 0.12;
     const cx = w / 2;
     const cy = h / 2;
 
     ctx.clearRect(0, 0, w, h);
-    ctx.fillStyle = 'rgba(12, 16, 24, 0.9)';
+    ctx.fillStyle = 'rgba(10, 14, 22, 0.92)';
     ctx.fillRect(0, 0, w, h);
 
-    ctx.fillStyle = 'rgba(14, 116, 144, 0.32)';
-    const waterX = cx + (260 - playerPos.x) * scale;
+    ctx.fillStyle = 'rgba(14, 116, 144, 0.36)';
+    const waterX = cx + (430 - playerPos.x) * scale;
     ctx.fillRect(waterX, 0, w, h);
 
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.52)';

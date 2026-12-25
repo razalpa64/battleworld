@@ -1222,8 +1222,8 @@ export function stepVehiclePhysics(
   v.pos.x += v.vel.x * dt;
   v.pos.z += v.vel.z * dt;
 
-  v.pos.x = THREE.MathUtils.clamp(v.pos.x, -670, 670);
-  v.pos.z = THREE.MathUtils.clamp(v.pos.z, -670, 670);
+  v.pos.x = THREE.MathUtils.clamp(v.pos.x, -1350, 1350);
+  v.pos.z = THREE.MathUtils.clamp(v.pos.z, -1350, 1350);
 
   for (const c of colliders) {
     const dx = v.pos.x - c.x;
