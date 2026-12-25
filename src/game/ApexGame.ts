@@ -928,6 +928,14 @@ export class ApexGame {
       this.world.updateTrafficSignals(this.elapsedTime);
       this.world.waterMesh.visible = true;
       this.world.lighthousePivot.rotation.y = this.elapsedTime * 0.65;
+      this.world.pierWheelPivot.rotation.z = this.elapsedTime * 0.22;
+      for (let w = 0; w < this.world.windmillRotors.length; w++) {
+        this.world.windmillRotors[w].rotation.z = -this.elapsedTime * (0.65 + (w % 3) * 0.14);
+      }
+      for (let j = 0; j < this.world.fountainJets.length; j++) {
+        const s = 0.86 + Math.sin(this.elapsedTime * 4.5 + j * 1.1) * 0.18;
+        this.world.fountainJets[j].scale.set(1, s, 1);
+      }
       for (const b of this.world.boats) {
         b.mesh.position.y = b.basePos.y + Math.sin(this.elapsedTime * 1.8 + b.phase) * 0.22;
         b.mesh.rotation.z = Math.sin(this.elapsedTime * 1.4 + b.phase) * 0.04;

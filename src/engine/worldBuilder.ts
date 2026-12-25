@@ -56,6 +56,9 @@ export interface WorldObjects {
   buildingMats: THREE.MeshStandardMaterial[];
   neonSignMats: THREE.MeshStandardMaterial[];
   lighthousePivot: THREE.Group;
+  pierWheelPivot: THREE.Group;
+  windmillRotors: THREE.Group[];
+  fountainJets: THREE.Mesh[];
   boats: { mesh: THREE.Group; basePos: THREE.Vector3; phase: number }[];
   getSignalState: (nodeId: string, axis: 'ns' | 'ew', time: number) => SignalColor;
   updateTrafficSignals: (time: number) => void;
@@ -518,6 +521,8 @@ export function buildWorld(
   const blockCentersX = [-120, 0, 120];
   const blockCentersZ = [-120, 0, 120];
   let bIdx = 0;
+  const fountainJets: THREE.Mesh[] = [];
+  const windmillRotors: THREE.Group[] = [];
   const awningDarkMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.55 });
   const awningRedMat = new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.55 });
   const mergedBuckets = new Map<THREE.Material, THREE.BufferGeometry[]>();
@@ -583,6 +588,70 @@ export function buildWorld(
         spire.castShadow = true;
         scene.add(spire);
         colliders.push({ x: 0, z: 0, halfW: 3.8, halfD: 3.8, height: 26 });
+
+        // Animated Plaza Fountain Water Jets (8 arcing plumes!)
+        const jetMat = new THREE.MeshBasicMaterial({
+          color: 0xe0f2fe,
+          transparent: true,
+          opacity: 0.62,
+          depthWrite: false,
+        });
+        const jetGeo = new THREE.CylinderGeometry(0.14, 0.38, 6.2, 6);
+        for (let j = 0; j < 8; j++) {
+          const ang = (j / 8) * Math.PI * 2;
+          const jet = new THREE.Mesh(jetGeo, jetMat);
+          jet.position.set(Math.cos(ang) * 9.5, 5.2, Math.sin(ang) * 9.5);
+          jet.rotation.z = -Math.cos(ang) * 0.46;
+          jet.rotation.x = Math.sin(ang) * 0.46;
+          scene.add(jet);
+          fountainJets.push(jet);
+        }
+
+        // Plaza Park Benches (12 ringing the promenade) + Corner Planters + Perimeter Bollards
+        const benchWoodMat = new THREE.MeshStandardMaterial({ color: 0x7c5333, roughness: 0.82 });
+        const planterMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.85 });
+        const shrubMat = new THREE.MeshStandardMaterial({ color: 0x2f7d32, roughness: 0.88 });
+        const benchInst = new THREE.InstancedMesh(new THREE.BoxGeometry(2.6, 0.55, 0.72), benchWoodMat, 12);
+        for (let k = 0; k < 12; k++) {
+          const a = (k / 12) * Math.PI * 2 + 0.13;
+          dummy.position.set(Math.cos(a) * 22.5, 3.36, Math.sin(a) * 22.5);
+          dummy.rotation.set(0, -a + Math.PI / 2, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          benchInst.setMatrixAt(k, dummy.matrix);
+        }
+        benchInst.receiveShadow = true;
+        scene.add(benchInst);
+
+        const bollardInst = new THREE.InstancedMesh(
+          new THREE.CylinderGeometry(0.18, 0.22, 1.05, 8),
+          planterMat,
+          16
+        );
+        for (let k = 0; k < 16; k++) {
+          const a = (k / 16) * Math.PI * 2;
+          dummy.position.set(Math.cos(a) * 40.5, 3.6, Math.sin(a) * 40.5);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          bollardInst.setMatrixAt(k, dummy.matrix);
+        }
+        scene.add(bollardInst);
+
+        const planterGeo = new THREE.BoxGeometry(5.5, 0.9, 5.5);
+        const shrubGeo = new THREE.SphereGeometry(2.2, 8, 7);
+        for (const px of [-31, 31]) {
+          for (const pz of [-31, 31]) {
+            const box = new THREE.Mesh(planterGeo, planterMat);
+            box.position.set(px, 3.55, pz);
+            box.receiveShadow = true;
+            const shrub = new THREE.Mesh(shrubGeo, shrubMat);
+            shrub.position.set(px, 5.0, pz);
+            shrub.scale.set(1.0, 0.72, 1.0);
+            shrub.castShadow = true;
+            scene.add(box, shrub);
+          }
+        }
         continue;
       }
 
@@ -714,20 +783,26 @@ export function buildWorld(
     scene.add(mesh);
   }
 
-  // Residential Red-Brick Townhouse District (South-West edge near d03 / s1)
+  // Residential Red-Brick Townhouse District (cleanly clear of gas-downtown @ -120, 225!)
   const roofSlateMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.78 });
+  const warmWinMat = new THREE.MeshStandardMaterial({
+    color: 0xffe4b5,
+    emissive: new THREE.Color(0xffb74d),
+    emissiveIntensity: 0.72,
+  });
   const residentialSpots: [number, number, number][] = [
     [-225, 225, 0],
     [-255, 225, 0],
     [-225, 265, Math.PI],
     [-255, 265, Math.PI],
-    [-125, 250, Math.PI / 2],
-    [-125, 282, Math.PI / 2],
-    [15, 250, -Math.PI / 2],
-    [15, 282, -Math.PI / 2],
+    [-172, 255, Math.PI / 2],
+    [-172, 288, Math.PI / 2],
+    [15, 255, -Math.PI / 2],
+    [15, 288, -Math.PI / 2],
   ];
   for (const [rx, rz, rot] of residentialSpots) {
-    const ry = getTerrainHeight(rx, rz);
+    if (queryRoadAt(rx, rz).distToRoad < 15.0) continue;
+    const ry = getDriveHeight(rx, rz);
     const house = new THREE.Group();
     house.position.set(rx, ry, rz);
     house.rotation.y = rot;
@@ -735,46 +810,79 @@ export function buildWorld(
     hBody.position.y = 4.25;
     hBody.castShadow = true;
     hBody.receiveShadow = true;
-    const hRoof = new THREE.Mesh(new THREE.ConeGeometry(11.8, 4.6, 4), roofSlateMat);
-    hRoof.position.y = 10.8;
+    const hRoof = new THREE.Mesh(new THREE.ConeGeometry(12.4, 4.8, 4), roofSlateMat);
+    hRoof.position.y = 10.9;
     hRoof.rotation.y = Math.PI / 4;
     hRoof.castShadow = true;
-    const porch = new THREE.Mesh(new THREE.BoxGeometry(6, 0.5, 3), bridgeDeckMat);
+    const porch = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.5, 3.2), bridgeDeckMat);
     porch.position.set(0, 0.25, 7.6);
+    for (const wx of [-4.2, 4.2]) {
+      const win = new THREE.Mesh(new THREE.BoxGeometry(2.6, 2.2, 0.2), warmWinMat);
+      win.position.set(wx, 5.2, 6.55);
+      house.add(win);
+    }
     house.add(hBody, hRoof, porch);
     scene.add(house);
     colliders.push({ x: rx, z: rz, halfW: 8.5, halfD: 7.5, height: 12 });
   }
 
-  // Industrial Warehouses & Harbor Container Yard (East edge near h6 / d31)
-  const containerColors = [0x991b1b, 0x1e40af, 0x065f46, 0x92400e];
+  // Industrial Warehouses & Organized Multi-Row Stacked Shipping Container Port (1 draw call!)
+  const containerPalette = [0x991b1b, 0x1e40af, 0x065f46, 0xb45309, 0x334155, 0x0f766e];
   const industrialSpots: [number, number][] = [
     [245, -120],
     [245, -60],
     [245, 20],
     [245, 100],
   ];
-  industrialSpots.forEach(([ix, iz], idx) => {
-    const iy = getTerrainHeight(ix, iz);
+  industrialSpots.forEach(([ix, iz]) => {
+    const iy = getDriveHeight(ix, iz);
     const wh = new THREE.Mesh(makeScaledTowerGeo(26, 11, 20, 14, 10), precastMat);
     wh.position.set(ix, iy + 5.5, iz);
     wh.castShadow = true;
     wh.receiveShadow = true;
-    scene.add(wh);
+    const door = new THREE.Mesh(new THREE.BoxGeometry(0.4, 5.8, 6.5), awningDarkMat);
+    door.position.set(ix + 13.0, iy + 2.9, iz);
+    const trim = new THREE.Mesh(new THREE.BoxGeometry(26.6, 0.7, 20.6), awningDarkMat);
+    trim.position.set(ix, iy + 11.2, iz);
+    scene.add(wh, door, trim);
     colliders.push({ x: ix, z: iz, halfW: 13.5, halfD: 10.5, height: 11 });
-
-    // Shipping container next to warehouse
-    const cMat = new THREE.MeshStandardMaterial({
-      color: containerColors[idx % containerColors.length],
-      roughness: 0.65,
-      metalness: 0.35,
-    });
-    const cont = new THREE.Mesh(new THREE.BoxGeometry(3.2, 3.0, 9.5), cMat);
-    cont.position.set(ix + 18, iy + 1.5, iz);
-    cont.castShadow = true;
-    scene.add(cont);
-    colliders.push({ x: ix + 18, z: iz, halfW: 2.0, halfD: 5.0, height: 3.2 });
   });
+
+  // 48 stacked shipping containers in organized rows (single InstancedMesh draw call!)
+  const contSpots: { x: number; y: number; z: number; col: number }[] = [];
+  for (let row = 0; row < 4; row++) {
+    for (let col = 0; col < 6; col++) {
+      const cx = 278 + row * 7.2;
+      const cz = -125 + col * 14.5 + (col >= 3 ? 65 : 0);
+      if (queryRoadAt(cx, cz).distToRoad < 12.5) continue;
+      const baseH = getDriveHeight(cx, cz);
+      const stacks = (row + col) % 2 === 0 ? 2 : 1;
+      for (let st = 0; st < stacks; st++) {
+        contSpots.push({
+          x: cx,
+          y: baseH + 1.5 + st * 3.05,
+          z: cz,
+          col: containerPalette[(row * 5 + col * 3 + st) % containerPalette.length],
+        });
+      }
+    }
+  }
+  if (contSpots.length > 0) {
+    const contMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.62, metalness: 0.35 });
+    const contInst = new THREE.InstancedMesh(new THREE.BoxGeometry(3.2, 3.0, 9.6), contMat, contSpots.length);
+    const cTmp = new THREE.Color();
+    contSpots.forEach((cs, idx) => {
+      dummy.position.set(cs.x, cs.y, cs.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      contInst.setMatrixAt(idx, dummy.matrix);
+      contInst.setColorAt(idx, cTmp.setHex(cs.col));
+    });
+    if (contInst.instanceColor) contInst.instanceColor.needsUpdate = true;
+    contInst.receiveShadow = true;
+    scene.add(contInst);
+  }
 
   // 5. Functional Service Stations: 3 Gas Stations, Dealership Showroom & 2 Parking Lots
   const canopyMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.35, metalness: 0.6 });
@@ -971,20 +1079,22 @@ export function buildWorld(
   const stopSignCoords: [number, number, number][] = [];
   const speedSignCoords: [number, number, number][] = [];
 
+  // Logical 4-Corner Municipal Sidewalk Furniture Layout (ZERO corner collisions!)
+  // NW = Traffic Signal, NE = Ornate Streetlamp (+ offset trash can), SE = Boulevard Lamp (+ offset hydrant), SW = Road Sign
   for (let gx = -180; gx <= 180; gx += 120) {
     for (let gz = -180; gz <= 180; gz += 120) {
-      const hx = gx + 12.6;
-      const hz = gz - 12.6;
-      if (queryRoadAt(hx, hz).distToRoad >= 11.2) {
-        hydrantSpots.push({ x: hx, y: getDriveHeight(hx, hz), z: hz, rot: 0, scale: 1.25 });
-      }
-      const tx = gx - 12.6;
-      const tz = gz + 12.6;
+      const tx = gx + 16.0;
+      const tz = gz - 12.2;
       if (queryRoadAt(tx, tz).distToRoad >= 11.2) {
         trashSpots.push({ x: tx, y: getDriveHeight(tx, tz), z: tz, rot: 0.4, scale: 1.1 });
       }
-      const sx = gx - 11.8;
-      const sz = gz - 11.8;
+      const hx = gx + 12.0;
+      const hz = gz + 16.0;
+      if (queryRoadAt(hx, hz).distToRoad >= 11.2) {
+        hydrantSpots.push({ x: hx, y: getDriveHeight(hx, hz), z: hz, rot: 0, scale: 1.25 });
+      }
+      const sx = gx - 12.2;
+      const sz = gz + 12.2;
       if (queryRoadAt(sx, sz).distToRoad >= 10.6) {
         const y = getDriveHeight(sx, sz);
         signPostCoords.push([sx, y + 1.6, sz]);
@@ -1184,7 +1294,45 @@ export function buildWorld(
     }
   };
 
-  // 8. Alpine Canyon Archway, Red Rock Desert Arch, Coastal Pier & Summit Observatory Lodge
+  // Glowing Cat's-Eye Road Reflectors along Downtown avenues & Lagoon Arch Bridges (1 draw call!)
+  const studMat = new THREE.MeshStandardMaterial({
+    color: 0xfef08a,
+    emissive: new THREE.Color(0xfbbf24),
+    emissiveIntensity: 1.25,
+    roughness: 0.3,
+  });
+  streetLightMats.push(studMat);
+  const studPositions: [number, number, number][] = [];
+  for (const seg of ROAD_SEGMENTS) {
+    if (!seg.isBridge && !seg.a.startsWith('d') && !seg.b.startsWith('d')) continue;
+    const a = ROAD_NODES[seg.a];
+    const b = ROAD_NODES[seg.b];
+    const dx = b.x - a.x;
+    const dz = b.z - a.z;
+    const len = Math.hypot(dx, dz);
+    const steps = Math.floor(len / 18);
+    for (let s = 1; s < steps; s++) {
+      const t = s / steps;
+      const st = t * t * (3 - 2 * t);
+      const sx = a.x + dx * t;
+      const sz = a.z + dz * t;
+      const sy = (a.y ?? 2.6) + ((b.y ?? 2.6) - (a.y ?? 2.6)) * st + 0.105;
+      studPositions.push([sx, sy, sz]);
+    }
+  }
+  if (studPositions.length > 0) {
+    const studInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.18, 0.05, 0.34), studMat, studPositions.length);
+    studPositions.forEach(([sx, sy, sz], i) => {
+      dummy.position.set(sx, sy, sz);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      studInst.setMatrixAt(i, dummy.matrix);
+    });
+    scene.add(studInst);
+  }
+
+  // 8. Sculpted Vaulted Alpine Tunnel Arch, Curved Red Rock Canyon Arch, Animated Pier & Ferris Wheel, Observatory!
   const stoneMat = new THREE.MeshStandardMaterial({
     map: assets.pbr.precastWall.map,
     normalMap: assets.pbr.precastWall.normalMap,
@@ -1196,31 +1344,108 @@ export function buildWorld(
   const archY = aNode.y ?? 16.0;
   archGroup.position.set(aNode.x, archY, aNode.z);
   archGroup.rotation.y = 0.95;
-  const pillarL = new THREE.Mesh(new THREE.BoxGeometry(4.5, 14, 20), stoneMat);
-  pillarL.position.set(-12, 6, 0);
-  const pillarR = new THREE.Mesh(new THREE.BoxGeometry(4.5, 14, 20), stoneMat);
-  pillarR.position.set(12, 6, 0);
-  const archTop = new THREE.Mesh(new THREE.BoxGeometry(28.5, 5, 20), stoneMat);
-  archTop.position.set(0, 12.5, 0);
-  archGroup.add(pillarL, pillarR, archTop);
+  // Curved vaulted stone tunnel portal (replaces blocky 3-box gate!)
+  const tunnelArch = new THREE.Mesh(new THREE.TorusGeometry(13.5, 3.8, 8, 20, Math.PI), stoneMat);
+  tunnelArch.position.y = 3.2;
+  tunnelArch.scale.set(1, 0.92, 2.4);
+  const wingL = new THREE.Mesh(new THREE.CylinderGeometry(3.5, 4.6, 12, 8), stoneMat);
+  wingL.position.set(-14.5, 5.5, 0);
+  const wingR = wingL.clone();
+  wingR.position.x = 14.5;
+  const portalLampMat = new THREE.MeshStandardMaterial({
+    color: 0xfff3d6,
+    emissive: new THREE.Color(0xffb74d),
+    emissiveIntensity: 2.2,
+  });
+  const pLampL = new THREE.Mesh(new THREE.SphereGeometry(0.45, 8, 8), portalLampMat);
+  pLampL.position.set(-10.5, 9.5, 8.6);
+  const pLampR = pLampL.clone();
+  pLampR.position.x = 10.5;
+  archGroup.add(tunnelArch, wingL, wingR, pLampL, pLampR);
   scene.add(archGroup);
 
-  // Red Rock Desert Sandstone Arch over Desert Expressway (c5)
-  const desertArchMat = new THREE.MeshStandardMaterial({ color: 0x9e4b2c, roughness: 0.95 });
+  // Sculpted Curved Red Rock Sandstone Natural Arch over Desert Expressway (c5)
+  const desertArchMat = new THREE.MeshStandardMaterial({ color: 0xa65232, roughness: 0.95 });
   const cNode = ROAD_NODES.c5;
   const cArch = new THREE.Group();
   cArch.position.set(cNode.x, cNode.y ?? 7.5, cNode.z);
   cArch.rotation.y = -0.5;
-  const dP1 = new THREE.Mesh(new THREE.BoxGeometry(7, 22, 12), desertArchMat);
-  dP1.position.set(-15, 10, 0);
-  const dP2 = dP1.clone();
-  dP2.position.x = 15;
-  const dSpan = new THREE.Mesh(new THREE.BoxGeometry(37, 7, 12), desertArchMat);
-  dSpan.position.set(0, 20, 0);
-  cArch.add(dP1, dP2, dSpan);
+  const rockArch = new THREE.Mesh(new THREE.TorusGeometry(17.5, 4.6, 8, 22, Math.PI), desertArchMat);
+  rockArch.position.y = 6.0;
+  rockArch.scale.set(1.05, 0.96, 1.45);
+  const rockFootL = new THREE.Mesh(new THREE.ConeGeometry(8.2, 20, 7), desertArchMat);
+  rockFootL.position.set(-18.5, 8.0, 0);
+  const rockFootR = rockFootL.clone();
+  rockFootR.position.x = 18.5;
+  cArch.add(rockArch, rockFootL, rockFootR);
   scene.add(cArch);
 
-  // Pacific Coast Wooden Boardwalk Pier (Santa Monica style extending into the ocean!)
+  // 6 Rotating Desert Wind Turbines along the Red Rock Canyon ridge
+  const turbMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.35, metalness: 0.25 });
+  const turbMastGeo = new THREE.CylinderGeometry(0.55, 1.15, 34, 8);
+  const bladeGeo = new THREE.BoxGeometry(0.55, 12.5, 0.18);
+  bladeGeo.translate(0, 6.2, 0);
+  const turbineCoords: [number, number][] = [
+    [-860, 120],
+    [-920, 320],
+    [-880, 500],
+    [-1080, 260],
+    [-1120, 480],
+    [-1040, 680],
+  ];
+  for (const [tx, tz] of turbineCoords) {
+    if (queryRoadAt(tx, tz).distToRoad < 18) continue;
+    const ty = getTerrainHeight(tx, tz);
+    const mast = new THREE.Mesh(turbMastGeo, turbMat);
+    mast.position.set(tx, ty + 16.5, tz);
+    const rotor = new THREE.Group();
+    rotor.position.set(tx, ty + 33.5, tz + 1.2);
+    for (let b = 0; b < 3; b++) {
+      const blade = new THREE.Mesh(bladeGeo, turbMat);
+      blade.rotation.z = (b / 3) * Math.PI * 2;
+      rotor.add(blade);
+    }
+    scene.add(mast, rotor);
+    windmillRotors.push(rotor);
+  }
+
+  // 90 Instanced Saguaro Cacti across the Desert Canyon (1 draw call!)
+  const makeCactusGeo = () => {
+    const parts: THREE.BufferGeometry[] = [];
+    const trunk = new THREE.CylinderGeometry(0.32, 0.38, 4.6, 7);
+    trunk.translate(0, 2.3, 0);
+    const armL = new THREE.CylinderGeometry(0.22, 0.24, 1.8, 6);
+    armL.translate(-0.7, 2.8, 0);
+    armL.rotateZ(0.45);
+    const armR = new THREE.CylinderGeometry(0.22, 0.24, 1.5, 6);
+    armR.translate(0.65, 2.2, 0);
+    armR.rotateZ(-0.45);
+    parts.push(trunk, armL, armR);
+    return mergeGeometries(parts, false)!;
+  };
+  const cactusMat = new THREE.MeshStandardMaterial({ color: 0x3f6e37, roughness: 0.85 });
+  const cactusSpots: { x: number; y: number; z: number; s: number; r: number }[] = [];
+  for (let i = 0; i < 160 && cactusSpots.length < 90; i++) {
+    const cx = -340 - (((Math.sin(i * 19.7) * 43758.5) % 1 + 1) % 1) * 760;
+    const cz = -120 + (((Math.sin(i * 37.3) * 29431.2) % 1 + 1) % 1) * 900;
+    if (queryRoadAt(cx, cz).distToRoad < 15) continue;
+    const cy = getTerrainHeight(cx, cz);
+    if (cy < WATER_LEVEL + 1.5) continue;
+    cactusSpots.push({ x: cx, y: cy - 0.1, z: cz, s: 0.8 + (i % 5) * 0.22, r: i * 1.3 });
+  }
+  if (cactusSpots.length > 0) {
+    const cInst = new THREE.InstancedMesh(makeCactusGeo(), cactusMat, cactusSpots.length);
+    cactusSpots.forEach((cs, idx) => {
+      dummy.position.set(cs.x, cs.y, cs.z);
+      dummy.rotation.set(0, cs.r, 0);
+      dummy.scale.setScalar(cs.s);
+      dummy.updateMatrix();
+      cInst.setMatrixAt(idx, dummy.matrix);
+    });
+    scene.add(cInst);
+  }
+
+  // Pacific Coast Wooden Boardwalk Pier + Illuminated Rotating Santa Monica Ferris Wheel!
   const pierMat = new THREE.MeshStandardMaterial({
     map: assets.pbr.bark.map,
     color: 0xa17c56,
@@ -1230,21 +1455,106 @@ export function buildWorld(
   const pierX = 1040;
   const pierZ = 140;
   pierGroup.position.set(pierX, 3.0, pierZ);
-  const pierDeck = new THREE.Mesh(new THREE.BoxGeometry(150, 0.9, 20), pierMat);
-  pierDeck.position.set(75, -0.45, 0);
+  const pierDeck = new THREE.Mesh(new THREE.BoxGeometry(155, 0.9, 22), pierMat);
+  pierDeck.position.set(77, -0.45, 0);
   pierDeck.receiveShadow = true;
   pierGroup.add(pierDeck);
+  for (const rz of [-10.6, 10.6]) {
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(155, 1.1, 0.4), pierMat);
+    rail.position.set(77, 0.55, rz);
+    pierGroup.add(rail);
+  }
   for (let px = 15; px <= 145; px += 26) {
-    for (const pz of [-8.5, 8.5]) {
+    for (const pz of [-9.5, 9.5]) {
       const piling = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.8, 12, 8), pierMat);
       piling.position.set(px, -6.2, pz);
       pierGroup.add(piling);
+      const pLamp = new THREE.Mesh(new THREE.SphereGeometry(0.45, 8, 8), bulbMat);
+      pLamp.position.set(px, 3.6, pz);
+      const pPost = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.12, 3.5, 6), poleMat);
+      pPost.position.set(px, 1.75, pz);
+      pierGroup.add(pPost, pLamp);
     }
   }
+  // End-of-pier Pavilion Kiosk
+  const pavBody = new THREE.Mesh(new THREE.BoxGeometry(18, 6.2, 14), precastMat);
+  pavBody.position.set(134, 3.1, 0);
+  const pavRoof = new THREE.Mesh(new THREE.ConeGeometry(13.5, 5.5, 4), new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.5 }));
+  pavRoof.position.set(134, 8.8, 0);
+  pavRoof.rotation.y = Math.PI / 4;
+  pierGroup.add(pavBody, pavRoof);
+
+  // Iconic Rotating Illuminated Ferris Wheel!
+  const wheelStandMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.7, roughness: 0.3 });
+  for (const wz of [-4.2, 4.2]) {
+    const legA = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.55, 22, 6), wheelStandMat);
+    legA.position.set(86, 10.5, wz);
+    legA.rotation.z = 0.25;
+    const legB = legA.clone();
+    legB.rotation.z = -0.25;
+    pierGroup.add(legA, legB);
+  }
+  const pierWheelPivot = new THREE.Group();
+  pierWheelPivot.position.set(86, 20.5, 0);
+  const wheelRimMat = new THREE.MeshStandardMaterial({
+    color: 0x38bdf8,
+    emissive: new THREE.Color(0x0ea5e9),
+    emissiveIntensity: 1.5,
+  });
+  const rim1 = new THREE.Mesh(new THREE.TorusGeometry(15.5, 0.45, 8, 28), wheelRimMat);
+  rim1.position.z = -2.2;
+  const rim2 = rim1.clone();
+  rim2.position.z = 2.2;
+  pierWheelPivot.add(rim1, rim2);
+  const gondolaPalette = [0xef4444, 0xfacc15, 0x22c55e, 0xf472b6, 0x38bdf8];
+  for (let g = 0; g < 12; g++) {
+    const a = (g / 12) * Math.PI * 2;
+    const pod = new THREE.Mesh(
+      new THREE.BoxGeometry(2.2, 2.0, 2.6),
+      new THREE.MeshStandardMaterial({ color: gondolaPalette[g % gondolaPalette.length], roughness: 0.4 })
+    );
+    pod.position.set(Math.cos(a) * 15.5, Math.sin(a) * 15.5, 0);
+    const spoke = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 31, 5), wheelStandMat);
+    spoke.rotation.z = a;
+    pierWheelPivot.add(pod, spoke);
+  }
+  pierGroup.add(pierWheelPivot);
   scene.add(pierGroup);
 
-  // Giant Port Gantry Cranes at Long Beach Harbor Docks
+  // Colorful Beach Umbrellas along the barrier island shore (1 draw call!)
+  const umbPalette = [0xef4444, 0x0ea5e9, 0xfacc15, 0x10b981, 0xf97316];
+  const umbGeo = new THREE.ConeGeometry(2.2, 1.1, 8);
+  const umbSpots: { x: number; y: number; z: number; col: number }[] = [];
+  for (let u = 0; u < 18; u++) {
+    const ux = 985 + (u % 3) * 14;
+    const uz = -20 + u * 22;
+    if (queryRoadAt(ux, uz).distToRoad < 14) continue;
+    const uy = getTerrainHeight(ux, uz);
+    if (uy < WATER_LEVEL + 0.6) continue;
+    umbSpots.push({ x: ux, y: uy + 2.2, z: uz, col: umbPalette[u % umbPalette.length] });
+  }
+  if (umbSpots.length > 0) {
+    const umbInst = new THREE.InstancedMesh(umbGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.7 }), umbSpots.length);
+    const uPoleInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.08, 0.08, 2.3, 6), pierMat, umbSpots.length);
+    const uCol = new THREE.Color();
+    umbSpots.forEach((us, idx) => {
+      dummy.position.set(us.x, us.y, us.z);
+      dummy.rotation.set(0.08, idx * 0.8, 0.08);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      umbInst.setMatrixAt(idx, dummy.matrix);
+      umbInst.setColorAt(idx, uCol.setHex(us.col));
+      dummy.position.set(us.x, us.y - 1.1, us.z);
+      dummy.updateMatrix();
+      uPoleInst.setMatrixAt(idx, dummy.matrix);
+    });
+    if (umbInst.instanceColor) umbInst.instanceColor.needsUpdate = true;
+    scene.add(umbInst, uPoleInst);
+  }
+
+  // Upgraded Harbor Gantry Cranes (with operator cab, spreader beam & aviation beacons!)
   const craneMat = new THREE.MeshStandardMaterial({ color: 0xea580c, metalness: 0.55, roughness: 0.42 });
+  const beaconRedMat = new THREE.MeshStandardMaterial({ color: 0xff2222, emissive: new THREE.Color(0xff0000), emissiveIntensity: 3.0 });
   for (const cz of [-100, 20, 120]) {
     const cg = new THREE.Group();
     cg.position.set(395, 3.0, cz);
@@ -1256,12 +1566,21 @@ export function buildWorld(
     leg3.position.set(6, 17, -4);
     const leg4 = leg1.clone();
     leg4.position.set(6, 17, 4);
+    const crossA = new THREE.Mesh(new THREE.BoxGeometry(12, 0.9, 8.8), craneMat);
+    crossA.position.set(0, 18, 0);
     const boom = new THREE.Mesh(new THREE.BoxGeometry(58, 2.6, 4.2), craneMat);
     boom.position.set(14, 34, 0);
-    cg.add(leg1, leg2, leg3, leg4, boom);
+    const cab = new THREE.Mesh(new THREE.BoxGeometry(3.8, 2.8, 3.2), awningDarkMat);
+    cab.position.set(22, 31.2, 0);
+    const spreader = new THREE.Mesh(new THREE.BoxGeometry(3.2, 1.1, 8.2), awningDarkMat);
+    spreader.position.set(22, 18.5, 0);
+    const warn = new THREE.Mesh(new THREE.SphereGeometry(0.45, 8, 8), beaconRedMat);
+    warn.position.set(42, 36.2, 0);
+    cg.add(leg1, leg2, leg3, leg4, crossA, boom, cab, spreader, warn);
     scene.add(cg);
   }
 
+  // Alpine Summit Observatory Dome + Radio Mast + Warm Timber Lodge
   const lodgePos = ROAD_NODES.a5;
   const lodgeY = lodgePos.y ?? 58;
   const lodgeGroup = new THREE.Group();
@@ -1282,7 +1601,20 @@ export function buildWorld(
     })
   );
   lodgeGlow.position.y = 4.6;
-  lodgeGroup.add(cabinBody, cabinRoof, lodgeGlow);
+  // White Astronomical Observatory Dome
+  const obsBase = new THREE.Mesh(new THREE.CylinderGeometry(8.5, 9.2, 9.5, 18), precastMat);
+  obsBase.position.set(-28, 4.75, -18);
+  const obsDome = new THREE.Mesh(
+    new THREE.SphereGeometry(8.4, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.55),
+    new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.25, metalness: 0.35 })
+  );
+  obsDome.position.set(-28, 9.2, -18);
+  // Radio transmission mast + aviation light
+  const mastPole = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.9, 32, 6), wheelStandMat);
+  mastPole.position.set(22, 16, -12);
+  const mastTip = new THREE.Mesh(new THREE.SphereGeometry(0.55, 8, 8), beaconRedMat);
+  mastTip.position.set(22, 32.2, -12);
+  lodgeGroup.add(cabinBody, cabinRoof, lodgeGlow, obsBase, obsDome, mastPole, mastTip);
   scene.add(lodgeGroup);
   colliders.push({ x: lodgePos.x + 28, z: lodgePos.z - 26, halfW: 13.5, halfD: 9.5, height: 18 });
 
@@ -1341,22 +1673,30 @@ export function buildWorld(
   for (let i = 0; i < boatCoords.length; i++) {
     const [bx, bz, rot] = boatCoords[i];
     const bGroup = new THREE.Group();
-    const hull = new THREE.Mesh(
-      new THREE.BoxGeometry(4.2, 1.6, 11),
-      new THREE.MeshStandardMaterial({ color: i % 2 === 0 ? 0xf8fafc : 0x0ea5e9, roughness: 0.45 })
-    );
+    const hullMat = new THREE.MeshStandardMaterial({ color: i % 2 === 0 ? 0xf8fafc : 0x0ea5e9, roughness: 0.35, metalness: 0.15 });
+    const hull = new THREE.Mesh(new THREE.BoxGeometry(4.2, 1.5, 9.2), hullMat);
     hull.castShadow = true;
+    const bow = new THREE.Mesh(new THREE.ConeGeometry(2.96, 4.4, 4), hullMat);
+    bow.rotation.x = Math.PI / 2;
+    bow.rotation.z = Math.PI / 4;
+    bow.scale.set(1.0, 1.0, 0.38);
+    bow.position.set(0, 0.02, 6.75);
     const cabin = new THREE.Mesh(
-      new THREE.BoxGeometry(2.8, 2.0, 4.2),
-      new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.5 })
+      new THREE.BoxGeometry(2.9, 1.9, 4.4),
+      new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.35 })
     );
-    cabin.position.set(0, 1.6, -1.2);
+    cabin.position.set(0, 1.55, -0.8);
+    const glass = new THREE.Mesh(
+      new THREE.BoxGeometry(2.98, 0.8, 2.2),
+      new THREE.MeshPhysicalMaterial({ color: 0x0f172a, roughness: 0.08, metalness: 0.65 })
+    );
+    glass.position.set(0, 1.8, 0.1);
     const mastLamp = new THREE.Mesh(
-      new THREE.SphereGeometry(0.35, 8, 8),
-      new THREE.MeshStandardMaterial({ emissive: 0xffd166, emissiveIntensity: 2.0 })
+      new THREE.SphereGeometry(0.32, 8, 8),
+      new THREE.MeshStandardMaterial({ emissive: 0xffd166, emissiveIntensity: 2.2 })
     );
     mastLamp.position.set(0, 3.2, -1.2);
-    bGroup.add(hull, cabin, mastLamp);
+    bGroup.add(hull, bow, cabin, glass, mastLamp);
     bGroup.position.set(bx, WATER_LEVEL + 0.35, bz);
     bGroup.rotation.y = rot;
     scene.add(bGroup);
@@ -1380,9 +1720,9 @@ export function buildWorld(
   lanternMats.push(lanternMat);
 
   const toriiSpots: [number, number, number][] = [
-    [-40, 760, 0],
-    [-40, 920, 0],
-    [-190, 825, Math.PI / 2],
+    [-40, 815, 0],
+    [-40, 885, 0],
+    [-40, 922, 0],
   ];
   for (const [tx, tz, trot] of toriiSpots) {
     const ty = getDriveHeight(tx, tz);
@@ -1390,42 +1730,57 @@ export function buildWorld(
     tg.position.set(tx, ty, tz);
     tg.rotation.y = trot;
     const p1 = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.85, 13, 10), toriiRedMat);
-    p1.position.set(-9.5, 6.5, 0);
+    p1.position.set(-10.2, 6.5, 0);
     p1.castShadow = true;
     const p2 = p1.clone();
-    p2.position.x = 9.5;
-    const top1 = new THREE.Mesh(new THREE.BoxGeometry(24, 1.3, 1.8), toriiRedMat);
+    p2.position.x = 10.2;
+    const top1 = new THREE.Mesh(new THREE.BoxGeometry(25.5, 1.35, 1.9), toriiRedMat);
     top1.position.set(0, 12.6, 0);
-    const top2 = new THREE.Mesh(new THREE.BoxGeometry(20, 0.9, 1.2), toriiRedMat);
+    const top2 = new THREE.Mesh(new THREE.BoxGeometry(21.2, 0.9, 1.25), toriiRedMat);
     top2.position.set(0, 10.4, 0);
     tg.add(p1, p2, top1, top2);
     scene.add(tg);
   }
 
   const pagX = -40;
-  const pagZ = 955;
+  const pagZ = 960;
   const pagY = getTerrainHeight(pagX, pagZ);
   const pagoda = new THREE.Group();
   pagoda.position.set(pagX, pagY, pagZ);
+  const plinth = new THREE.Mesh(new THREE.BoxGeometry(19, 2.2, 19), stoneMat);
+  plinth.position.y = 1.1;
+  pagoda.add(plinth);
+  const goldMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, metalness: 0.85, roughness: 0.25 });
+  const shojiMat = new THREE.MeshStandardMaterial({
+    color: 0xffe4b5,
+    emissive: new THREE.Color(0xff9e44),
+    emissiveIntensity: 0.85,
+  });
   for (let tier = 0; tier < 4; tier++) {
-    const size = 14 - tier * 2.4;
+    const size = 14.5 - tier * 2.3;
+    const baseY = 2.2 + tier * 5.8;
     const body = new THREE.Mesh(
-      new THREE.BoxGeometry(size * 0.72, 5.2, size * 0.72),
-      new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.7 })
+      new THREE.BoxGeometry(size * 0.68, 4.6, size * 0.68),
+      new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.65 })
     );
-    body.position.y = tier * 6 + 2.6;
+    body.position.y = baseY + 2.3;
     body.castShadow = true;
+    const winBand = new THREE.Mesh(new THREE.BoxGeometry(size * 0.7, 1.6, size * 0.7), shojiMat);
+    winBand.position.y = baseY + 2.4;
     const roof = new THREE.Mesh(
-      new THREE.ConeGeometry(size * 0.8, 2.8, 4),
-      new THREE.MeshStandardMaterial({ color: 0x9f1239, roughness: 0.55 })
+      new THREE.ConeGeometry(size * 0.92, 2.9, 4),
+      new THREE.MeshStandardMaterial({ color: 0x881337, roughness: 0.5 })
     );
-    roof.position.y = tier * 6 + 6.0;
+    roof.position.y = baseY + 5.3;
     roof.rotation.y = Math.PI / 4;
     roof.castShadow = true;
-    pagoda.add(body, roof);
+    pagoda.add(body, winBand, roof);
   }
+  const finial = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.36, 7.5, 8), goldMat);
+  finial.position.y = 2.2 + 4 * 5.8 + 3.8;
+  pagoda.add(finial);
   scene.add(pagoda);
-  colliders.push({ x: pagX, z: pagZ, halfW: 6, halfD: 6, height: 26 });
+  colliders.push({ x: pagX, z: pagZ, halfW: 9.5, halfD: 9.5, height: 30 });
 
   const lanternGeo = new THREE.SphereGeometry(0.85, 10, 10);
   const lPostGeo = new THREE.CylinderGeometry(0.12, 0.14, 4.2, 6);
@@ -1914,6 +2269,9 @@ export function buildWorld(
     buildingMats,
     neonSignMats,
     lighthousePivot,
+    pierWheelPivot,
+    windmillRotors,
+    fountainJets,
     boats,
     getSignalState,
     updateTrafficSignals,
