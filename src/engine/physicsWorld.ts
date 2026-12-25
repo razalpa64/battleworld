@@ -96,6 +96,7 @@ export class PhysicsWorld {
   private smoothLatG = 0;
   private physicsAccum = 0;
   private shiftCooldown = 0;
+  private impactCooldown = 0;
 
   // Accumulated wheel spin angles in radians for smooth visual rotation (even when Rapier resets)
   private wheelSpinAngles: [number, number, number, number] = [0, 0, 0, 0];
@@ -278,6 +279,7 @@ export class PhysicsWorld {
     this.smoothLongG = 0;
     this.smoothLatG = 0;
     this.physicsAccum = 0;
+    this.impactCooldown = 0;
     this.wheelSpinAngles = [0, 0, 0, 0];
     this.steerSmoothed = 0;
     if (!keepState) {
@@ -435,10 +437,16 @@ export class PhysicsWorld {
           }
         }
 
-        const dv = outVel.distanceTo(this.prevVel);
-        if (dv > 4.6 && this.prevVel.lengthSq() > 4) {
-          impactForce = Math.max(impactForce, Math.min(1, (dv - 4.6) / 20));
-          this.damage = Math.min(100, this.damage + impactForce * 10);
+        // Horizontal-only collision detection so bumps/ramps NEVER trigger false sparks or damage!
+        this.impactCooldown = Math.max(0, this.impactCooldown - subDt);
+        const dvXZ = Math.hypot(outVel.x - this.prevVel.x, outVel.z - this.prevVel.z);
+        const prevSpeedXZ = Math.hypot(this.prevVel.x, this.prevVel.z);
+        if (dvXZ > 7.5 && prevSpeedXZ > 7.0 && this.impactCooldown <= 0) {
+          impactForce = Math.max(impactForce, Math.min(1, (dvXZ - 7.5) / 18));
+          this.damage = Math.min(100, this.damage + impactForce * 16);
+          this.impactCooldown = 0.24;
+          // Apply subtle crash recoil & angular jolt for real physical impact feel!
+          rb.applyTorqueImpulse({ x: 0, y: (Math.random() - 0.5) * impactForce * 900, z: 0 }, true);
         }
         this.prevVel.copy(outVel);
 

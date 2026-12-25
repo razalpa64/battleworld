@@ -34,6 +34,11 @@ export interface PedestrianAgent {
   speed: number;
   paused: boolean;
   phase: number;
+  // Injured / knocked-down state when hit by a vehicle!
+  downTimer: number;
+  knockVel: THREE.Vector3;
+  knockRotVel: number;
+  standPos: THREE.Vector3;
 }
 
 export interface AnimalAgent {
@@ -265,6 +270,10 @@ export function createAISystem(
       speed: isJogger ? 3.8 + (idx % 3) * 0.3 : 1.45 + (idx % 5) * 0.16,
       paused: false,
       phase: idx * 0.7,
+      downTimer: 0,
+      knockVel: new THREE.Vector3(),
+      knockRotVel: 0,
+      standPos: startPos.clone(),
     });
   };
 
@@ -470,8 +479,17 @@ export function createAISystem(
         const dPlayer = v.pos.distanceTo(playerPos);
         v.group.visible = dPlayer < 165;
         if (ag.isPolice && dPlayer < nearestCopDist) nearestCopDist = dPlayer;
-        if (playerVehicle && dPlayer < 3.6 && playerSpeed > 8) {
+        if (playerVehicle && dPlayer < 3.9 && playerSpeed > 5.0) {
           playerHitTraffic = true;
+          // Real physical traffic car knockback & spin-out!
+          const pushX = v.pos.x - playerPos.x;
+          const pushZ = v.pos.z - playerPos.z;
+          const pushLen = Math.max(0.1, Math.hypot(pushX, pushZ));
+          const impulse = Math.min(2.6, playerSpeed * 0.12);
+          v.pos.x += (pushX / pushLen) * impulse * 0.65;
+          v.pos.z += (pushZ / pushLen) * impulse * 0.65;
+          v.heading += (Math.random() - 0.5) * impulse * 0.35;
+          v.speed *= 0.25;
         } else if (playerVehicle && dPlayer < 5.8 && playerSpeed > 26 && nearMissCooldown <= 0) {
           nearMissCount++;
           nearMissCooldown = 1.4;
@@ -566,14 +584,59 @@ export function createAISystem(
       mainRotor.rotation.y += dt * 36;
       searchBeam.visible = nightFactor > 0.2 || wantedLevel > 0;
 
-      // C. Skeletal Sidewalk Pedestrians (Yield/Alert if player drives onto sidewalk!)
+      // C. Skeletal Sidewalk Pedestrians (Alert, Knockdown Physics & Recovery!)
       for (const p of pedestrians) {
         const distToPlayer = Math.hypot(playerPos.x - p.group.position.x, playerPos.z - p.group.position.z);
-        p.group.visible = distToPlayer < 120;
+        p.group.visible = distToPlayer < 130;
+
+        // If currently injured / knocked down on the ground
+        if (p.downTimer > 0) {
+          p.downTimer -= dt;
+          // Ballistic knockback & gravity slide
+          p.group.position.x += p.knockVel.x * dt;
+          p.group.position.z += p.knockVel.z * dt;
+          p.group.position.y += p.knockVel.y * dt;
+          p.knockVel.y -= 20 * dt;
+          p.knockVel.x *= Math.max(0, 1 - dt * 3.8);
+          p.knockVel.z *= Math.max(0, 1 - dt * 3.8);
+
+          const groundY = getDriveHeight(p.group.position.x, p.group.position.z);
+          if (p.group.position.y <= groundY + 0.18) {
+            p.group.position.y = groundY + 0.18;
+            p.knockVel.y = Math.max(0, -p.knockVel.y * 0.2);
+          }
+          // Fall flat onto back/side while knocked out
+          p.group.rotation.x = THREE.MathUtils.lerp(p.group.rotation.x, -Math.PI / 2, Math.min(1, dt * 11));
+          p.group.rotation.z = THREE.MathUtils.lerp(p.group.rotation.z, p.knockRotVel, Math.min(1, dt * 8));
+
+          if (p.downTimer <= 0) {
+            // Stand back up groggily and resume sidewalk walk
+            p.group.rotation.x = 0;
+            p.group.rotation.z = 0;
+            p.group.position.y = getDriveHeight(p.group.position.x, p.group.position.z) + 0.14;
+            if (p.walkAction) {
+              p.walkAction.paused = false;
+              p.walkAction.reset().fadeIn(0.25).play();
+            }
+            p.paused = false;
+          }
+          continue;
+        }
+
         if (p.mixer && p.group.visible) p.mixer.update(dt);
 
-        if (playerVehicle && distToPlayer < 2.2 && playerSpeed > 6) {
+        if (playerVehicle && distToPlayer < 2.55 && playerSpeed > 3.5) {
           playerHitPedestrian = true;
+          // Launch pedestrian along car's velocity direction & knock flat!
+          p.downTimer = 7.0;
+          const dirX = playerSpeed > 0.5 ? playerVel.x / playerSpeed : Math.sin(playerVehicle.heading);
+          const dirZ = playerSpeed > 0.5 ? playerVel.z / playerSpeed : Math.cos(playerVehicle.heading);
+          const launch = Math.min(16, Math.max(4.5, playerSpeed * 0.65));
+          p.knockVel.set(dirX * launch + (Math.random() - 0.5) * 2.2, 3.8 + Math.min(4.2, playerSpeed * 0.14), dirZ * launch + (Math.random() - 0.5) * 2.2);
+          p.knockRotVel = (Math.random() - 0.5) * 0.9;
+          if (p.walkAction) p.walkAction.paused = true;
+          if (p.idleAction) p.idleAction.paused = true;
+          continue;
         }
         const alarmed = distToPlayer < 7.5;
 

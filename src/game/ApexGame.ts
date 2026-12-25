@@ -19,6 +19,7 @@ import { PhysicsWorld, TransmissionMode, VehicleTelemetry } from '../engine/phys
 import { createPlayerCharacter, PlayerCharacter, stepPlayerOnFoot } from '../engine/playerController';
 import { createSharedUniforms } from '../engine/shaders';
 import {
+  applyVehicleDamage,
   createVehicleMesh,
   normalizeAndApplyCustomGLB,
   setVehicleAssetsRef,
@@ -110,6 +111,8 @@ export class ApexGame {
   private hemiLight: THREE.HemisphereLight;
   private vfx!: VFXSystem;
   private prevGearForVfx = 1;
+  private cameraShake = 0;
+  private damageSmokeTimer = 0;
 
   private keys = new Set<string>();
   private touchControls = { throttle: 0, steer: 0, boost: false, handbrake: false };
@@ -755,18 +758,40 @@ export class ApexGame {
         if (tel) {
           this.lastTelemetry = tel;
           syncVehicleToRapier(this.activeVehicle, chassisPos, chassisQuat, chassisVel, tel, this.elapsedTime);
-          if (tel.lastImpactForce > 0.15) {
+          applyVehicleDamage(this.activeVehicle, tel.damage);
+
+          // Genuine horizontal crash impacts only (no false sparks from bumps/ramps!)
+          if (tel.lastImpactForce > 0.25) {
             this.audio.playCrash(tel.lastImpactForce);
+            this.cameraShake = Math.max(this.cameraShake, tel.lastImpactForce * 0.55);
             this.vfx.emitSparks(
               new THREE.Vector3(
-                this.activeVehicle.pos.x + Math.sin(this.activeVehicle.heading) * 1.5,
-                this.activeVehicle.pos.y + 0.55,
-                this.activeVehicle.pos.z + Math.cos(this.activeVehicle.heading) * 1.5
+                this.activeVehicle.pos.x + Math.sin(this.activeVehicle.heading) * 1.9,
+                this.activeVehicle.pos.y + 0.5,
+                this.activeVehicle.pos.z + Math.cos(this.activeVehicle.heading) * 1.9
               ),
               undefined,
-              Math.round(8 + tel.lastImpactForce * 18)
+              Math.round(6 + tel.lastImpactForce * 14)
             );
           }
+
+          // Progressive engine hood smoke when damaged!
+          if (tel.damage > 35) {
+            this.damageSmokeTimer += dt;
+            const interval = tel.damage > 70 ? 0.06 : 0.14;
+            if (this.damageSmokeTimer >= interval) {
+              this.damageSmokeTimer = 0;
+              const v = this.activeVehicle;
+              const hoodPos = new THREE.Vector3(
+                v.pos.x + Math.sin(v.heading) * 1.55,
+                v.pos.y + 0.92,
+                v.pos.z + Math.cos(v.heading) * 1.55
+              );
+              const shade = tel.damage > 70 ? 0.2 : 0.58;
+              this.vfx.emitTireSmoke(hoodPos, v.vel, shade);
+            }
+          }
+
           if (tel.isDrifting) {
             this.emitDriftSmoke(this.activeVehicle);
             this.score += Math.round(dt * 120 * this.combo);
@@ -781,7 +806,9 @@ export class ApexGame {
               this.vfx.emitWaterSpray(new THREE.Vector3(rx, getDriveHeight(rx, rz) + 0.16, rz), v.vel, this.weather.wetness);
             }
           }
-          if (tel.gear > this.prevGearForVfx && tel.gear >= 2 && tel.speedKmh > 55) {
+
+          // Only pop exhaust backfire on aggressive HIGH-SPEED NITRO upshifts (no random sparks!)
+          if (tel.isBoosting && tel.gear > this.prevGearForVfx && tel.gear >= 2 && tel.speedKmh > 120) {
             const v = this.activeVehicle;
             const backDir = new THREE.Vector3(-Math.sin(v.heading), 0.04, -Math.cos(v.heading));
             const exhaustDist = v.spec.glbKey === 'ferrari' ? 2.28 : 2.38;
@@ -826,6 +853,7 @@ export class ApexGame {
           const d = Math.hypot(playerPos.x - st.x, playerPos.z - st.z);
           if (d < 13 && (this.lastTelemetry?.fuel ?? 100) < 98 || (d < 13 && (this.lastTelemetry?.damage ?? 0) > 2)) {
             this.physics.refuelAndRepair();
+            applyVehicleDamage(this.activeVehicle, 0);
             this.serviceCooldown = 5.0;
             this.audio.playPickup();
             this.showToast(`${st.name}: Refueled & Repaired!`);
@@ -880,9 +908,12 @@ export class ApexGame {
       if (aiEvents.playerHitPedestrian) {
         this.wantedStars = Math.min(5, Math.max(this.wantedStars, 2) + 1);
         this.wantedCooldown = 0;
-        this.audio.playCrash(0.95);
+        this.cameraShake = Math.max(this.cameraShake, 0.32);
+        this.audio.playCrash(0.72);
         this.showToast(`POLICE ALERT! Wanted Level ${this.wantedStars}★`);
       } else if (aiEvents.playerHitTraffic) {
+        this.cameraShake = Math.max(this.cameraShake, 0.4);
+        this.audio.playCrash(0.65);
         if (this.wantedStars === 0) {
           this.wantedStars = 1;
           this.showToast('Traffic Collision! Police alerted (1★)');
@@ -1094,6 +1125,11 @@ export class ApexGame {
     if (this.tmpDesiredCam.y < minGroundY) this.tmpDesiredCam.y = minGroundY;
 
     this.camera.position.lerp(this.tmpDesiredCam, Math.min(1, dt * 10));
+    if (this.cameraShake > 0.005) {
+      this.camera.position.x += (Math.random() - 0.5) * this.cameraShake;
+      this.camera.position.y += (Math.random() - 0.5) * this.cameraShake * 0.7;
+      this.cameraShake = Math.max(0, this.cameraShake - dt * 2.4);
+    }
     this.tmpLookTarget.set(targetPos.x, targetPos.y + (inCar ? 1.32 : 1.45), targetPos.z);
     this.camLookPos.lerp(this.tmpLookTarget, Math.min(1, dt * 14));
     this.camera.lookAt(this.camLookPos);

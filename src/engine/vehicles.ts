@@ -420,6 +420,8 @@ export interface VehicleInstance {
   driverType: 'player' | 'traffic' | 'police' | 'racer' | 'none';
   sirenActive: boolean;
   isCustomGLB?: boolean;
+  damageLevel?: number;
+  baseOuterScale?: THREE.Vector3;
 }
 
 let sharedAssetsRef: LoadedAssets | null = null;
@@ -1091,6 +1093,24 @@ export function createVehicleMesh(
   };
 }
 
+export function applyVehicleDamage(v: VehicleInstance, damagePct: number): void {
+  const d = THREE.MathUtils.clamp(damagePct, 0, 100);
+  v.damageLevel = d;
+  const outer = v.bodyGroup.getObjectByName('outerBody');
+  if (!outer) return;
+  if (!v.baseOuterScale) v.baseOuterScale = outer.scale.clone();
+
+  // Visible front-end crumple/compression + subtle asymmetric chassis twist as damage rises
+  const frac = d / 100;
+  outer.scale.set(
+    v.baseOuterScale.x * (1 + frac * 0.045),
+    v.baseOuterScale.y * (1 - frac * 0.03),
+    v.baseOuterScale.z * (1 - frac * 0.085)
+  );
+  outer.rotation.z = frac * 0.035;
+  outer.rotation.x = frac * 0.025;
+}
+
 export function setVehiclePaintColor(v: VehicleInstance, hex: number): void {
   for (const mat of v.paintMaterials) {
     if (mat && mat.color) mat.color.setHex(hex);
@@ -1303,14 +1323,17 @@ export function updateVehicleVisualLights(
   time: number,
   nightFactor: number
 ): void {
-  const beamIntensity = v.highBeam ? 6.2 : nightFactor > 0.25 ? 3.5 : 1.2;
+  const dmg = v.damageLevel ?? 0;
+  // Broken headlights flicker above 45% damage and die above 78% damage
+  let hlDamageMult = 1.0;
+  if (dmg > 78) hlDamageMult = 0.08;
+  else if (dmg > 45) hlDamageMult = Math.sin(time * 28) > -0.25 ? 0.55 : 0.08;
+
+  const beamIntensity = (v.highBeam ? 6.2 : nightFactor > 0.25 ? 3.5 : 1.2) * hlDamageMult;
   v.headLightsMat.emissiveIntensity = beamIntensity;
   if (v.headlightSpot) {
-    v.headlightSpot.intensity = v.highBeam
-      ? 90
-      : nightFactor > 0.2
-      ? 45 * nightFactor
-      : 0;
+    v.headlightSpot.intensity =
+      (v.highBeam ? 90 : nightFactor > 0.2 ? 45 * nightFactor : 0) * hlDamageMult;
   }
   v.brakeLightsMat.emissiveIntensity = v.braking ? 4.8 : nightFactor > 0.2 ? 1.8 : 0.7;
   v.reverseLightsMat.emissiveIntensity = v.reversing ? 4.2 : 0.1;
