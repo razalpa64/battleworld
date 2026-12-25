@@ -100,9 +100,9 @@
 
         <main class="menu-nav-panel">
           <div class="menu-hero-copy">
-            <div class="hero-pill">4 DISTRICTS · DYNAMIC CLIMATE · 11 VEHICLES</div>
+            <div class="hero-pill">4 DISTRICTS · AAA PBR WORLD · DRIVING &amp; ON-FOOT COMBAT</div>
             <p class="hero-desc">
-              Cruise Aurora Bay Downtown, cross Bayview Arch Bridge to Solaris Pier, drift through Palm Heights, and climb Sierra Crest Pass.
+              Cruise Aurora Bay Downtown, cross Bayview Arch Bridge to Solaris Pier, exit your car anywhere with E, explore on foot, and wield 7 tactical weapons.
             </p>
           </div>
 
@@ -162,11 +162,12 @@
 
         <footer class="menu-footer">
           <div class="menu-keys desktop-only">
-            <span><kbd>WASD</kbd> Drive</span>
-            <span><kbd>SPACE</kbd> Drift</span>
-            <span><kbd>SHIFT</kbd> Nitro</span>
+            <span><kbd>WASD</kbd> Drive / Walk</span>
+            <span><kbd>SPACE</kbd> Drift / Jump</span>
+            <span><kbd>E</kbd> Exit / Enter Car</span>
+            <span><kbd>1-7</kbd> Weapons</span>
+            <span><kbd>CLICK / F</kbd> Fire</span>
             <span><kbd>C</kbd> Camera</span>
-            <span><kbd>E</kbd> Enter/Exit</span>
             <span><kbd>M</kbd> Map</span>
             <span><kbd>F3</kbd> Telemetry</span>
           </div>
@@ -182,9 +183,9 @@
       </div>
     </div>
 
-    <!-- In-Game Driving HUD -->
+    <!-- In-Game Driving & On-Foot Combat HUD -->
     <div id="hud" class="hud hidden">
-      <!-- Top Left: Tappable Minimap & District Info -->
+      <!-- Top Left: Tappable Minimap & Compact District Info (Strict Width Cap — Zero Overlap!) -->
       <div id="hud-top-left" class="hud-top-left hud-panel">
         <button id="btn-hud-minimap" class="minimap-wrap" type="button" aria-label="Open Solara Bay World Map">
           <canvas id="minimap-canvas" width="160" height="160"></canvas>
@@ -192,18 +193,36 @@
           <span class="minimap-map-tag">MAP</span>
         </button>
         <div class="district-meta">
-          <div id="hud-district" class="district-name">AURORA BAY DOWNTOWN</div>
+          <div class="district-title-row">
+            <div id="hud-district" class="district-name">AURORA BAY DOWNTOWN</div>
+          </div>
           <div class="district-sub">
-            <span id="hud-clock" class="meta-chip">10:30</span>
+            <span id="hud-mode-pill" class="meta-chip mode-chip">DRIVING</span>
+            <span id="hud-clock" class="meta-chip">10:15</span>
             <span id="hud-weather" class="meta-chip">SUNNY</span>
-            <span id="hud-camera-mode" class="meta-chip">CHASE</span>
+            <span id="hud-camera-mode" class="meta-chip desktop-chip">CHASE</span>
             <span id="hud-fps" class="meta-chip fps-chip hidden">60 FPS</span>
           </div>
         </div>
       </div>
 
-      <!-- Top Center: Objective / Mission Tracker + Toasts -->
+      <!-- Top Center: Compact Non-Overlapping Mission / Weapon Status + Toasts -->
       <div class="hud-top-center">
+        <div id="hud-foot-weapon-pill" class="hud-panel foot-weapon-pill hidden">
+          <div class="fwp-left">
+            <span id="hud-weapon-slot-tag" class="fwp-slot">SLOT 2</span>
+            <div>
+              <div id="hud-weapon-name" class="fwp-name">9mm Tactical Pistol</div>
+              <div id="hud-weapon-sub" class="fwp-sub">SOLARA STREETWEAR</div>
+            </div>
+          </div>
+          <div class="fwp-right">
+            <span id="hud-ammo-cur" class="fwp-ammo-cur">12</span>
+            <span class="fwp-ammo-sep">/</span>
+            <span id="hud-ammo-res" class="fwp-ammo-res">∞</span>
+          </div>
+        </div>
+
         <div id="hud-mission-card" class="hud-panel mission-card">
           <div class="mission-header">
             <span id="hud-mission-badge" class="mission-badge">FREE ROAM</span>
@@ -211,7 +230,7 @@
             <button id="btn-cancel-mission" class="mission-cancel hidden" title="Cancel Event" aria-label="Cancel Event">✕</button>
           </div>
           <div id="hud-mission-title" class="mission-title">Explore Solara Bay</div>
-          <div id="hud-mission-detail" class="mission-detail">Press J for Events · G for Garage · M for Map</div>
+          <div id="hud-mission-detail" class="mission-detail">Press E to Exit Car &amp; Use Weapons · J for Events · M for Map</div>
           <div id="hud-mission-progress" class="mission-progress"></div>
           <div id="hud-mission-bar-wrap" class="mission-bar-wrap hidden">
             <div id="hud-mission-bar" class="mission-bar"></div>
@@ -226,7 +245,7 @@
         <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
       </div>
 
-      <!-- Top Right: Credits, Level & Quick Actions -->
+      <!-- Top Right: Credits, Level & Compact Quick Actions -->
       <div class="hud-top-right">
         <div class="hud-panel wallet-bar">
           <div class="wallet-credits">
@@ -249,10 +268,38 @@
         </div>
       </div>
 
+      <!-- Center On-Foot Combat Crosshair & Hitmarker -->
+      <div id="hud-crosshair" class="hud-crosshair hidden" aria-hidden="true">
+        <span class="ch-line top"></span>
+        <span class="ch-line right"></span>
+        <span class="ch-line bottom"></span>
+        <span class="ch-line left"></span>
+        <span class="ch-dot"></span>
+        <span id="hud-hitmarker" class="ch-hitmarker">✕</span>
+      </div>
+
       <!-- Tappable Context Interaction Prompt -->
       <button id="hud-prompt" type="button" class="hud-panel hud-prompt hidden"></button>
 
-      <!-- Bottom Left: Desktop Quick Controls & Hints -->
+      <!-- On-Foot 7-Slot Weapon Dock (Desktop & Tablet) -->
+      <div id="hud-foot-combat" class="hud-foot-combat hidden">
+        <div class="weapon-slots-bar hud-panel" role="toolbar" aria-label="Select Weapon">
+          <button class="wslot-btn" data-wslot="1" type="button" title="Fists / Martial Arts"><kbd>1</kbd><span>👊</span><small>Fists</small></button>
+          <button class="wslot-btn active" data-wslot="2" type="button" title="9mm Tactical Pistol"><kbd>2</kbd><span>🔫</span><small>Pistol</small></button>
+          <button class="wslot-btn" data-wslot="3" type="button" title="Compact SMG"><kbd>3</kbd><span>⚡</span><small>SMG</small></button>
+          <button class="wslot-btn" data-wslot="4" type="button" title="Assault Rifle"><kbd>4</kbd><span>🎯</span><small>Rifle</small></button>
+          <button class="wslot-btn" data-wslot="5" type="button" title="Pump Shotgun"><kbd>5</kbd><span>💥</span><small>Shotgun</small></button>
+          <button class="wslot-btn" data-wslot="6" type="button" title="Sniper Rifle"><kbd>6</kbd><span>🔭</span><small>Sniper</small></button>
+          <button class="wslot-btn" data-wslot="7" type="button" title="RPG-7 Launcher"><kbd>7</kbd><span>🚀</span><small>RPG</small></button>
+        </div>
+        <div class="foot-combat-actions">
+          <button id="hud-btn-fire" class="hud-chip fire-chip" type="button"><span>Fire / Attack</span><kbd class="desktop-only\">F / Click</kbd></button>
+          <button id="hud-btn-reload" class="hud-chip" type="button"><span>Reload</span><kbd class="desktop-only\">R</kbd></button>
+          <button id="hud-btn-outfit" class="hud-chip" type="button"><span>Outfit</span><kbd class="desktop-only\">O</kbd></button>
+        </div>
+      </div>
+
+      <!-- Bottom Left: Desktop Quick Controls & Contextual Hints -->
       <div id="hud-bottom-left" class="hud-bottom-left">
         <div class="hud-quick-row">
           <button id="hud-btn-cam" class="hud-chip">Cam <kbd>C</kbd></button>
@@ -262,6 +309,7 @@
         </div>
         <div id="hud-hints" class="hud-panel hud-hints">
           <span><kbd>WASD</kbd> Drive</span>
+          <span><kbd>E</kbd> Exit Car &amp; Use Weapons</span>
           <span><kbd>SPACE</kbd> Drift</span>
           <span><kbd>SHIFT</kbd> Nitro</span>
           <span><kbd>L</kbd> Lights</span>
@@ -402,10 +450,19 @@
               </button>
             </div>
 
-            <!-- On-Foot Contextual Actions -->
+            <!-- On-Foot Contextual & Combat Actions (Mobile GTA-style!) -->
             <div class="foot-actions">
+              <button id="touch-weapon-cycle" class="t-btn t-wep-cycle" type="button" aria-label="Switch Weapon">
+                <span class="t-btn-txt">WEAPON</span>
+              </button>
+              <button id="touch-jump" class="t-btn t-jump" type="button" aria-label="Jump">
+                <span class="t-btn-txt">JUMP</span>
+              </button>
               <button id="touch-sprint" class="t-btn t-sprint" type="button" aria-label="Sprint">
                 <span class="t-btn-txt">RUN</span>
+              </button>
+              <button id="touch-fire" class="t-btn t-fire" type="button" aria-label="Fire Weapon or Melee Attack">
+                <span class="t-btn-txt">FIRE</span>
               </button>
               <button id="touch-interact-foot" class="t-btn t-enter-car" type="button" aria-label="Enter Vehicle">
                 <span class="t-btn-txt" id="touch-interact-foot-label">ENTER</span>

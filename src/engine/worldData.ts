@@ -13,7 +13,7 @@ export const WORLD_SIZE = 1480;
 export const WORLD_HALF = WORLD_SIZE / 2;
 export const BASE_Y = 3.0;
 export const WATER_LEVEL = 0.0;
-export const ROAD_SURFACE_LIFT = 0.08;
+export const ROAD_SURFACE_LIFT = 0.06;
 
 export interface HarborCraneAnchor {
   x: number;
@@ -772,17 +772,18 @@ export function queryRoadAt(x: number, z: number, reuse?: RoadQueryResult): Road
 
   const dist = Number.isFinite(bestDistSq) ? Math.sqrt(bestDistSq) : 999;
   const halfW = bestWidth * 0.5;
-  const shoulder = halfW + 14.0;
+  const innerFlat = halfW + 4.2;
+  const shoulder = halfW + 18.0;
   const blend =
-    dist <= halfW + 1.0
+    dist <= innerFlat
       ? 1.0
       : dist >= shoulder
       ? 0.0
-      : 1.0 - (dist - (halfW + 1.0)) / (shoulder - (halfW + 1.0));
+      : 1.0 - (dist - innerFlat) / (shoulder - innerFlat);
   const smoothBlend = blend * blend * (3 - 2 * blend);
 
-  out.onRoad = dist <= halfW + 1.2;
-  out.onBridge = bestBridge && dist <= halfW + 1.4;
+  out.onRoad = dist <= halfW + 1.5;
+  out.onBridge = bestBridge && dist <= halfW + 1.6;
   out.roadY = bestY;
   out.roadCenterX = bestX;
   out.roadCenterZ = bestZ;
@@ -794,19 +795,19 @@ export function queryRoadAt(x: number, z: number, reuse?: RoadQueryResult): Road
   return out;
 }
 
-/** Designed natural terrain elevation across Solara Bay (1400m x 1400m) */
+/** Designed natural terrain elevation across Solara Bay (1480m x 1480m) */
 export function getNaturalTerrainHeight(x: number, z: number): number {
   // 1. Flat Urban Core (Downtown + South Harbor apron)
   const cityMaskX = Math.max(0, 1 - Math.max(0, Math.abs(x - 40) - 235) / 120);
   const cityMaskZ = Math.max(0, 1 - Math.max(0, Math.abs(z - 20) - 240) / 120);
   const cityMask = Math.min(1, cityMaskX * cityMaskZ);
 
-  // 2. Palm Heights Suburbs gentle rolling hill (West/Southwest, x < -180, z > -120)
+  // 2. Palm Heights Suburbs gentle rolling Californian hills (West/Southwest, x < -180, z > -120)
   const suburbMask =
     Math.max(0, Math.min(1, (-x - 175) / 220)) *
     Math.max(0, Math.min(1, (z + 150) / 120)) *
     Math.max(0, 1 - Math.max(0, z - 360) / 180);
-  const suburbHills = suburbMask * (1.6 + fastFbm2D(x * 0.006, z * 0.006, 3, 211) * 4.8);
+  const suburbHills = suburbMask * (1.0 + fastFbm2D(x * 0.005, z * 0.005, 3, 211) * 3.2);
 
   // 3. Sierra Crest Mountain Range (North & Northwest, z < -190, x < 290)
   const mtnWeight =
@@ -815,28 +816,41 @@ export function getNaturalTerrainHeight(x: number, z: number): number {
   const mtnRidge = ridgedFbm2D(x * 0.0032, z * 0.0032, 4, 404);
   const mtnDetail = fastFbm2D(x * 0.008, z * 0.008, 3, 819);
   const summitPeak =
-    Math.exp(-((x + 190) * (x + 190) + (z + 480) * (z + 480)) / (165 * 165)) * 28.0;
-  const mountain = mtnWeight * (6.0 + mtnRidge * 46.0 + mtnDetail * 8.0) + summitPeak;
+    Math.exp(-((x + 190) * (x + 190) + (z + 480) * (z + 480)) / (165 * 165)) * 27.0;
+  const mountain = mtnWeight * (5.5 + mtnRidge * 44.0 + mtnDetail * 7.0) + summitPeak;
 
-  // 4. Pacific Ocean & Marina Inlet (East of Coastal Blvd x > 330)
-  const shoreT = Math.max(0, Math.min(1, (x - 345) / 135));
+  // 4. Sculpted Curved Pacific Coastline, Sandy Cove Beach & Marina Inlet (East of x ~ 330)
+  const coastCurveX =
+    348 +
+    Math.sin(z * 0.011) * 14 +
+    Math.cos(z * 0.0065) * 10 -
+    (z > 185 && z < 245 ? 18 : 0);
+
+  const shoreT = Math.max(0, Math.min(1, (x - coastCurveX) / 115));
   const marinaChannel =
-    Math.exp(-Math.pow((x - 420) / 95, 2)) *
-    Math.exp(-Math.pow((z - 20) / 135, 2));
-  const eastOcean = Math.max(0, Math.min(1, (x - 560) / 95));
-  const oceanDrop =
-    -shoreT * 8.5 - marinaChannel * 11.5 - eastOcean * 14.0;
+    Math.exp(-Math.pow((x - 415) / 82, 2)) *
+    Math.exp(-Math.pow((z - 30) / 115, 2)) *
+    (1 - Math.exp(-Math.pow((z - 185) / 24, 2)));
 
-  // 5. Coastal Peninsula around co_e / co_pier / co_se (x ~ 480..545, z ~ -140..200)
+  const eastOcean = Math.max(0, Math.min(1, (x - 555) / 85));
+  const oceanDrop = -shoreT * 7.2 - marinaChannel * 8.8 - eastOcean * 14.0;
+
+  // 5. Elevated Coastal Peninsula around co_e / co_pier / co_se (x ~ 480..545, z ~ -140..210)
   const peninsulaIsland =
-    Math.exp(-Math.pow((x - 512) / 62, 2)) *
-    Math.exp(-Math.pow((z - 25) / 195, 2)) *
+    Math.exp(-Math.pow((x - 516) / 58, 2)) *
+    Math.exp(-Math.pow((z - 35) / 195, 2)) *
     6.2;
 
-  // 6. Southern Harbor Quay shelf (z > 200, x in 120..520) & Harbor Ocean South of z > 440
-  const harborSouthOcean = Math.max(0, Math.min(1, (z - 430) / 90)) * 10.0;
-  const westRim = Math.max(0, (-x - 530) / 140) * 28.0;
-  const northRim = Math.max(0, (-z - 560) / 130) * 32.0;
+  // 5b. Solid Harbor Causeway connecting co_s (290,180) <-> co_se (480,180) & Ironworks Docks apron
+  const harborCauseway =
+    Math.exp(-Math.pow((z - 192) / 36, 2)) *
+    Math.max(0, Math.min(1, (x - 285) / 25)) *
+    Math.max(0, Math.min(1, (520 - x) / 25));
+
+  // 6. Southern Harbor Ocean, West Ridge & North Mountain Rim
+  const harborSouthOcean = Math.max(0, Math.min(1, (z - 438) / 85)) * 11.0;
+  const westRim = Math.max(0, (-x - 535) / 140) * 26.0;
+  const northRim = Math.max(0, (-z - 565) / 130) * 30.0;
 
   const base =
     3.0 +
@@ -848,27 +862,52 @@ export function getNaturalTerrainHeight(x: number, z: number): number {
     westRim +
     northRim;
 
-  return base * (1 - cityMask) + 3.0 * cityMask;
+  let h = base * (1 - cityMask) + 3.0 * cityMask;
+
+  if (harborCauseway > 0.05) {
+    h = Math.max(h, 2.85 * harborCauseway + h * (1 - harborCauseway));
+  }
+
+  return h;
 }
+
+const _terrainRq: RoadQueryResult = {
+  onRoad: false,
+  onBridge: false,
+  roadY: 3.0,
+  roadCenterX: 0,
+  roadCenterZ: 0,
+  roadHeading: 0,
+  roadWidth: 16,
+  roadKind: null,
+  blend: 0,
+  distToRoad: 999,
+};
 
 export function getTerrainHeight(x: number, z: number): number {
   const nat = getNaturalTerrainHeight(x, z);
-  const rq = queryRoadAt(x, z);
+  const rq = queryRoadAt(x, z, _terrainRq);
 
-  // Keep ocean & marina basin strictly submerged below bridge decks
+  // Keep ocean & marina basin strictly submerged below Bayview Arch Bridge deck
   if (rq.onBridge) {
-    return Math.min(nat, WATER_LEVEL - 3.2);
+    return Math.min(nat, WATER_LEVEL - 2.8);
   }
-  if (x > 355 && x < 472 && z > -115 && z < 160) {
-    return Math.min(nat, WATER_LEVEL - 2.5);
+  if (x > 362 && x < 470 && z > -112 && z < 152) {
+    return Math.min(nat, WATER_LEVEL - 2.2);
   }
-  if (x > 575 || z > 455) {
+  if (x > 578 || z > 458) {
     return Math.min(nat, WATER_LEVEL - 3.0);
   }
 
-  const blended = nat * (1 - rq.blend) + rq.roadY * rq.blend;
-  // Slightly recess terrain under asphalt ribbons so terrain triangles NEVER poke through roads!
-  return rq.onRoad ? blended - 0.18 : blended;
+  // CRITICAL AAA FIX: Solidly recess terrain beneath ALL non-bridge roads (0.42m below road surface!)
+  // and hold a smooth flat roadbed apron extending halfW + 4.2m so terrain quads NEVER poke through roads
+  // and roads NEVER float as thin ribbons in mid-air!
+  const roadBedY = rq.roadY - 0.42;
+  const blended = nat * (1 - rq.blend) + roadBedY * rq.blend;
+  if (rq.distToRoad <= rq.roadWidth * 0.5 + 3.5) {
+    return Math.min(blended, roadBedY);
+  }
+  return blended;
 }
 
 const _driveRq: RoadQueryResult = {
@@ -907,16 +946,26 @@ const _nTmp: RoadQueryResult = {
 };
 
 export function getTerrainNormal(x: number, z: number, out = new THREE.Vector3()): THREE.Vector3 {
-  const e = 1.4;
-  const sampleY = (sx: number, sz: number) => {
-    const rq = queryRoadAt(sx, sz, _nTmp);
-    return rq.onBridge || rq.onRoad ? rq.roadY + ROAD_SURFACE_LIFT : getTerrainHeight(sx, sz);
-  };
-  const hL = sampleY(x - e, z);
-  const hR = sampleY(x + e, z);
-  const hD = sampleY(x, z - e);
-  const hU = sampleY(x, z + e);
-  return out.set(hL - hR, 2 * e, hD - hU).normalize();
+  const e = 1.6;
+  const rqCenter = queryRoadAt(x, z, _nTmp);
+  if (rqCenter.onRoad && (rqCenter.roadKind === 'boulevard' || rqCenter.roadKind === 'street')) {
+    return out.set(0, 1, 0);
+  }
+  const hL = getDriveHeight(x - e, z);
+  const hR = getDriveHeight(x + e, z);
+  const hD = getDriveHeight(x, z - e);
+  const hU = getDriveHeight(x, z + e);
+  out.set(hL - hR, 2 * e, hD - hU).normalize();
+  if (out.y < 0.94) {
+    out.y = 0.94;
+    const hLen = Math.hypot(out.x, out.z);
+    if (hLen > 0.001) {
+      const scale = Math.sqrt(1 - 0.94 * 0.94) / hLen;
+      out.x *= scale;
+      out.z *= scale;
+    }
+  }
+  return out;
 }
 
 /** Returns exact point along a road polyline by progress t in [0..1] */

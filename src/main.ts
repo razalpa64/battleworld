@@ -199,6 +199,17 @@ class BattleworldApp {
     this.el('hud-btn-recover').addEventListener('click', () => this.game.recoverVehicleToNearestRoad());
     this.el('hud-btn-mute').addEventListener('click', () => this.game.toggleMute());
     this.el('btn-cancel-mission').addEventListener('click', () => this.game.abortActiveMission());
+
+    // On-Foot Weapon Dock & Combat Buttons (7-weapon GTA-style!)
+    document.querySelectorAll<HTMLButtonElement>('[data-wslot]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const slot = Number(btn.dataset.wslot || 2);
+        this.game?.selectWeaponBySlot(slot);
+      });
+    });
+    this.el('hud-btn-fire').addEventListener('click', () => this.game?.triggerFireWeaponPublic());
+    this.el('hud-btn-reload').addEventListener('click', () => this.game?.reloadCurrentWeapon());
+    this.el('hud-btn-outfit').addEventListener('click', () => this.game?.cyclePlayerOutfit());
     this.el('hud-prompt').addEventListener('click', () => {
       if (this.lastHud?.canInteract) {
         this.game.handleEnterExitOrDealershipPublic();
@@ -491,13 +502,42 @@ class BattleworldApp {
       fpsEl.textContent = `${hud.fps} FPS`;
     }
 
+    const hudRoot = this.el('hud');
+    hudRoot.classList.toggle('on-foot-mode', !hud.inCar);
+
     this.el('hud-district').textContent = hud.districtName;
     this.el('hud-clock').textContent = hud.timeLabel;
     this.el('hud-weather').textContent = hud.weather.toUpperCase();
-    this.el('hud-camera-mode').textContent = hud.cameraMode.toUpperCase();
+    this.el('hud-camera-mode').textContent = hud.inCar ? hud.cameraMode.toUpperCase() : '3RD PERSON';
     this.el('hud-credits').textContent = formatCredits(hud.credits);
     this.el('hud-level').textContent = `LV ${hud.level}`;
     this.el('hud-xp-fill').style.width = `${Math.round(hud.levelProgress * 100)}%`;
+
+    // Mode Pill (DRIVING vs ON FOOT · ARMED)
+    const modePill = this.el('hud-mode-pill');
+    modePill.textContent = hud.inCar ? 'DRIVING' : 'ON FOOT · ARMED';
+    modePill.classList.toggle('on-foot', !hud.inCar);
+
+    // On-Foot Combat HUD (Crosshair, Hitmarker, Weapon Top Pill, 7-Slot Weapon Dock)
+    const crosshairEl = this.el('hud-crosshair');
+    const weaponPillEl = this.el('hud-foot-weapon-pill');
+    const footCombatEl = this.el('hud-foot-combat');
+    const showFootCombat = !hud.inCar && !hud.simplifiedHud;
+    crosshairEl.classList.toggle('hidden', hud.inCar || hud.weaponId === 'fists');
+    weaponPillEl.classList.toggle('hidden', !showFootCombat);
+    footCombatEl.classList.toggle('hidden', !showFootCombat);
+
+    if (!hud.inCar) {
+      this.el('hud-hitmarker').classList.toggle('show', hud.hitMarkerTimer > 0);
+      this.el('hud-weapon-slot-tag').textContent = `SLOT ${hud.weaponSlot}`;
+      this.el('hud-weapon-name').textContent = hud.isReloading ? `${hud.weaponName} · RELOADING...` : hud.weaponName;
+      this.el('hud-weapon-sub').textContent = hud.wantedHeat >= 1 ? `${hud.outfitLabel.toUpperCase()} · HEAT ${Math.ceil(hud.wantedHeat)}★` : hud.outfitLabel.toUpperCase();
+      this.el('hud-ammo-cur').textContent = hud.weaponId === 'fists' ? '∞' : `${hud.ammoMag}`;
+      this.el('hud-ammo-res').textContent = hud.weaponId === 'fists' ? 'MELEE' : hud.ammoReserve >= 999 ? '∞' : `${hud.ammoReserve}`;
+      document.querySelectorAll<HTMLButtonElement>('[data-wslot]').forEach((btn) => {
+        btn.classList.toggle('active', Number(btn.dataset.wslot) === hud.weaponSlot);
+      });
+    }
 
     // Mission / Objective card
     const m = hud.mission;
@@ -551,11 +591,15 @@ class BattleworldApp {
         progEl.textContent = hud.touchEnabled ? 'TAP MAP TO CHANGE ROUTE' : 'PRESS M TO CHANGE ROUTE';
         barWrap.classList.add('hidden');
       } else {
-        titleEl.textContent = 'Explore Solara Bay';
-        detailEl.textContent = hud.touchEnabled
-          ? 'Tap Events for Races · Map for GPS · Garage to Tune'
-          : 'Press J for Events · G for Garage · M for Map';
-        progEl.textContent = hud.inCar ? `Driving ${hud.vehicleName}` : 'On Foot';
+        titleEl.textContent = hud.inCar ? 'Explore Solara Bay' : 'Solara Bay · On Foot';
+        detailEl.textContent = hud.inCar
+          ? hud.touchEnabled
+            ? 'Tap EXIT to step out & use weapons · Events for Races · Map for GPS'
+            : 'Press E to Exit Car & Use Weapons · J for Events · M for Map'
+          : hud.touchEnabled
+            ? 'Walk & aim with left thumb · Tap FIRE / WEAPON · ENTER near any car'
+            : '1-7 Switch Weapons · Click/F Fire · Space Jump · O Outfit · E Enter Car';
+        progEl.textContent = hud.inCar ? `Driving ${hud.vehicleName}` : `Armed: ${hud.weaponName}`;
         barWrap.classList.add('hidden');
       }
     }
@@ -579,8 +623,17 @@ class BattleworldApp {
       promptEl.classList.add('hidden');
     }
 
-    // Enter/Exit button label (desktop quick row)
+    // Enter/Exit & contextual quick buttons + hints
     this.el('hud-btn-exit').innerHTML = hud.inCar ? 'Exit Car <kbd>E</kbd>' : 'Enter Car <kbd>E</kbd>';
+    this.el('hud-btn-recover').innerHTML = hud.inCar ? 'Recover <kbd>R</kbd>' : 'Reload <kbd>R</kbd>';
+    const hintsEl = this.el('hud-hints');
+    if (hud.inCar) {
+      hintsEl.innerHTML =
+        '<span><kbd>WASD</kbd> Drive</span><span><kbd>E</kbd> Exit Car &amp; Weapons</span><span><kbd>SPACE</kbd> Drift</span><span><kbd>SHIFT</kbd> Nitro</span><span><kbd>L</kbd> Lights</span><span><kbd>H</kbd> Horn</span>';
+    } else {
+      hintsEl.innerHTML =
+        '<span><kbd>WASD</kbd> Walk</span><span><kbd>SPACE</kbd> Jump</span><span><kbd>1-7</kbd> Weapons</span><span><kbd>CLICK / F</kbd> Fire</span><span><kbd>R</kbd> Reload</span><span><kbd>E</kbd> Enter Car</span>';
+    }
 
     // Speedometer & Tachometer (Desktop Dial + Mobile Compact Telemetry Bar)
     const speedText = hud.inCar ? `${hud.speedDisplay}` : '--';

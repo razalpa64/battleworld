@@ -100,8 +100,8 @@ export function buildWeaponMesh(id: WeaponId, assets?: LoadedAssets): THREE.Grou
   clone.updateMatrixWorld(true);
   const rawBox = new THREE.Box3().setFromObject(clone);
   const rawSize = rawBox.getSize(new THREE.Vector3());
-  // Orient longest axis cleanly along +Z (barrel forward!)
-  if (rawSize.x > rawSize.z) clone.rotation.y = Math.PI / 2;
+  // Quaternius weapon GLBs point along +X; rotate -PI/2 around Y maps +X -> +Z (barrel pointing FORWARD!)
+  if (rawSize.x > rawSize.z) clone.rotation.y = -Math.PI / 2;
   clone.updateMatrixWorld(true);
   const normBox = new THREE.Box3().setFromObject(clone);
   const normSize = normBox.getSize(new THREE.Vector3());
@@ -109,7 +109,9 @@ export function buildWeaponMesh(id: WeaponId, assets?: LoadedAssets): THREE.Grou
   const maxLen = Math.max(0.0001, normSize.z, normSize.x);
   const s = spec.targetLen / maxLen;
   clone.scale.setScalar(s);
-  clone.position.set(-normCenter.x * s, -normCenter.y * s, -normCenter.z * s);
+  // Shift grip slightly toward origin so hand grasps pistol grip cleanly and barrel extends forward along +Z
+  const gripShiftZ = spec.targetLen * 0.22;
+  clone.position.set(-normCenter.x * s, -normCenter.y * s + 0.03, -normCenter.z * s + gripShiftZ);
   clone.traverse((o) => {
     if ((o as THREE.Mesh).isMesh) {
       const m = o as THREE.Mesh;

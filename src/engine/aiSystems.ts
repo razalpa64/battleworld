@@ -1,6 +1,15 @@
 import * as THREE from 'three';
 import { LoadedAssets } from './assetLoader';
 import { GraphicsPreset } from '../game/settings';
+import {
+  animateHumanRig,
+  CIVILIAN_OUTFIT_POOL,
+  createHumanCharacter,
+  disposeHumanCharacter,
+  HumanCharacterRig,
+  HumanOutfitId,
+  triggerHumanAction,
+} from './characters';
 import { SharedShaderUniforms } from './shaders';
 import {
   createLowDetailVehicleProxy,
@@ -12,7 +21,6 @@ import {
   getDriveHeight,
   getRegionAt,
   getRegionDisplayName,
-  getTerrainHeight,
   PLAYER_START_SPAWN,
   RoadPolyline,
   ROAD_POLYLINES,
@@ -22,21 +30,24 @@ import {
 
 export interface PedestrianNPC {
   group: THREE.Group;
-  leftLeg: THREE.Mesh;
-  rightLeg: THREE.Mesh;
-  leftArm: THREE.Mesh;
-  rightArm: THREE.Mesh;
+  rig: HumanCharacterRig;
   pos: THREE.Vector3;
   dir: number;
   speed: number;
+  panicTimer: number;
+  downTimer: number;
+  hitFlash: number;
+  heading: number;
   walkPhase: number;
   minX: number;
   maxX: number;
   minZ: number;
   maxZ: number;
-  sidewalkY: number;
   district: string;
-  shirtColor: number;
+  outfitId: HumanOutfitId;
+  isPolice: boolean;
+  health: number;
+  height: number;
 }
 
 export interface SailboatAmbient {
@@ -89,11 +100,6 @@ const TRAFFIC_SPEC_IDS = [
   'summit_4x4',
   'harbor_van',
 ];
-
-const PED_SHIRT_COLORS = [
-  0x2563eb, 0xdc2626, 0xf8fafc, 0x0f172a, 0x059669, 0xd97706, 0x7c3aed, 0x0891b2, 0xdb2777, 0x475569,
-];
-const PED_PANTS_COLORS = [0x1e293b, 0x334155, 0x1d4ed8, 0x44403c, 0x0f172a];
 
 export const DISTRICT_LABELS: Record<string, string> = {
   downtown: 'AURORA BAY DOWNTOWN',
@@ -170,12 +176,6 @@ export class CityAISystem {
   private roadPolysById: Map<string, RoadPolyline> = new Map();
   private signalOffsets: Map<string, number> = new Map();
 
-  private sharedBoxGeo = new THREE.BoxGeometry(1, 1, 1);
-  private sharedHeadGeo = new THREE.BoxGeometry(0.24, 0.27, 0.24);
-  private pedShirtMats = PED_SHIRT_COLORS.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.85 }));
-  private pedPantsMats = PED_PANTS_COLORS.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.9 }));
-  private pedSkinMat = new THREE.MeshStandardMaterial({ color: 0xf1c27d, roughness: 0.8 });
-
   private signalRedMesh: THREE.InstancedMesh | null = null;
   private signalGreenMesh: THREE.InstancedMesh | null = null;
   private signalEntries: BatchSignalEntry[] = [];
@@ -196,7 +196,7 @@ export class CityAISystem {
   };
 
   private maxActiveTraffic = 14;
-  private maxActivePeds = 18;
+  private maxActivePeds = 20;
   private targetTrafficCount = 10;
   private targetPedCount = 12;
 
@@ -402,13 +402,14 @@ export class CityAISystem {
   }
 
   private buildParkedCarsAndPlaza(): void {
+    // Parked Hero Cars placed right along real asphalt shoulders / plazas so player can ALWAYS hop in on foot!
     const heroParkSpots: { specId: string; x: number; z: number; hdg: number; isTaxi?: boolean }[] = [
-      { specId: 'veloce_gt', x: 20, z: -67.2, hdg: Math.PI / 2 },
-      { specId: 'city_cab', x: -30, z: -67.2, hdg: -Math.PI / 2, isTaxi: true },
-      { specId: 'summit_4x4', x: 128, z: 108.5, hdg: Math.PI },
-      { specId: 'bavaria_m4', x: 290, z: -12, hdg: 0 },
-      { specId: 'titan_raptor', x: -250, z: 182, hdg: Math.PI / 2 },
-      { specId: 'harbor_van', x: 315, z: 305, hdg: 0 },
+      { specId: 'veloce_gt', x: 10, z: -60.5, hdg: Math.PI / 2 },
+      { specId: 'bavaria_m4', x: -22, z: -60.5, hdg: -Math.PI / 2 },
+      { specId: 'city_cab', x: 32, z: 60.5, hdg: Math.PI / 2, isTaxi: true },
+      { specId: 'summit_4x4', x: 116, z: 56.5, hdg: Math.PI },
+      { specId: 'titan_raptor', x: -250, z: 187.5, hdg: Math.PI / 2 },
+      { specId: 'harbor_van', x: 315, z: 228, hdg: 0 },
     ];
 
     for (const spot of heroParkSpots) {
@@ -432,26 +433,26 @@ export class CityAISystem {
     }
 
     const curbSpots: { x: number; z: number; hdg: number; color: number; suv?: boolean }[] = [
-      { x: -90, z: -68.2, hdg: -Math.PI / 2, color: 0x475569 },
-      { x: 98, z: -68.2, hdg: Math.PI / 2, color: 0xe2e8f0 },
-      { x: 80, z: -10, hdg: 0, color: 0x1e293b },
-      { x: 80, z: 26, hdg: Math.PI, color: 0x0284c7 },
-      { x: -48, z: 22, hdg: 0, color: 0xb91c1c },
-      { x: -148, z: 96, hdg: Math.PI, color: 0x64748b },
-      { x: 34, z: 68.2, hdg: Math.PI / 2, color: 0x0f766e },
-      { x: -108, z: 68.2, hdg: -Math.PI / 2, color: 0xf59e0b },
-      { x: 152, z: 52, hdg: Math.PI, color: 0x334155 },
+      { x: -90, z: -60.8, hdg: -Math.PI / 2, color: 0x475569 },
+      { x: 98, z: -60.8, hdg: Math.PI / 2, color: 0xe2e8f0 },
+      { x: 74, z: -10, hdg: 0, color: 0x1e293b },
+      { x: 74, z: 26, hdg: Math.PI, color: 0x0284c7 },
+      { x: -48, z: 16, hdg: 0, color: 0xb91c1c },
+      { x: -148, z: 92, hdg: Math.PI, color: 0x64748b },
+      { x: 34, z: 60.8, hdg: Math.PI / 2, color: 0x0f766e },
+      { x: -108, z: 60.8, hdg: -Math.PI / 2, color: 0xf59e0b },
+      { x: 152, z: 48, hdg: Math.PI, color: 0x334155 },
       { x: 192, z: 112, hdg: 0, color: 0xe2e8f0, suv: true },
       { x: 282, z: -110, hdg: 0, color: 0x0284c7 },
       { x: 282, z: 66, hdg: Math.PI, color: 0xf8fafc },
-      { x: -265, z: 72, hdg: 0, color: 0x15803d, suv: true },
-      { x: -315, z: 72, hdg: Math.PI, color: 0x94a3b8 },
-      { x: -252, z: 192, hdg: Math.PI / 2, color: 0xb45309, suv: true },
+      { x: -265, z: 74, hdg: 0, color: 0x15803d, suv: true },
+      { x: -315, z: 74, hdg: Math.PI, color: 0x94a3b8 },
+      { x: -252, z: 197, hdg: Math.PI / 2, color: 0xb45309, suv: true },
       { x: 305, z: 165, hdg: 0, color: 0xd97706, suv: true },
       { x: 432, z: 285, hdg: Math.PI / 2, color: 0x475569, suv: true },
       { x: 128, z: 132, hdg: Math.PI / 2, color: 0xdc2626 },
       { x: 154, z: 132, hdg: -Math.PI / 2, color: 0x0284c7 },
-      { x: 10, z: 134, hdg: 0, color: 0x64748b },
+      { x: 10, z: 128, hdg: 0, color: 0x64748b },
     ];
 
     for (const s of curbSpots) {
@@ -463,79 +464,75 @@ export class CityAISystem {
     }
   }
 
-  private createLightweightPedestrian(idx: number): PedestrianNPC {
+  /** Creates a realistic GTA-like articulated human citizen or police officer (ZERO Roblox cubes!) */
+  private createHumanPedestrian(idx: number): PedestrianNPC {
+    const isPolice = idx === 0 || idx === 5;
+    const outfitId: HumanOutfitId = isPolice
+      ? 'police_officer'
+      : CIVILIAN_OUTFIT_POOL[idx % CIVILIAN_OUTFIT_POOL.length];
+    const rig = createHumanCharacter(outfitId, {
+      detailed: true,
+      isFemale: !isPolice && idx % 2 === 1,
+      variantSeed: idx + 1,
+    });
+    rig.root.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh) {
+        (o as THREE.Mesh).castShadow = true;
+        (o as THREE.Mesh).receiveShadow = true;
+      }
+    });
+
     const g = new THREE.Group();
-    const shirtColor = PED_SHIRT_COLORS[idx % PED_SHIRT_COLORS.length];
-    const shirtMat = this.pedShirtMats[idx % this.pedShirtMats.length];
-    const pantsMat = this.pedPantsMats[idx % this.pedPantsMats.length];
-
-    const torso = new THREE.Mesh(this.sharedBoxGeo, shirtMat);
-    torso.scale.set(0.44, 0.58, 0.24);
-    torso.position.y = 1.16;
-    g.add(torso);
-
-    const head = new THREE.Mesh(this.sharedHeadGeo, this.pedSkinMat);
-    head.position.y = 1.62;
-    g.add(head);
-
-    const leftLeg = new THREE.Mesh(this.sharedBoxGeo, pantsMat);
-    leftLeg.scale.set(0.16, 0.74, 0.18);
-    leftLeg.position.set(-0.12, 0.4, 0);
-    g.add(leftLeg);
-
-    const rightLeg = new THREE.Mesh(this.sharedBoxGeo, pantsMat);
-    rightLeg.scale.set(0.16, 0.74, 0.18);
-    rightLeg.position.set(0.12, 0.4, 0);
-    g.add(rightLeg);
-
-    const leftArm = new THREE.Mesh(this.sharedBoxGeo, shirtMat);
-    leftArm.scale.set(0.13, 0.52, 0.15);
-    leftArm.position.set(-0.31, 1.12, 0);
-    g.add(leftArm);
-
-    const rightArm = new THREE.Mesh(this.sharedBoxGeo, shirtMat);
-    rightArm.scale.set(0.13, 0.52, 0.15);
-    rightArm.position.set(0.31, 1.12, 0);
-    g.add(rightArm);
+    g.add(rig.root);
 
     return {
       group: g,
-      leftLeg,
-      rightLeg,
-      leftArm,
-      rightArm,
+      rig,
       pos: new THREE.Vector3(),
       dir: 0,
-      speed: 1.25 + (idx % 5) * 0.14,
+      speed: 1.35 + (idx % 5) * 0.16,
+      panicTimer: 0,
+      downTimer: 0,
+      hitFlash: 0,
+      heading: 0,
       walkPhase: idx * 1.1,
       minX: 0,
       maxX: 0,
       minZ: 0,
       maxZ: 0,
-      sidewalkY: 3.18,
       district: 'downtown',
-      shirtColor,
+      outfitId,
+      isPolice,
+      health: 100,
+      height: rig.isFemale ? 1.66 : 1.78,
     };
   }
 
   private assignPedWalkZone(ped: PedestrianNPC, idx: number): void {
+    // Realistic sidewalks & plazas aligned cleanly with Solara Bay roads & coastal promenade!
     const zones: {
       district: string;
       minX: number;
       maxX: number;
       minZ: number;
       maxZ: number;
-      y: number;
     }[] = [
-      { district: 'downtown', minX: 4, maxX: 28, minZ: -6, maxZ: 12, y: 3.22 },
-      { district: 'downtown', minX: -142, maxX: 182, minZ: -75, maxZ: -73.5, y: 3.18 },
-      { district: 'downtown', minX: -142, maxX: 182, minZ: 73.5, maxZ: 75, y: 3.18 },
-      { district: 'downtown', minX: 68, maxX: 69.8, minZ: -162, maxZ: 162, y: 3.18 },
-      { district: 'downtown', minX: 90.8, maxX: 92.6, minZ: -162, maxZ: 162, y: 3.18 },
-      { district: 'coast', minX: 302, maxX: 308, minZ: -142, maxZ: 108, y: 3.3 },
-      { district: 'coast', minX: 345, maxX: 508, minZ: 12, maxZ: 28, y: 3.42 },
-      { district: 'suburbs', minX: -400, maxX: -220, minZ: 82, maxZ: 84.5, y: 3.95 },
-      { district: 'harbor', minX: 288, maxX: 440, minZ: 232, maxZ: 234.5, y: 2.35 },
+      // Aurora Plaza pedestrian promenade (right near player spawn!)
+      { district: 'downtown', minX: -28, maxX: 24, minZ: -52, maxZ: -46 },
+      { district: 'downtown', minX: -28, maxX: 24, minZ: -76, maxZ: -71 },
+      // Pacific Boulevard north & south sidewalks
+      { district: 'downtown', minX: -140, maxX: 180, minZ: -74, maxZ: -71 },
+      { district: 'downtown', minX: -140, maxX: 180, minZ: 71, maxZ: 74 },
+      // Grand Ave east & west sidewalks
+      { district: 'downtown', minX: 61, maxX: 64, minZ: -150, maxZ: 150 },
+      { district: 'downtown', minX: 84, maxX: 87, minZ: -150, maxZ: 150 },
+      // Pacific Coast Oceanfront Boardwalk & Marina cafes
+      { district: 'coast', minX: 294, maxX: 300, minZ: -135, maxZ: 110 },
+      { district: 'coast', minX: 316, maxX: 348, minZ: -24, maxZ: 32 },
+      // Palm Heights residential sidewalks
+      { district: 'suburbs', minX: -395, maxX: -225, minZ: 76, maxZ: 79 },
+      // Ironworks Docks promenade
+      { district: 'harbor', minX: 285, maxX: 435, minZ: 222, maxZ: 226 },
     ];
 
     const z = zones[idx % zones.length];
@@ -544,19 +541,17 @@ export class CityAISystem {
     ped.maxX = z.maxX;
     ped.minZ = z.minZ;
     ped.maxZ = z.maxZ;
-    ped.sidewalkY = z.y;
-    ped.pos.set(
-      z.minX + Math.random() * (z.maxX - z.minX),
-      z.y,
-      z.minZ + Math.random() * (z.maxZ - z.minZ)
-    );
+    const sx = z.minX + Math.random() * (z.maxX - z.minX);
+    const sz = z.minZ + Math.random() * (z.maxZ - z.minZ);
+    ped.pos.set(sx, getDriveHeight(sx, sz), sz);
     ped.dir = Math.random() > 0.5 ? 0 : Math.PI;
+    ped.heading = Math.random() * Math.PI * 2;
     ped.group.position.copy(ped.pos);
   }
 
   private buildPedestrians(count: number): void {
     for (let i = 0; i < count; i++) {
-      const ped = this.createLightweightPedestrian(i);
+      const ped = this.createHumanPedestrian(i);
       this.assignPedWalkZone(ped, i);
       this.pedGroup.add(ped.group);
       this.pedestrians.push(ped);
@@ -727,52 +722,92 @@ export class CityAISystem {
       }
     }
 
-    // 3. Lightweight Pedestrians
+    // 3. Realistic GTA-like Human Pedestrians & Police Officers (with panic, hit reaction, grounded sidewalk feet!)
     for (let i = 0; i < this.pedestrians.length; i++) {
       const ped = this.pedestrians[i];
       const distToPlayer = Math.hypot(ped.pos.x - playerPos.x, ped.pos.z - playerPos.z);
-      const visible = i < this.targetPedCount && distToPlayer < 145;
+      const visible = i < this.targetPedCount && distToPlayer < 130;
       ped.group.visible = visible;
       if (!visible) continue;
 
+      // Recover after brief knockdown / respawn off-camera if down
+      if (ped.downTimer > 0) {
+        ped.downTimer -= dt;
+        ped.rig.root.rotation.z = THREE.MathUtils.lerp(ped.rig.root.rotation.z, Math.PI * 0.48, Math.min(1, dt * 10));
+        ped.rig.root.position.y = THREE.MathUtils.lerp(ped.rig.root.position.y, 0.16, Math.min(1, dt * 10));
+        if (ped.downTimer <= 0 && distToPlayer > 35) {
+          ped.health = 100;
+          ped.rig.root.rotation.z = 0;
+          ped.rig.root.position.y = 0;
+        }
+        continue;
+      } else if (ped.health <= 0) {
+        ped.rig.root.rotation.z = Math.PI * 0.48;
+        ped.rig.root.position.y = 0.16;
+        continue;
+      } else if (Math.abs(ped.rig.root.rotation.z) > 0.01) {
+        ped.rig.root.rotation.z = THREE.MathUtils.lerp(ped.rig.root.rotation.z, 0, Math.min(1, dt * 8));
+        ped.rig.root.position.y = THREE.MathUtils.lerp(ped.rig.root.position.y, 0, Math.min(1, dt * 8));
+      }
+
+      if (ped.panicTimer > 0) ped.panicTimer = Math.max(0, ped.panicTimer - dt);
+      if (ped.hitFlash > 0) ped.hitFlash = Math.max(0, ped.hitFlash - dt);
+
+      const isPanicking = ped.panicTimer > 0 && !ped.isPolice;
+      const curSpeed = isPanicking ? ped.speed * 2.55 : ped.speed;
       const alongX = ped.maxX - ped.minX >= ped.maxZ - ped.minZ;
+      let moveAngle = ped.dir;
       if (alongX) {
-        ped.pos.x += Math.cos(ped.dir) * ped.speed * dt;
+        moveAngle = Math.cos(ped.dir) >= 0 ? Math.PI / 2 : -Math.PI / 2;
+      } else {
+        moveAngle = Math.sin(ped.dir) >= 0 ? 0 : Math.PI;
+      }
+
+      if (alongX) {
+        ped.pos.x += Math.cos(ped.dir) * curSpeed * dt;
         ped.pos.z += ((ped.minZ + ped.maxZ) * 0.5 - ped.pos.z) * Math.min(1, dt * 3);
         if (ped.pos.x >= ped.maxX) ped.dir = Math.PI;
         if (ped.pos.x <= ped.minX) ped.dir = 0;
       } else {
-        ped.pos.z += Math.sin(ped.dir) * ped.speed * dt;
+        ped.pos.z += Math.sin(ped.dir) * curSpeed * dt;
         ped.pos.x += ((ped.minX + ped.maxX) * 0.5 - ped.pos.x) * Math.min(1, dt * 3);
         if (ped.pos.z >= ped.maxZ) ped.dir = -Math.PI / 2;
         if (ped.pos.z <= ped.minZ) ped.dir = Math.PI / 2;
       }
 
+      // Step politely aside when player walks close on foot, or sprint away when gunfire/panic occurs!
       if (distToPlayer < 4.5) {
         const awayX = ped.pos.x - playerPos.x;
         const awayZ = ped.pos.z - playerPos.z;
         const al = Math.hypot(awayX, awayZ) || 1;
-        ped.pos.x = THREE.MathUtils.clamp(ped.pos.x + (awayX / al) * 2.8 * dt, ped.minX, ped.maxX);
-        ped.pos.z = THREE.MathUtils.clamp(ped.pos.z + (awayZ / al) * 2.8 * dt, ped.minZ, ped.maxZ);
+        const pushMult = isPanicking ? 6.5 : 2.8;
+        ped.pos.x = THREE.MathUtils.clamp(ped.pos.x + (awayX / al) * pushMult * dt, ped.minX, ped.maxX);
+        ped.pos.z = THREE.MathUtils.clamp(ped.pos.z + (awayZ / al) * pushMult * dt, ped.minZ, ped.maxZ);
+        if (isPanicking) moveAngle = Math.atan2(awayX, awayZ);
       }
 
-      ped.walkPhase += dt * (ped.speed * 4.4);
-      const swing = Math.sin(ped.walkPhase) * 0.45;
-      ped.leftLeg.rotation.x = swing;
-      ped.rightLeg.rotation.x = -swing;
-      ped.leftArm.rotation.x = -swing * 0.75;
-      ped.rightArm.rotation.x = swing * 0.75;
-
-      const groundY = Math.max(ped.sidewalkY, getTerrainHeight(ped.pos.x, ped.pos.z) + 0.12);
+      const groundY = getDriveHeight(ped.pos.x, ped.pos.z);
       ped.pos.y = groundY;
       ped.group.position.copy(ped.pos);
-      ped.group.rotation.y = alongX
-        ? Math.cos(ped.dir) >= 0
-          ? Math.PI / 2
-          : -Math.PI / 2
-        : Math.sin(ped.dir) >= 0
-          ? 0
-          : Math.PI;
+
+      let hDiff = moveAngle - ped.heading;
+      while (hDiff > Math.PI) hDiff -= Math.PI * 2;
+      while (hDiff < -Math.PI) hDiff += Math.PI * 2;
+      ped.heading += hDiff * Math.min(1, dt * 10);
+      ped.group.rotation.y = ped.heading;
+
+      animateHumanRig(
+        ped.rig,
+        {
+          speedMps: curSpeed,
+          isGrounded: true,
+          isAiming: ped.isPolice && ped.hitFlash > 0,
+          isSprinting: isPanicking,
+          weaponPose: ped.isPolice ? 'holstered' : 'none',
+        },
+        dt,
+        elapsed + i
+      );
     }
 
     // 4. Sailboats
@@ -784,7 +819,67 @@ export class CityAISystem {
     }
 
     void queryRoadAt(playerPos.x, playerPos.z, this.tmpRoadQ);
-    void getDriveHeight;
+  }
+
+  /** Alerts nearby civilians to flee when shots are fired or explosions occur */
+  public panicPedestriansNear(origin: THREE.Vector3, radius = 34): number {
+    let alarmed = 0;
+    const rSq = radius * radius;
+    for (let i = 0; i < this.pedestrians.length; i++) {
+      const ped = this.pedestrians[i];
+      if (!ped.group.visible || ped.health <= 0) continue;
+      if (ped.pos.distanceToSquared(origin) < rSq) {
+        ped.panicTimer = Math.max(ped.panicTimer, 7.5);
+        alarmed++;
+      }
+    }
+    return alarmed;
+  }
+
+  /** Ray / melee sphere hit check against visible human NPCs (GTA-style combat feedback!) */
+  public applyWeaponHitToNPC(
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    maxRange: number,
+    damage: number,
+    isMelee: boolean
+  ): { hit: boolean; hitPos: THREE.Vector3; isPolice: boolean; downed: boolean } | null {
+    let bestPed: PedestrianNPC | null = null;
+    let bestDist = maxRange;
+    const center = new THREE.Vector3();
+
+    for (let i = 0; i < this.pedestrians.length; i++) {
+      const ped = this.pedestrians[i];
+      if (!ped.group.visible || ped.health <= 0) continue;
+      center.set(ped.pos.x, ped.pos.y + 1.02, ped.pos.z);
+      const toX = center.x - origin.x;
+      const toY = center.y - origin.y;
+      const toZ = center.z - origin.z;
+      const proj = toX * dir.x + toY * dir.y + toZ * dir.z;
+      if (proj < -0.5 || proj > bestDist) continue;
+      const perpSq = toX * toX + toY * toY + toZ * toZ - proj * proj;
+      const hitRadius = isMelee ? 1.05 : 0.68;
+      if (perpSq <= hitRadius * hitRadius) {
+        bestDist = Math.max(0, proj);
+        bestPed = ped;
+      }
+    }
+
+    if (!bestPed) return null;
+    bestPed.health = Math.max(0, bestPed.health - damage);
+    bestPed.hitFlash = 0.6;
+    bestPed.panicTimer = 10;
+    triggerHumanAction(bestPed.rig, 'recoil');
+    if (bestPed.health <= 0) {
+      bestPed.downTimer = 8.0;
+    }
+    const hitPos = new THREE.Vector3(bestPed.pos.x, bestPed.pos.y + 1.15, bestPed.pos.z);
+    return {
+      hit: true,
+      hitPos,
+      isPolice: bestPed.isPolice,
+      downed: bestPed.health <= 0,
+    };
   }
 
   public getActiveVehicleCount(): number {
@@ -824,7 +919,10 @@ export class CityAISystem {
   public dispose(): void {
     for (const a of this.traffic) a.vehicle.dispose();
     for (const pc of this.parkedHeroCars) pc.vehicle.dispose();
-    for (const p of this.pedestrians) this.scene.remove(p.group);
+    for (const p of this.pedestrians) {
+      disposeHumanCharacter(p.rig);
+      this.scene.remove(p.group);
+    }
     this.scene.remove(this.trafficGroup, this.parkedProxyGroup, this.pedGroup, this.boatGroup);
     if (this.signalRedMesh) {
       this.scene.remove(this.signalRedMesh);

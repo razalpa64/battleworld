@@ -80,10 +80,86 @@ export class CameraRig {
   }
 
   rotateDelta(dx: number, dy: number): void {
-    const sens = 0.0045 * this.sensitivity;
+    const sens = 0.0048 * this.sensitivity;
     this.camYaw -= dx * sens;
-    this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * sens * 0.8, -0.06, 0.88);
-    this.manualOrbitTimer = 1.8;
+    this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * sens * 0.75, -0.32, 0.86);
+    this.manualOrbitTimer = 2.4;
+  }
+
+  /** GTA-style third-person over-the-shoulder camera when exploring on foot or aiming weapons! */
+  updateOnFoot(
+    camera: THREE.PerspectiveCamera,
+    dt: number,
+    playerPos: THREE.Vector3,
+    facingHeading: number,
+    isAiming: boolean,
+    isSprinting: boolean
+  ): void {
+    if (!this.initialized) {
+      this.camYaw = facingHeading;
+      this.camPitch = 0.18;
+      this.initialized = true;
+      this.justSnapped = true;
+    }
+    if (this.justSnapped) {
+      this.justSnapped = false;
+    }
+    if (this.manualOrbitTimer > 0) {
+      this.manualOrbitTimer = Math.max(0, this.manualOrbitTimer - dt);
+    } else if (isSprinting || isAiming) {
+      let diff = facingHeading - this.camYaw;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      this.camYaw += diff * Math.min(1, dt * (isAiming ? 10 : 4.5));
+    }
+
+    const yaw = this.camYaw;
+    const pitch = this.camPitch;
+    const dist = isAiming ? 2.35 : isSprinting ? 3.55 : 3.25;
+    const shoulderRight = isAiming ? 0.68 : 0.52;
+    const pivotY = playerPos.y + 1.56;
+    const cosP = Math.cos(pitch * 0.75);
+    const sinY = Math.sin(yaw);
+    const cosY = Math.cos(yaw);
+
+    // Over-the-right-shoulder offset
+    const desiredX = playerPos.x - sinY * cosP * dist + cosY * shoulderRight;
+    const desiredZ = playerPos.z - cosY * cosP * dist - sinY * shoulderRight;
+    const desiredY = pivotY + Math.sin(pitch) * dist + 0.25;
+
+    this.desiredPos.set(desiredX, desiredY, desiredZ);
+    const minY = getDriveHeight(desiredX, desiredZ) + 0.72;
+    if (this.desiredPos.y < minY) this.desiredPos.y = minY;
+
+    this.probePos.set(playerPos.x, pivotY, playerPos.z);
+    this.resolveBoomCollision(this.probePos, this.desiredPos);
+
+    const posSmooth = 1 - Math.exp(-dt * 15);
+    camera.position.lerp(this.desiredPos, posSmooth);
+
+    if (this.shakeAmount > 0.005) {
+      camera.position.x += (Math.random() - 0.5) * this.shakeAmount * 0.5;
+      camera.position.y += (Math.random() - 0.5) * this.shakeAmount * 0.35;
+      this.shakeAmount = Math.max(0, this.shakeAmount - dt * 4.2);
+    }
+
+    // Aim point projects directly through center crosshair
+    const aimDist = 16;
+    const aimY = pivotY - Math.sin(pitch * 0.72) * (isAiming ? 2.2 : 1.2) + 0.08;
+    this.desiredLook.set(
+      playerPos.x + sinY * aimDist + cosY * (shoulderRight * 0.65),
+      aimY,
+      playerPos.z + cosY * aimDist - sinY * (shoulderRight * 0.65)
+    );
+    this.camLookPos.lerp(this.desiredLook, 1 - Math.exp(-dt * 22));
+    camera.lookAt(this.camLookPos);
+
+    const targetFov = isAiming ? 48 : isSprinting ? 68 : 62;
+    const nextFov = camera.fov + (targetFov - camera.fov) * Math.min(1, dt * 9);
+    if (Math.abs(nextFov - camera.fov) > 0.05) {
+      camera.fov = nextFov;
+      camera.updateProjectionMatrix();
+    }
   }
 
   isPointInsideBuilding(x: number, y: number, z: number): boolean {
@@ -187,12 +263,12 @@ export class CameraRig {
 
     const mode = inCar ? this.mode : 'Chase';
 
-    // Hood Camera — fitted accurately to actual car roof/hood height!
+    // Hood Camera — mounted cleanly atop the sculpted front bonnet with wide unobstructed road view
     if (mode === 'Hood' && inCar) {
-      const hoodY = Math.max(0.95, measuredH * 0.88);
-      const hoodZ = Math.min(1.45, measuredH * 0.78 + 0.28);
+      const hoodY = Math.max(0.88, measuredH * 0.84);
+      const hoodZ = Math.min(1.65, measuredH * 0.85 + 0.45);
       this.eyeLocal.set(0, hoodY, hoodZ);
-      this.lookLocal.set(0, hoodY - 0.14, 28);
+      this.lookLocal.set(0, hoodY - 0.08, 30);
       const sinH = Math.sin(heading);
       const cosH = Math.cos(heading);
       camera.position.set(
@@ -206,31 +282,31 @@ export class CameraRig {
         targetPos.z - this.lookLocal.x * sinH + this.lookLocal.z * cosH
       );
       camera.lookAt(this.desiredLook);
-      const targetFov = 66 + Math.min(16, Math.abs(speedMps) * 0.22) + (isBoosting ? 4.5 : 0);
+      const targetFov = 72 + Math.min(14, Math.abs(speedMps) * 0.2) + (isBoosting ? 4.0 : 0);
       camera.fov += (targetFov - camera.fov) * Math.min(1, dt * 8);
       camera.updateProjectionMatrix();
       return;
     }
 
-    // Cockpit Camera — accurately seated INSIDE the cabin (below roof height!) with clear road & instruments
+    // Cockpit Camera — seated naturally behind the steering wheel with panoramic clear windshield view (NO black dash wall!)
     if (mode === 'Cockpit' && inCar) {
-      const eyeY = Math.max(0.94, measuredH * 0.78);
+      const eyeY = Math.max(0.98, measuredH * 0.80);
       const sinH = Math.sin(heading);
       const cosH = Math.cos(heading);
-      const localX = 0.32;
-      const localZ = -0.08;
+      const localX = 0.28;
+      const localZ = -0.22;
       camera.position.set(
         targetPos.x + localX * cosH + localZ * sinH,
         targetPos.y + eyeY,
         targetPos.z - localX * sinH + localZ * cosH
       );
       this.desiredLook.set(
-        targetPos.x + 18 * sinH,
-        targetPos.y + eyeY - 0.22,
-        targetPos.z + 18 * cosH
+        targetPos.x + 22 * sinH,
+        targetPos.y + eyeY - 0.06,
+        targetPos.z + 22 * cosH
       );
       camera.lookAt(this.desiredLook);
-      const targetFov = 70 + Math.min(12, Math.abs(speedMps) * 0.16);
+      const targetFov = 74 + Math.min(10, Math.abs(speedMps) * 0.14);
       camera.fov += (targetFov - camera.fov) * Math.min(1, dt * 8);
       camera.updateProjectionMatrix();
       return;

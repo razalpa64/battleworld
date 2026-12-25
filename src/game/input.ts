@@ -14,7 +14,7 @@ export interface DrivingInputState {
   boost: boolean;
   shiftUp: boolean;
   shiftDown: boolean;
-  interact: boolean; // E at service station / dealership / event
+  interact: boolean; // E ALWAYS works cleanly (exit/enter car, interact with stations/events)
   horn: boolean;
   resetVehicle: boolean;
   toggleCamera: boolean;
@@ -27,6 +27,15 @@ export interface DrivingInputState {
   moveX: number; // on-foot (-1..1, +1 = screen right)
   moveZ: number; // on-foot (-1..1, +1 = screen forward)
   sprint: boolean;
+  // Full GTA-style On-Foot & Weapons Combat inputs
+  jump: boolean;
+  fireWeapon: boolean; // left click / F / mobile FIRE / gamepad RT
+  fireWeaponJustPressed: boolean;
+  aimWeapon: boolean; // right click / Q / mobile AIM
+  reloadWeapon: boolean; // R on foot
+  weaponSlot: number | null; // 1..7 pressed on keyboard
+  cycleWeaponDelta: number; // +1 / -1 from mouse wheel or mobile WEAPON button
+  cycleOutfit: boolean; // O key on foot
   usingGamepad: boolean;
   usingTouch: boolean;
 }
@@ -40,6 +49,8 @@ export interface TouchInputState {
   moveX?: number;
   moveZ?: number;
   sprint?: boolean;
+  fire?: boolean;
+  aim?: boolean;
 }
 
 export type ActionCallback = (
@@ -59,6 +70,18 @@ export class InputManager {
   private prevGamepadButtons: boolean[] = [];
   private pendingShiftUp = false;
   private pendingShiftDown = false;
+  private pendingFireClick = false;
+  private pendingFireHold = false;
+  private pendingRightAim = false;
+  private pendingWheelDelta = 0;
+  private pendingMobileFire = false;
+  private pendingMobileCycleWeapon = false;
+  private pendingMobileJump = false;
+  private pendingMobileReload = false;
+  private pointerDownX = 0;
+  private pointerDownY = 0;
+  private pointerDownAt = 0;
+  private pointerDragged = false;
   private enabled = false;
   private touchWanted = false;
   private inCar = true;
@@ -95,7 +118,16 @@ export class InputManager {
         this.actionHandler?.('horn');
       } else if (action === 'toggleAutoThrottle') {
         this.actionHandler?.('toggleAutoThrottle');
-      } else {
+      } else if ((action as string) === 'fire') {
+        this.pendingMobileFire = true;
+        this.pendingFireClick = true;
+      } else if ((action as string) === 'cycleWeapon') {
+        this.pendingMobileCycleWeapon = true;
+      } else if ((action as string) === 'jump') {
+        this.pendingMobileJump = true;
+      } else if ((action as string) === 'reload') {
+        this.pendingMobileReload = true;
+      } else if (action === 'map' || action === 'garage' || action === 'career' || action === 'pause') {
         this.actionHandler?.(action);
       }
     });
@@ -141,6 +173,8 @@ export class InputManager {
     this.onCameraDrag = onDrag;
     this.onFirstInteraction = onFirstInteraction;
     canvas.addEventListener('pointerdown', this.handlePointerDown);
+    canvas.addEventListener('contextmenu', this.handleContextMenu);
+    canvas.addEventListener('wheel', this.handleWheel, { passive: true });
     window.addEventListener('pointermove', this.handlePointerMove, { passive: true });
     window.addEventListener('pointerup', this.handlePointerUp, { passive: true });
     canvas.addEventListener('pointercancel', this.handlePointerUp, { passive: true });
@@ -149,6 +183,17 @@ export class InputManager {
   bindTouchButtons(root: ParentNode): void {
     this.mobileCtrl.bindDom(root);
   }
+
+  private handleContextMenu = (e: MouseEvent): void => {
+    if (!this.inCar) e.preventDefault();
+  };
+
+  private handleWheel = (e: WheelEvent): void => {
+    if (!this.enabled || this.inCar) return;
+    if (Math.abs(e.deltaY) > 4) {
+      this.pendingWheelDelta = e.deltaY > 0 ? 1 : -1;
+    }
+  };
 
   private handleGlobalInteract = (e: PointerEvent): void => {
     if (!this.interacted) {
@@ -164,8 +209,20 @@ export class InputManager {
   private handlePointerDown = (e: PointerEvent): void => {
     this.handleGlobalInteract(e);
     if (!this.enabled) return;
+    if (e.button === 2 && !this.inCar) {
+      this.pendingRightAim = true;
+      return;
+    }
+    if (e.button === 0 && !this.inCar && e.pointerType === 'mouse') {
+      this.pendingFireHold = true;
+      this.pendingFireClick = true;
+    }
     if (this.cameraPointerId !== null) return;
     this.cameraPointerId = e.pointerId;
+    this.pointerDownX = e.clientX;
+    this.pointerDownY = e.clientY;
+    this.pointerDownAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    this.pointerDragged = false;
     this.lastDragX = e.clientX;
     this.lastDragY = e.clientY;
     try {
@@ -181,15 +238,25 @@ export class InputManager {
     if (this.cameraPointerId === null || e.pointerId !== this.cameraPointerId) return;
     const dx = e.clientX - this.lastDragX;
     const dy = e.clientY - this.lastDragY;
+    if (Math.hypot(e.clientX - this.pointerDownX, e.clientY - this.pointerDownY) > 6) {
+      this.pointerDragged = true;
+    }
     this.lastDragX = e.clientX;
     this.lastDragY = e.clientY;
     this.onCameraDrag?.(dx, dy);
   };
 
   private handlePointerUp = (e: PointerEvent): void => {
+    if (e.button === 2) {
+      this.pendingRightAim = false;
+    }
+    if (e.button === 0) {
+      this.pendingFireHold = false;
+    }
     if (this.cameraPointerId !== null && e.pointerId === this.cameraPointerId) {
       this.cameraPointerId = null;
     }
+    void this.pointerDownAt;
   };
 
   detach(): void {
@@ -199,6 +266,8 @@ export class InputManager {
     window.removeEventListener('blur', this.clearAll);
     window.removeEventListener('pointerdown', this.handleGlobalInteract);
     this.canvasEl?.removeEventListener('pointerdown', this.handlePointerDown);
+    this.canvasEl?.removeEventListener('contextmenu', this.handleContextMenu);
+    this.canvasEl?.removeEventListener('wheel', this.handleWheel);
     window.removeEventListener('pointermove', this.handlePointerMove);
     window.removeEventListener('pointerup', this.handlePointerUp);
     this.canvasEl?.removeEventListener('pointercancel', this.handlePointerUp);
@@ -211,6 +280,8 @@ export class InputManager {
     if (!on) {
       this.keys.clear();
       this.pressedOnce.clear();
+      this.pendingFireHold = false;
+      this.pendingRightAim = false;
       this.clearTouch();
     }
   }
@@ -231,6 +302,14 @@ export class InputManager {
   clearAll = (): void => {
     this.keys.clear();
     this.pressedOnce.clear();
+    this.pendingFireClick = false;
+    this.pendingFireHold = false;
+    this.pendingRightAim = false;
+    this.pendingWheelDelta = 0;
+    this.pendingMobileFire = false;
+    this.pendingMobileCycleWeapon = false;
+    this.pendingMobileJump = false;
+    this.pendingMobileReload = false;
     this.clearTouch();
   };
 
@@ -283,7 +362,6 @@ export class InputManager {
     if (!this.keys.has(code)) {
       this.pressedOnce.add(code);
       if (code === 'KeyC') this.actionHandler?.('camera');
-      else if (code === 'KeyR') this.actionHandler?.('reset');
       else if (code === 'KeyL') this.actionHandler?.('lights');
       else if (code === 'KeyH') this.actionHandler?.('horn');
     }
@@ -304,18 +382,36 @@ export class InputManager {
     this.pendingShiftUp = false;
     this.pendingShiftDown = false;
 
-    let interactPressed =
-      this.pressedOnce.has('KeyE') &&
-      (!isManualTransmission ||
-        (!this.keys.has('KeyW') && !this.keys.has('KeyS') && !this.keys.has('KeyA') && !this.keys.has('KeyD')));
-    if (this.pressedOnce.has('KeyE') && isManualTransmission) {
-      shiftUp = true;
+    // CRITICAL FIX: KeyE ALWAYS triggers interact (enter/exit car & world stations) — NEVER blocked by manual transmission or WASD!
+    const interactPressed = this.pressedOnce.has('KeyE');
+    if (isManualTransmission) {
+      if (this.pressedOnce.has('BracketRight') || this.pressedOnce.has('PageUp')) shiftUp = true;
+      if (this.pressedOnce.has('BracketLeft') || this.pressedOnce.has('PageDown')) shiftDown = true;
     }
-    if (this.pressedOnce.has('KeyQ') && isManualTransmission) {
-      shiftDown = true;
-    }
+
     const indL = this.pressedOnce.has('KeyZ');
     const indR = this.pressedOnce.has('KeyX');
+    const jumpPressed = this.pressedOnce.has('Space') || this.pendingMobileJump;
+    const resetPressed = this.pressedOnce.has('KeyR');
+    const outfitPressed = this.pressedOnce.has('KeyO');
+    const fireKeyJust = this.pressedOnce.has('KeyF');
+
+    let weaponSlot: number | null = null;
+    for (let s = 1; s <= 7; s++) {
+      if (this.pressedOnce.has(`Digit${s}`)) {
+        weaponSlot = s;
+      }
+    }
+
+    let cycleWeaponDelta = this.pendingWheelDelta + (this.pressedOnce.has('BracketRight') && !this.inCar ? 1 : 0);
+    if (this.pendingMobileCycleWeapon) cycleWeaponDelta += 1;
+
+    const mouseFireJust = this.pendingFireClick && !this.pointerDragged;
+    this.pendingFireClick = false;
+    this.pendingWheelDelta = 0;
+    this.pendingMobileCycleWeapon = false;
+    this.pendingMobileJump = false;
+    this.pendingMobileReload = false;
     this.pressedOnce.clear();
 
     if (!this.enabled) {
@@ -340,6 +436,14 @@ export class InputManager {
         moveX: 0,
         moveZ: 0,
         sprint: false,
+        jump: false,
+        fireWeapon: false,
+        fireWeaponJustPressed: false,
+        aimWeapon: false,
+        reloadWeapon: false,
+        weaponSlot: null,
+        cycleWeaponDelta: 0,
+        cycleOutfit: false,
         usingGamepad: false,
         usingTouch: false,
       };
@@ -347,13 +451,11 @@ export class InputManager {
 
     if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) kbFwd += 1;
     if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) kbFwd -= 1;
-    // Steering: A/Left = +1, D/Right = -1
     if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) kbSteer += 1;
     if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) kbSteer -= 1;
     kbHandbrake = this.keys.has('Space');
     kbBoost = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
 
-    // Poll Multi-Pointer Mobile Touch Controller
     const touchOut: MobileDriveOutput = this.mobileCtrl.poll(
       typeof performance !== 'undefined' ? performance.now() : Date.now()
     );
@@ -375,6 +477,11 @@ export class InputManager {
     let gpSteer = 0;
     let gpHandbrake = false;
     let gpBoost = false;
+    let gpFire = false;
+    let gpFireJust = false;
+    let gpAim = false;
+    let gpInteract = false;
+    let gpJump = false;
     let usingGamepad = false;
 
     if (typeof navigator !== 'undefined' && typeof navigator.getGamepads === 'function') {
@@ -398,8 +505,8 @@ export class InputManager {
         const btnStart = Boolean(b[9]?.pressed);
         const btnBack = Boolean(b[8]?.pressed);
 
-        if (rt > 0.05) gpThrottle = Math.max(gpThrottle, rt);
-        if (lt > 0.05) gpBrake = Math.max(gpBrake, lt);
+        if (rt > 0.12) gpThrottle = Math.max(gpThrottle, rt);
+        if (lt > 0.12) gpBrake = Math.max(gpBrake, lt);
         if (Math.abs(leftX) > 0.01) gpSteer = -leftX;
         if (btnA) gpHandbrake = true;
         if (btnB) gpBoost = true;
@@ -409,9 +516,18 @@ export class InputManager {
         if (btnBack && !prev[8]) this.actionHandler?.('map');
         if (btnLB && !prev[4]) shiftDown = true;
         if (btnRB && !prev[5]) shiftUp = true;
-        if ((b[14]?.pressed && !prev[14]) || (b[12]?.pressed && !prev[12])) interactPressed = true;
+        if ((b[14]?.pressed && !prev[14]) || (b[12]?.pressed && !prev[12])) gpInteract = true;
 
-        this.prevGamepadButtons = b.map((btn) => btn.pressed);
+        // On-foot gamepad combat & interaction
+        if (!this.inCar) {
+          if (rt > 0.25) gpFire = true;
+          if (rt > 0.25 && !(prev[7] ?? false)) gpFireJust = true;
+          if (lt > 0.25) gpAim = true;
+          if (btnA && !prev[0]) gpJump = true;
+          if (btnY && !prev[3]) gpInteract = true;
+        }
+
+        this.prevGamepadButtons = b.map((btn, bi) => (bi === 7 ? (btn.value > 0.25 ? 1 : 0) : btn.pressed ? 1 : 0) as unknown as boolean);
         break;
       }
     }
@@ -428,6 +544,14 @@ export class InputManager {
     const moveX = Math.abs(touchOut.moveX) > 0.001 ? touchOut.moveX : kbMoveX;
     const moveZ = Math.abs(touchOut.moveZ) > 0.001 ? touchOut.moveZ : kbMoveZ;
 
+    const kbFireHold = !this.inCar && (this.keys.has('KeyF') || this.pendingFireHold);
+    const fireWeaponJustPressed = !this.inCar && (fireKeyJust || mouseFireJust || this.pendingMobileFire || gpFireJust);
+    const fireWeapon = kbFireHold || touchOut.fireHeld || this.pendingMobileFire || gpFire;
+    this.pendingMobileFire = false;
+
+    const aimWeapon = !this.inCar && (this.pendingRightAim || this.keys.has('KeyQ') || gpAim);
+    const reloadWeapon = !this.inCar && (resetPressed || this.pendingMobileReload);
+
     return {
       throttle,
       brake,
@@ -436,9 +560,9 @@ export class InputManager {
       boost: kbBoost || touchOut.boost || gpBoost,
       shiftUp,
       shiftDown,
-      interact: interactPressed,
+      interact: interactPressed || gpInteract,
       horn: false,
-      resetVehicle: false,
+      resetVehicle: this.inCar && resetPressed,
       toggleCamera: false,
       toggleMap: false,
       togglePause: false,
@@ -449,6 +573,14 @@ export class InputManager {
       moveX,
       moveZ,
       sprint: kbBoost || touchOut.sprint || gpBoost,
+      jump: !this.inCar && (jumpPressed || gpJump),
+      fireWeapon,
+      fireWeaponJustPressed,
+      aimWeapon,
+      reloadWeapon,
+      weaponSlot,
+      cycleWeaponDelta,
+      cycleOutfit: !this.inCar && outfitPressed,
       usingGamepad,
       usingTouch,
     };

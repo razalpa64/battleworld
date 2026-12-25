@@ -36,7 +36,9 @@ export class ShowroomScene {
     cyanRim.position.set(-4.5, 2.6, -3.5);
     const warmRim = new THREE.PointLight(0xf59e0b, 22, 14);
     warmRim.position.set(4.8, 2.2, -3.5);
-    this.scene.add(hemi, keyLight, cyanRim, warmRim);
+    const rearFill = new THREE.PointLight(0xe2f1ff, 16, 16);
+    rearFill.position.set(0, 2.1, -5.2);
+    this.scene.add(hemi, keyLight, cyanRim, warmRim, rearFill);
 
     const floorGeo = new THREE.CylinderGeometry(4.2, 4.5, 0.28, 40);
     const floorMat = new THREE.MeshStandardMaterial({
