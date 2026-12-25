@@ -344,12 +344,13 @@ export function createMissionController(
         };
       } else if (activeMission === 'canyon_rush') {
         timer -= dt;
-        const cp = CANYON_CHECKPOINTS[cpIndex];
+        const cp = CANYON_CHECKPOINTS[Math.min(cpIndex, CANYON_CHECKPOINTS.length - 1)];
         beaconPos.set(cp.x, getDriveHeight(cp.x, cp.z), cp.z);
         markerGroup.position.copy(beaconPos);
 
+        let rankLabel = finished ? controller.snapshot.rankText : 'Speed + Drift';
         const dist = Math.hypot(playerPos.x - cp.x, playerPos.z - cp.z);
-        if (dist < 13) {
+        if (dist < 13 && !finished) {
           cpIndex++;
           if (cpIndex >= CANYON_CHECKPOINTS.length) {
             finished = true;
@@ -358,7 +359,7 @@ export function createMissionController(
             const grade = totalPts > 12000 ? 'S+' : totalPts > 8000 ? 'S' : totalPts > 4500 ? 'A' : 'B';
             rewardEarned = grade === 'S+' ? 4500 : grade === 'S' ? 3000 : 1800;
             addCash(rewardEarned);
-            controller.snapshot.rankText = `Rank ${grade}`;
+            rankLabel = `Rank ${grade}`;
           }
         }
         if (timer <= 0 && !finished) {
@@ -371,7 +372,7 @@ export function createMissionController(
           objective: `Blast to ${CANYON_CHECKPOINTS[Math.min(cpIndex, CANYON_CHECKPOINTS.length - 1)].label}`,
           timer: Math.max(0, timer),
           progressText: `Gate ${Math.min(cpIndex + 1, CANYON_CHECKPOINTS.length)}/${CANYON_CHECKPOINTS.length}`,
-          rankText: controller.snapshot.rankText ?? 'Speed + Drift',
+          rankText: rankLabel,
           finished,
           success,
           rewardEarned,

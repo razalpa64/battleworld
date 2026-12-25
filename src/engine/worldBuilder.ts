@@ -2248,11 +2248,34 @@ export function buildWorld(
 
     const lampGlow = 0.2 + nightFactor * 2.1;
     bulbMat.emissiveIntensity = lampGlow;
+    studMat.emissiveIntensity = 0.08 + nightFactor * 1.85;
     lanternMat.emissiveIntensity = 0.55 + nightFactor * 2.0;
     for (const bm of buildingMats) {
       bm.emissiveIntensity = 0.14 + nightFactor * 0.95;
     }
   };
+
+  // Freeze world matrices for all static environment objects (WebGL2 optimization: skips redundant CPU traversal!)
+  const dynamicRoots = new Set<THREE.Object3D>([
+    lighthousePivot,
+    pierWheelPivot,
+    ...windmillRotors,
+    ...fountainJets,
+    ...boats.map((b) => b.mesh),
+  ]);
+  for (const child of scene.children) {
+    if (child instanceof THREE.Light || child instanceof THREE.Camera) continue;
+    if (dynamicRoots.has(child)) continue;
+    child.traverse((o) => {
+      if (dynamicRoots.has(o)) return;
+      o.updateMatrix();
+      o.matrixAutoUpdate = false;
+    });
+  }
+  // Ensure animated sub-children inside pierGroup stay dynamic
+  pierGroup.matrixAutoUpdate = true;
+  pierWheelPivot.matrixAutoUpdate = true;
+  lighthousePivot.matrixAutoUpdate = true;
 
   return {
     terrainMesh,

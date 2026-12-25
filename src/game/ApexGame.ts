@@ -435,27 +435,31 @@ export class ApexGame {
     this.toastTimer = 3.8;
   }
 
+  private handlePointerDown = (): void => {
+    this.renderer.domElement.focus({ preventScroll: true });
+    this.audio.init();
+    this.isDragging = true;
+  };
+
+  private handlePointerUp = (): void => {
+    this.isDragging = false;
+  };
+
+  private handlePointerMove = (e: PointerEvent): void => {
+    if (!this.isDragging || this.paused) return;
+    this.camYaw -= e.movementX * 0.0055;
+    this.camPitch = Math.max(0.05, Math.min(1.15, this.camPitch + e.movementY * 0.0045));
+  };
+
   private bindEvents(): void {
     window.addEventListener('keydown', this.handleKeyDown, { capture: true });
     window.addEventListener('keyup', this.handleKeyUp, { capture: true });
     window.addEventListener('resize', this.handleResize);
     window.addEventListener('blur', this.clearKeys);
     document.addEventListener('visibilitychange', this.clearKeys);
-
-    const dom = this.renderer.domElement;
-    dom.addEventListener('pointerdown', () => {
-      dom.focus({ preventScroll: true });
-      this.audio.init();
-      this.isDragging = true;
-    });
-    window.addEventListener('pointerup', () => {
-      this.isDragging = false;
-    });
-    window.addEventListener('pointermove', (e) => {
-      if (!this.isDragging || this.paused) return;
-      this.camYaw -= e.movementX * 0.0055;
-      this.camPitch = Math.max(0.05, Math.min(1.15, this.camPitch + e.movementY * 0.0045));
-    });
+    this.renderer.domElement.addEventListener('pointerdown', this.handlePointerDown);
+    window.addEventListener('pointerup', this.handlePointerUp);
+    window.addEventListener('pointermove', this.handlePointerMove);
   }
 
   private clearKeys = (): void => {
@@ -631,6 +635,16 @@ export class ApexGame {
   public toggleVehicleBoard(): void {
     if (this.activeVehicle) {
       const v = this.activeVehicle;
+      // Restore outer car body visibility in case player exited from Cockpit/Hood camera!
+      const ob = v.bodyGroup.getObjectByName('outerBody');
+      const oc = v.bodyGroup.getObjectByName('outerCabin');
+      const ch = v.bodyGroup.getObjectByName('cockpitHood');
+      if (ob) ob.visible = true;
+      if (oc) oc.visible = true;
+      if (ch) ch.visible = false;
+      if (CAMERA_MODES[this.cameraModeIdx] === 'Cockpit' || CAMERA_MODES[this.cameraModeIdx] === 'Hood') {
+        this.cameraModeIdx = 0; // return cleanly to Chase camera on foot
+      }
       v.occupiedByPlayer = false;
       v.driverType = 'none';
       this.physics.unmountPlayerVehicle();
@@ -1315,6 +1329,9 @@ export class ApexGame {
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('blur', this.clearKeys);
     document.removeEventListener('visibilitychange', this.clearKeys);
+    this.renderer.domElement.removeEventListener('pointerdown', this.handlePointerDown);
+    window.removeEventListener('pointerup', this.handlePointerUp);
+    window.removeEventListener('pointermove', this.handlePointerMove);
     this.vfx?.dispose();
     this.renderer.dispose();
   }

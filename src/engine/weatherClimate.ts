@@ -192,6 +192,15 @@ export function createWeatherSystem(
   const tmpColB = new THREE.Color();
   const tmpColC = new THREE.Color();
   const tmpColD = new THREE.Color();
+  const tmpColE = new THREE.Color();
+  const tmpColF = new THREE.Color();
+  const tmpFogSample = new THREE.Color();
+  const tmpMistCol = new THREE.Color(0xaec2d4);
+  const tmpStormCol = new THREE.Color(0x3a4a5e);
+  const tmpSnowCol = new THREE.Color(0xcbd5e1);
+  const tmpSunVec = new THREE.Vector3();
+  const tmpSkySunVec = new THREE.Vector3();
+  const tmpShadowOff = new THREE.Vector3();
 
   const formatClock = (h: number): string => {
     const wrapped = ((h % 24) + 24) % 24;
@@ -266,10 +275,10 @@ export function createWeatherSystem(
       azimuth: THREE.MathUtils.lerp(a.azimuth, b.azimuth, t),
       sun: tmpColA.setHex(a.sun).lerp(tmpColB.setHex(b.sun), t),
       sunInt: THREE.MathUtils.lerp(a.sunInt, b.sunInt, t),
-      hemiSky: tmpColC.setHex(a.hemiSky).lerp(new THREE.Color(b.hemiSky), t),
-      hemiGnd: tmpColD.setHex(a.hemiGnd).lerp(new THREE.Color(b.hemiGnd), t),
+      hemiSky: tmpColC.setHex(a.hemiSky).lerp(tmpColE.setHex(b.hemiSky), t),
+      hemiGnd: tmpColD.setHex(a.hemiGnd).lerp(tmpColF.setHex(b.hemiGnd), t),
       hemiInt: THREE.MathUtils.lerp(a.hemiInt, b.hemiInt, t),
-      fog: new THREE.Color(a.fog).lerp(new THREE.Color(b.fog), t),
+      fog: tmpFogSample.setHex(a.fog).lerp(tmpColB.setHex(b.fog), t),
       fogDens: THREE.MathUtils.lerp(a.fogDens, b.fogDens, t),
       night: THREE.MathUtils.lerp(a.night, b.night, t),
       turbidity: THREE.MathUtils.lerp(a.turbidity, b.turbidity, t),
@@ -411,7 +420,7 @@ export function createWeatherSystem(
       if (currentWeather === 'mist') {
         sunInt *= 0.72;
         hemiInt *= 1.08;
-        curFogCol.lerp(new THREE.Color(0xaec2d4), 0.55);
+        curFogCol.lerp(tmpMistCol, 0.55);
         fogDens = Math.max(fogDens, 0.0014);
         targetWet = 0.35;
         turbidity = 9;
@@ -419,7 +428,7 @@ export function createWeatherSystem(
       } else if (currentWeather === 'storm') {
         sunInt *= 0.52;
         hemiInt *= 0.85;
-        curFogCol.lerp(new THREE.Color(0x3a4a5e), 0.65);
+        curFogCol.lerp(tmpStormCol, 0.65);
         fogDens = Math.max(fogDens, 0.0015);
         targetWet = 0.96;
         turbidity = 12;
@@ -431,7 +440,7 @@ export function createWeatherSystem(
       } else if (currentWeather === 'snow') {
         sunInt *= 0.78;
         hemiInt *= 1.1;
-        curFogCol.lerp(new THREE.Color(0xcbd5e1), 0.55);
+        curFogCol.lerp(tmpSnowCol, 0.55);
         fogDens = Math.max(fogDens, 0.0013);
         targetWet = 0.25;
         turbidity = 8;
@@ -448,14 +457,14 @@ export function createWeatherSystem(
 
       const phi = THREE.MathUtils.degToRad(90 - Math.max(4, sunElev));
       const theta = THREE.MathUtils.degToRad(sunAzimuth);
-      const sunVec = new THREE.Vector3().setFromSphericalCoords(1, phi, theta);
+      const sunVec = tmpSunVec.setFromSphericalCoords(1, phi, theta);
 
       // Drive the Preetham Sky dome below the horizon smoothly at dusk/night
       // so 21:00 looks like real starry twilight indigo (NOT a bright blue daytime sky!)
       // while keeping sunLight angled from +34° as crisp moonlight for street readability.
       const skyElev = THREE.MathUtils.lerp(Math.max(2, sunElev), -14, Math.pow(state.nightFactor, 0.85));
       const skyPhi = THREE.MathUtils.degToRad(90 - skyElev);
-      const skySunVec = new THREE.Vector3().setFromSphericalCoords(1, skyPhi, theta);
+      const skySunVec = tmpSkySunVec.setFromSphericalCoords(1, skyPhi, theta);
 
       const skyUniforms = sky.material.uniforms;
       skyUniforms['rayleigh'].value = rayleigh;
@@ -484,7 +493,7 @@ export function createWeatherSystem(
       fog.density = fogDens;
 
       // Keep sun shadow frustum centered on player for crisp shadows everywhere!
-      const shadowSunOffset = sunVec.clone().multiplyScalar(140);
+      const shadowSunOffset = tmpShadowOff.copy(sunVec).multiplyScalar(140);
       if (shadowSunOffset.y < 22) shadowSunOffset.y = 40;
       sunLight.position.copy(playerPos).add(shadowSunOffset);
       sunLight.target.position.copy(playerPos);
