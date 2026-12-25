@@ -871,8 +871,11 @@ export function enhanceParallaxOcclusionMaterial<T extends THREE.MeshStandardMat
             rippleSpec += band * (0.55 + 0.45 * ringWave);
           }
           ` : ''}
-          gl_FragColor.rgb += wetTint * (fresnelW * 0.68 + 0.14) * wetFlat * (0.45 + uDynamicReflStrength * 0.65);
-          gl_FragColor.rgb += vec3(0.75, 0.90, 1.0) * clamp(rippleSpec, 0.0, 1.2) * wetFlat * (0.35 + fresnelW * 0.55);
+          // Blend the sky reflection INTO the surface (Fresnel-weighted mix) instead of adding it,
+          // so wet roads/sidewalks never wash out to flat sky-blue, and cap ripple highlights.
+          float reflMix = clamp(wetFlat * (0.08 + fresnelW * 0.32) * (0.6 + uDynamicReflStrength * 0.4), 0.0, 0.45);
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, wetTint, reflMix);
+          gl_FragColor.rgb += vec3(0.75, 0.90, 1.0) * clamp(rippleSpec, 0.0, 0.5) * wetFlat * (0.2 + fresnelW * 0.3);
         } else {
           float rim = pow(1.0 - NdotVw, 3.6);
           vec3 rimTint = mix(uSunColor, vec3(0.35, 0.65, 1.0), uNightFactor);
