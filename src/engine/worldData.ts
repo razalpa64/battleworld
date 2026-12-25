@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { fastFbm2D, ridgedFbm2D, warpedFbm2D } from './fastNoise';
 
-// Massive 2800m x 2800m (7.84 km²) open-world continent — 4x the original map area!
-export const WORLD_SIZE = 2800;
+// Massive 3600m x 3600m (12.96 km²) open-world continent — 6.6x the original map area!
+export const WORLD_SIZE = 3600;
 export const WORLD_HALF = WORLD_SIZE / 2;
 export const WATER_LEVEL = 0.0;
 
@@ -12,7 +12,9 @@ export type RegionId =
   | 'harbor'
   | 'alpine'
   | 'canyon'
-  | 'sakura';
+  | 'sakura'
+  | 'redwood'
+  | 'riviera';
 
 export interface RoadNode {
   id: string;
@@ -116,6 +118,18 @@ export const ROAD_NODES: Record<string, RoadNode> = {
   s4: { id: 's4', x: 260, z: 820, y: 7.0 },
   s5: { id: 's5', x: 520, z: 680, y: 4.8 },
   s6: { id: 's6', x: 180, z: 420, y: 4.0 },
+
+  // === Far North: Redwood Rainforest Sanctuary (dense towering pines!) ===
+  r1: { id: 'r1', x: 380, z: -1020, y: 12.0 },
+  r2: { id: 'r2', x: -80, z: -1280, y: 22.0 },
+  r3: { id: 'r3', x: -580, z: -1260, y: 34.0 },
+  r4: { id: 'r4', x: 760, z: -980, y: 8.5 },
+
+  // === Far South-West: Riviera Cliffside Hairpins ===
+  v1: { id: 'v1', x: -1260, z: 420, y: 14.0 },
+  v2: { id: 'v2', x: -1240, z: 920, y: 16.5 },
+  v3: { id: 'v3', x: -780, z: 1180, y: 11.5 },
+  v4: { id: 'v4', x: -260, z: 1180, y: 8.0 },
 };
 
 export const ROAD_SEGMENTS: RoadSegment[] = [
@@ -199,6 +213,22 @@ export const ROAD_SEGMENTS: RoadSegment[] = [
   { a: 's5', b: 'h5', width: 18, isHighway: true },
   { a: 's5', b: 's6', width: 16 },
   { a: 'c5', b: 's2', width: 18, isHighway: true },
+
+  // Redwood Rainforest Sanctuary Highway Loop
+  { a: 'h10', b: 'r1', width: 18, isHighway: true },
+  { a: 'r1', b: 'r2', width: 18, isHighway: true },
+  { a: 'r2', b: 'r3', width: 16, isHighway: true },
+  { a: 'r3', b: 'a5', width: 16, isHighway: true },
+  { a: 'r1', b: 'r4', width: 16, isHighway: true },
+  { a: 'r4', b: 'h9', width: 16, isHighway: true },
+
+  // Riviera Cliffside Hairpins
+  { a: 'c3', b: 'v1', width: 16, isHighway: true },
+  { a: 'v1', b: 'v2', width: 16, isHighway: true },
+  { a: 'v2', b: 'v3', width: 16, isHighway: true },
+  { a: 'v3', b: 'v4', width: 16, isHighway: true },
+  { a: 'v4', b: 's2', width: 16, isHighway: true },
+  { a: 'v3', b: 'c5', width: 16 },
 ];
 
 export interface ServiceStation {
@@ -302,6 +332,24 @@ export const LANDMARKS: Landmark[] = [
     color: '#f472b6',
     desc: '4-tier crimson pagoda, Torii gates & lantern promenade',
   },
+  {
+    id: 'redwood-forest',
+    name: 'Redwood Rainforest Loop',
+    region: 'redwood',
+    x: -80,
+    z: -1280,
+    color: '#22c55e',
+    desc: 'Dense evergreen pine sanctuary & sweeping woodland curves',
+  },
+  {
+    id: 'riviera-cliffs',
+    name: 'Riviera Cliffside Hairpins',
+    region: 'riviera',
+    x: -1240,
+    z: 920,
+    color: '#f59e0b',
+    desc: 'High-speed panoramic outer ridge above the canyon floor',
+  },
 ];
 
 // Fast adjacency list for AI traffic & police pathfinding
@@ -313,6 +361,9 @@ for (const seg of ROAD_SEGMENTS) {
 }
 
 export function getRegionAt(x: number, z: number): RegionId {
+  if (z < -950 && x < 850) return 'redwood';
+  if (x < -980 && z > 200) return 'riviera';
+  if (z > 1020 && x < -100) return 'riviera';
   if (x > 460) return 'coast';
   if (x > 240 && z > -260 && z < 260) return 'harbor';
   if (z < -260 && x < 240) return 'alpine';
@@ -335,6 +386,10 @@ export function getRegionDisplayName(r: RegionId): string {
       return 'Red Rock Desert Canyon';
     case 'sakura':
       return 'Sakura Heritage Valley';
+    case 'redwood':
+      return 'Redwood Rainforest';
+    case 'riviera':
+      return 'Riviera Cliffside';
   }
 }
 

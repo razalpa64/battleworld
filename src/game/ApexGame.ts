@@ -195,7 +195,7 @@ export class ApexGame {
       62,
       container.clientWidth / container.clientHeight,
       0.22,
-      4400
+      5600
     );
 
     this.hemiLight = new THREE.HemisphereLight(0x7cb8ff, 0x363029, 0.56);
@@ -1180,7 +1180,7 @@ export class ApexGame {
 
     const w = canvas.width;
     const h = canvas.height;
-    const scale = 0.12;
+    const scale = 0.095;
     const cx = w / 2;
     const cy = h / 2;
 

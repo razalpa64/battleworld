@@ -172,7 +172,7 @@ export function buildWorld(
   scene.add(terrainMesh);
 
   // 2. Planar Reflection + Fresnel Ocean Water Surface (Pacific Ocean & Coral Lagoon)
-  const waterGeo = new THREE.PlaneGeometry(1450, 2800);
+  const waterGeo = new THREE.PlaneGeometry(1850, 3600);
   const waterShader = createPlanarWaterShader(waterNormal, shared);
   const waterReflector = new Reflector(waterGeo, {
     clipBias: 0.003,
@@ -1576,52 +1576,72 @@ export function buildWorld(
     return true;
   };
 
+  // MASSIVE LUSH GREENERY SCATTER (~950+ instanced trees across all 8 biomes — only 5 draw calls!)
   const treeSpots: { x: number; y: number; z: number; scale: number; kind: 'london' | 'pine' | 'magnolia' | 'coastal' | 'fractal' }[] = [];
-  for (let i = 0; i < 820; i++) {
+  for (let i = 0; i < 2400; i++) {
     const rx = (((Math.sin(i * 12.9898) * 43758.5453) % 1) + 1) % 1;
     const rz = (((Math.sin(i * 78.233 + 1.5) * 29431.123) % 1) + 1) % 1;
-    const x = (rx - 0.5) * 2450;
-    const z = (rz - 0.5) * 2450;
+    const x = (rx - 0.5) * 3350;
+    const z = (rz - 0.5) * 3350;
 
     const rq = queryRoadAt(x, z);
     if (rq.distToRoad < 16.0) continue; // strict road clearance — zero trees on asphalt!
-    if (Math.abs(x) < 228 && Math.abs(z) < 228) continue;
+    if (Math.abs(x) < 224 && Math.abs(z) < 224) continue;
 
     const y = getTerrainHeight(x, z);
-    if (y < WATER_LEVEL + 1.4 || y > 58) continue;
+    if (y < WATER_LEVEL + 1.2 || y > 72) continue;
 
     const reg = getRegionAt(x, z);
-    // Keep Red Rock Desert mostly arid with sparse desert trees
-    if (reg === 'canyon' && i % 5 !== 0) continue;
+    // Keep Red Rock Desert mostly arid with sparse canyon shrubs/trees
+    if (reg === 'canyon' && i % 6 !== 0) continue;
     const kind =
-      reg === 'coast' && y < 12
+      reg === 'coast' && y < 14
         ? 'coastal'
+        : reg === 'redwood'
+        ? i % 4 === 0
+          ? 'fractal'
+          : 'pine'
         : reg === 'alpine'
         ? 'pine'
         : reg === 'sakura'
-        ? 'magnolia'
+        ? i % 3 === 0
+          ? 'london'
+          : 'magnolia'
+        : reg === 'riviera'
+        ? i % 2 === 0
+          ? 'coastal'
+          : 'london'
         : i % 3 === 0
         ? 'fractal'
         : i % 2 === 0
         ? 'pine'
         : 'london';
-    treeSpots.push({ x, y, z, scale: 1.0 + ((i * 19) % 12) * 0.06, kind });
+    const scaleBoost = reg === 'redwood' ? 1.38 : 1.0;
+    treeSpots.push({ x, y, z, scale: (0.95 + ((i * 19) % 12) * 0.06) * scaleBoost, kind });
   }
 
-  // Downtown Boulevard London Plane Trees flanking central sidewalks
+  // Downtown Boulevard London Plane & Magnolia Park Avenues flanking central blocks
   const boulevardSpots: { x: number; y: number; z: number; scale: number }[] = [];
-  for (let gx = -120; gx <= 120; gx += 60) {
-    if (gx === 0) continue;
-    for (const gz of [-202, 202]) {
-      boulevardSpots.push({ x: gx, y: getDriveHeight(gx, gz), z: gz, scale: 1.0 });
+  for (let gx = -180; gx <= 180; gx += 45) {
+    for (const gz of [-204, 204]) {
+      if (queryRoadAt(gx, gz).distToRoad >= 12.5) {
+        boulevardSpots.push({ x: gx, y: getDriveHeight(gx, gz), z: gz, scale: 1.05 });
+      }
+    }
+  }
+  for (const gx of [-204, 204]) {
+    for (let gz = -150; gz <= 150; gz += 50) {
+      if (queryRoadAt(gx, gz).distToRoad >= 12.5) {
+        boulevardSpots.push({ x: gx, y: getDriveHeight(gx, gz), z: gz, scale: 1.0 });
+      }
     }
   }
 
-  const londonSpots = [...boulevardSpots, ...treeSpots.filter((t) => t.kind === 'london')].slice(0, 48);
-  const pineSpots = treeSpots.filter((t) => t.kind === 'pine').slice(0, 64);
-  const magnoliaSpots = treeSpots.filter((t) => t.kind === 'magnolia').slice(0, 48);
-  const coastalSpots = treeSpots.filter((t) => t.kind === 'coastal').slice(0, 42);
-  const fractalSpots = treeSpots.filter((t) => t.kind === 'fractal').slice(0, 48);
+  const londonSpots = [...boulevardSpots, ...treeSpots.filter((t) => t.kind === 'london')].slice(0, 180);
+  const pineSpots = treeSpots.filter((t) => t.kind === 'pine').slice(0, 260);
+  const magnoliaSpots = treeSpots.filter((t) => t.kind === 'magnolia').slice(0, 150);
+  const coastalSpots = treeSpots.filter((t) => t.kind === 'coastal').slice(0, 120);
+  const fractalSpots = treeSpots.filter((t) => t.kind === 'fractal').slice(0, 180);
 
   const okLondon = spawnInstancedBlenderTrees(assets.trees.londonPlane, londonSpots);
   const okPine = spawnInstancedBlenderTrees(assets.trees.montereyPine, pineSpots);
@@ -1673,27 +1693,35 @@ export function buildWorld(
     }
   }
 
-  // Poly Haven CC0 GLTF Mossy Rock Sets & Ferns instanced along Canyon & Harbor shorelines
+  // Poly Haven CC0 GLTF Mossy Rock Sets & Ferns instanced densely across Rainforest, Canyon & Alpine slopes!
   if (assets.models.mossRocks) {
     const rockSpots: { x: number; y: number; z: number; rot: number; scale: number }[] = [];
-    for (let i = 0; i < 14; i++) {
-      const rx = -290 - (i % 5) * 48;
-      const rz = -220 - i * 18;
-      if (queryRoadAt(rx, rz).distToRoad < 13) continue;
-      rockSpots.push({ x: rx, y: getTerrainHeight(rx, rz) - 0.2, z: rz, rot: i * 1.1, scale: 1.6 + (i % 3) * 0.6 });
+    for (let i = 0; i < 65; i++) {
+      const rx = (((Math.sin(i * 41.2) * 19381.4) % 1) + 1) % 1;
+      const rz = (((Math.sin(i * 93.7) * 24119.8) % 1) + 1) % 1;
+      const x = (rx - 0.5) * 3100;
+      const z = (rz - 0.5) * 3100;
+      if (Math.abs(x) < 260 && Math.abs(z) < 260) continue;
+      if (queryRoadAt(x, z).distToRoad < 15) continue;
+      const y = getTerrainHeight(x, z);
+      if (y < WATER_LEVEL + 0.5) continue;
+      rockSpots.push({ x, y: y - 0.2, z, rot: i * 1.1, scale: 1.5 + (i % 4) * 0.6 });
     }
     spawnInstancedProp(assets.models.mossRocks, rockSpots);
   }
 
   if (assets.models.fern) {
     const fernSpots: { x: number; y: number; z: number; rot: number; scale: number }[] = [];
-    for (let i = 0; i < 24; i++) {
-      const fx = (i % 2 === 0 ? 1 : -1) * (240 + (i % 6) * 25);
-      const fz = -200 + i * 28;
-      if (queryRoadAt(fx, fz).distToRoad < 11) continue;
-      const fy = getTerrainHeight(fx, fz);
-      if (fy < WATER_LEVEL + 1.0) continue;
-      fernSpots.push({ x: fx, y: fy, z: fz, rot: i * 1.1, scale: 1.8 });
+    for (let i = 0; i < 95; i++) {
+      const rx = (((Math.sin(i * 23.4) * 31415.9) % 1) + 1) % 1;
+      const rz = (((Math.sin(i * 61.8) * 17320.5) % 1) + 1) % 1;
+      const x = (rx - 0.5) * 3000;
+      const z = (rz - 0.5) * 3000;
+      if (Math.abs(x) < 240 && Math.abs(z) < 240) continue;
+      if (queryRoadAt(x, z).distToRoad < 13) continue;
+      const fy = getTerrainHeight(x, z);
+      if (fy < WATER_LEVEL + 1.0 || fy > 48) continue;
+      fernSpots.push({ x, y: fy, z, rot: i * 1.1, scale: 1.8 + (i % 3) * 0.4 });
     }
     spawnInstancedProp(assets.models.fern, fernSpots);
   }
