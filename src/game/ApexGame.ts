@@ -666,9 +666,11 @@ export class ApexGame {
       this.sunLight.intensity = 0;
       this.sunLight.castShadow = false;
       this.applyTimeAndWeatherFromSettings();
-      // Enable the physically-based sky IBL so PBR materials get real ambient reflections
-      // (weatherClimate skips Minimum/Low automatically and hands over to the dynamic probe when active).
-      this.weather.setEnvIblEnabled(this.activeGraphicsConfig.reflectionQuality !== 'off');
+      // Enable the physically-based sky IBL so PBR materials get real ambient reflections.
+      // Skipped on touch devices & Minimum/Low (weak GPUs), and pre-warmed during the loading
+      // screen so the first environment build never hitches the menu!
+      this.weather.setEnvIblEnabled(this.activeGraphicsConfig.reflectionQuality !== 'off' && !this.touchEnabled);
+      this.weather.warmEnvIbl();
 
       this.postPipeline = new AAAPostPipeline(this.renderer, this.scene, this.camera);
 
@@ -897,7 +899,7 @@ export class ApexGame {
     // Keep the procedural sky IBL in sync with the live reflection settings (weatherClimate
     // itself skips Minimum/Low presets and yields to the dynamic probe when it is active).
     if (this.weather) {
-      this.weather.setEnvIblEnabled(cfg.reflectionQuality !== 'off' && !prot.forceDisableReflections);
+      this.weather.setEnvIblEnabled(cfg.reflectionQuality !== 'off' && !prot.forceDisableReflections && !this.touchEnabled);
     }
 
     if (this.rippleSim) {
@@ -1450,6 +1452,9 @@ export class ApexGame {
         this.activeGraphicsConfig.preset,
         1.0
       );
+      // Drive road wetness (dry matte <-> wet gloss) — this call was missing entirely, so the
+      // rain/wet-road material response never ran and roads kept their creation roughness!
+      this.world.setWetness(this.weather.wetness);
 
       const aiStart = performance.now();
       this.ai.update(
@@ -1613,6 +1618,7 @@ export class ApexGame {
       this.activeGraphicsConfig.preset,
       1.0
     );
+    this.world.setWetness(this.weather.wetness);
     if (this.activeGraphicsConfig.preset !== 'minimum') {
       this.ai.update(dt, this.elapsedTime, this.menuShowcaseVehicle.pos, 0, false, this.weather.nightFactor);
     }

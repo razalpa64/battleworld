@@ -127,10 +127,13 @@ export class DynamicResolutionController {
   }
 
   public update(nowSec: number, rawFrameMs: number, isPlaying: boolean): boolean {
-    if (!Number.isFinite(rawFrameMs) || rawFrameMs <= 0 || rawFrameMs > 250) {
-      // Ignore tab-switch spikes (>250ms)
+    if (!Number.isFinite(rawFrameMs) || rawFrameMs <= 0) {
       return false;
     }
+    // Genuine tab switches are filtered elsewhere (isHidden/contextLost). In-game freezes
+    // (>250ms, e.g. main-thread stalls) must DOWNGRADE resolution — previously they were
+    // ignored here, so DRS never reacted to the worst hitches!
+    rawFrameMs = Math.min(rawFrameMs, 500);
 
     // Exponential moving average over ~28 frames
     const alpha = rawFrameMs > this.emaFrameMs ? 0.12 : 0.06;

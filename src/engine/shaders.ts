@@ -786,6 +786,9 @@ export function enhanceParallaxOcclusionMaterial<T extends THREE.MeshStandardMat
         // Wet puddles pool in low POM crevices -> mirror-like gloss in depressions, damp sheen on ridges!
         float puddleMask = smoothstep(0.55, 0.12, hVal) * uWetness;
         roughnessFactor = mix(roughnessFactor, 0.07, clamp(uWetness * 0.45 + puddleMask * 0.55, 0.0, 0.94));
+        // Dry asphalt/concrete must never become mirror-glossy (strong sky reflections made
+        // dry roads look like blue water!) — enforce a matte floor while the surface is dry.
+        roughnessFactor = max(roughnessFactor, mix(0.55, 0.07, clamp(uWetness, 0.0, 1.0)));
       `
     );
 
