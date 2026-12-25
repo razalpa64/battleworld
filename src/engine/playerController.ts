@@ -53,6 +53,9 @@ export interface PlayerCharacter {
   onGround: boolean;
   visible: boolean;
   outfitLabel: string;
+  /** Test/diagnostic hooks: currently-playing clip name and its playhead time (seconds). */
+  debugActiveClip?: () => string;
+  debugActiveClipTime?: () => number;
 }
 
 function weaponHoldPoseFor(id: WeaponId): WeaponHoldPose {
@@ -232,6 +235,8 @@ export function createPlayerCharacter(
   let originalMeshMats = new Map<THREE.Mesh, THREE.Material | THREE.Material[]>();
   let ownedWeaponGroup: THREE.Group | null = null;
   let ownedMeleeGroup: THREE.Group | null = null;
+  let handBone: THREE.Object3D | null = null;
+  const _handWorld = new THREE.Vector3();
 
   const disposeOwnedTintedMats = () => {
     for (const m of ownedTintedMats) {
@@ -285,7 +290,13 @@ export function createPlayerCharacter(
       applyTintToMeshes(animatedGLBGroup, skinTintHex);
       group.add(animatedGLBGroup);
       playerObj.usingAnimatedGLB = true;
+      // Track the right-hand bone so held weapons can follow the animated hand!
+      handBone = null;
+      animatedGLBGroup.traverse((o) => {
+        if ((o as THREE.Bone).isBone && o.name === 'RightHand' && !handBone) handBone = o;
+      });
     } else {
+      handBone = null;
       const baseId: HumanOutfitId =
         outfit === 'samurai_warrior' || outfit === 'anime_hero' ? 'player_tactical' : outfit;
       rig = createHumanCharacter(baseId, { detailed: true, isFemale: false });
@@ -334,8 +345,10 @@ export function createPlayerCharacter(
   const playClipCrossFade = (clipKey: string, fadeSec = 0.14, timeScale = 1.0, once = false) => {
     if (!animMixer) return;
     const normKey = clipKey.toLowerCase();
+    // Missing clips fall back sensibly (e.g. any jump request -> the backflip this GLB ships with)
     const nextAction =
       animActions.get(normKey) ??
+      (normKey.includes('jump') ? animActions.get('backflip') : undefined) ??
       animActions.get('idle-a') ??
       animActions.get('walk') ??
       (animActions.values().next().value as THREE.AnimationAction | undefined);
@@ -353,6 +366,17 @@ export function createPlayerCharacter(
       currentClipName = normKey;
     } else {
       nextAction.setEffectiveTimeScale(timeScale);
+      // One-shot clips must REPLAY when re-requested after finishing (punch/kick combos):
+      // the old code only nudged the timeScale, so after the first attack the action stayed
+      // clamped at its final frame and every later punch showed a frozen statue pose!
+      if (once && !nextAction.isRunning()) {
+        nextAction.reset();
+        nextAction.setEffectiveTimeScale(timeScale);
+        nextAction.setEffectiveWeight(1.0);
+        nextAction.clampWhenFinished = true;
+        nextAction.setLoop(THREE.LoopOnce, 1);
+        nextAction.play();
+      }
     }
   };
 
@@ -480,7 +504,10 @@ export function createPlayerCharacter(
         if (stateClipHint && stateClipHint !== 'idle-a') {
           playClipCrossFade(stateClipHint, 0.1, speedScale, true);
         } else if (isAirborne) {
-          playClipCrossFade('jump-2', 0.1, 1.15, true);
+          // This GLB ships no 'jump-2' clip - the request fell back to IDLE, so the
+          // character jumped hanging in a dainty idle pose. The backflip IS the
+          // martial-arts jump for the samurai rig!
+          playClipCrossFade('backflip', 0.1, 1.25, true);
         } else if (p_isMovingFast(playerObj)) {
           playClipCrossFade('jog', 0.14, playerObj.isSprinting ? 1.42 : 1.08, false);
         } else if (playerObj.speedMps > 0.35) {
@@ -490,6 +517,21 @@ export function createPlayerCharacter(
         }
       }
       animMixer.update(dt);
+
+      // Held weapons must FOLLOW the animated right-hand bone: the GLB clips swing the
+      // arm around, so the old fixed group-space offset left the gun floating mid-air
+      // behind the character instead of in his hand!
+      if (handBone && playerObj.visible) {
+        handBone.updateWorldMatrix(true, false);
+        handBone.getWorldPosition(_handWorld);
+        group.worldToLocal(_handWorld);
+        weaponMount.position.copy(_handWorld);
+        meleeMount.position.copy(_handWorld);
+        // Keep a sensible hold orientation (barrel forward, slight low-ready tilt) and
+        // let the muzzle climb a touch with recoil instead of playing a flailing clip.
+        weaponMount.rotation.set(0.35 + playerObj.recoilKick * 0.3, 0, 0);
+        meleeMount.rotation.set(0.15, 0, -0.22);
+      }
     },
     triggerAttack(kind: 'punch' | 'kick' | 'recoil') {
       if (kind === 'recoil') {
@@ -548,6 +590,8 @@ export function createPlayerCharacter(
     onGround: true,
     visible: true,
     outfitLabel: EXTENDED_OUTFIT_LABELS[currentOutfit],
+    debugActiveClip: () => currentClipName,
+    debugActiveClipTime: () => animActions.get(currentClipName)?.time ?? -1,
   };
 
   attachVisualForOutfit(currentOutfit);
@@ -684,12 +728,10 @@ export function stepPlayerOnFoot(
   }
 
   // Animate REAL skinned GLB character mixer if loaded, else procedural articulated rig
-  if (p.usingAnimatedGLB) {
-    const meleeHint = p.weaponId === 'fists' && p.attackTimer > 0
-      ? (p.attackKind === 'kick' ? 'kick-roundhouse' : 'punch-cross')
-      : undefined;
-    p.stepAnimation(dt, !p.onGround && !p.isSwimming, meleeHint, 1.35);
-  } else {
+  // NOTE: the GLB mixer is advanced ONCE per frame by the game loop (ApexGame passes the
+  // richer melee-state clip names). It used to ALSO be advanced here, so every GLB
+  // animation ran at DOUBLE speed - frantic walk, comically fast jumps!
+  if (!p.usingAnimatedGLB) {
     animateHumanRig(
       p.rig,
       {
@@ -714,6 +756,10 @@ export function stepPlayerOnFoot(
 
   if (hasWeapon && !p.isSwimming && p.visible) {
     p.weaponMount.visible = true;
+    if (p.usingAnimatedGLB) {
+      // Animated GLB path: the hand-follow in stepAnimation owns the mount transforms.
+      return;
+    }
     const isTwoHanded =
       p.weaponId === 'rifle' ||
       p.weaponId === 'shotgun' ||
