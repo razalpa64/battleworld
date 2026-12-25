@@ -1434,6 +1434,24 @@ export async function buildSolaraBayWorld(
     colliders.push({ x, z, halfW: size * 0.5 + 0.4, halfD: size * 0.5 + 0.4, height: h });
   }
 
+  // Enrich Aurora Boulevard & Downtown Spawn Corridor (framing player view with vibrant coastal-urban mid-rises, ZERO road overlap!)
+  const corridorMidRises: { x: number; z: number; w: number; h: number; d: number; matType: number }[] = [
+    { x: -66, z: -84, w: 18, h: 22, d: 16, matType: 1 },
+    { x: -18, z: -92, w: 18, h: 28, d: 16, matType: 0 },
+    { x: 34, z: -86, w: 18, h: 26, d: 16, matType: 2 },
+    { x: 60, z: -86, w: 16, h: 20, d: 16, matType: 1 },
+    { x: -66, z: -34, w: 18, h: 24, d: 16, matType: 2 },
+    { x: 52, z: -30, w: 16, h: 24, d: 16, matType: 0 },
+    { x: 172, z: -26, w: 20, h: 34, d: 22, matType: 0 },
+    { x: 172, z: 26, w: 20, h: 30, d: 22, matType: 1 },
+    { x: -194, z: -32, w: 20, h: 28, d: 20, matType: 0 },
+    { x: -194, z: 32, w: 20, h: 24, d: 20, matType: 2 },
+  ];
+  for (const b of corridorMidRises) {
+    towerBoxes.push({ x: b.x, y: BASE_Y + b.h * 0.5, z: b.z, w: b.w, h: b.h, d: b.d, matType: b.matType });
+    colliders.push({ x: b.x, z: b.z, halfW: b.w * 0.5 + 0.4, halfD: b.d * 0.5 + 0.4, height: b.h });
+  }
+
   const bldgMats = [glassTowerMat, storefrontMat, brickMat];
   for (let mt = 0; mt < 3; mt++) {
     const list = towerBoxes.filter((b) => b.matType === mt);
@@ -1479,6 +1497,100 @@ export async function buildSolaraBayWorld(
   lobbyGlowInst.instanceMatrix.needsUpdate = true;
   crownInst.instanceMatrix.needsUpdate = true;
   rootGroup.add(podiumInst, lobbyGlowInst, crownInst);
+
+  // Instanced Aurora Boulevard Street Life: Cafe Umbrellas, Bus Shelters, Banners, Neon Shop Signs & Crosswalks (5 draw calls TOTAL!)
+  {
+    const umbrellaGeo = keepGeo(new THREE.ConeGeometry(1.85, 0.65, 8));
+    const umbrellaPoleGeo = keepGeo(new THREE.CylinderGeometry(0.06, 0.07, 2.3, 6));
+    const umbrellaMat = keepMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72 }));
+    const poleMat = keepMat(new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.4, metalness: 0.7 }));
+    const neonSignMat = keepMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x00e5ff,
+        emissive: 0x00e5ff,
+        emissiveIntensity: 1.5,
+        roughness: 0.2,
+      })
+    );
+    const shelterMat = keepMat(new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.35, metalness: 0.75 }));
+    const stripeMat = keepMat(new THREE.MeshBasicMaterial({ color: 0xe2e8f0 }));
+
+    const umbrellaSpots: [number, number, number][] = [
+      [-48, -68.5, 0xf43f5e], [-34, -68.5, 0x00e5ff], [-20, -68.5, 0xf59e0b],
+      [16, -68.5, 0xf43f5e], [32, -68.5, 0x00e5ff], [48, -68.5, 0x38bdf8],
+      [-48, 68.5, 0x00e5ff], [16, 68.5, 0xf59e0b], [32, 68.5, 0xf43f5e],
+    ];
+    const umbInst = new THREE.InstancedMesh(umbrellaGeo, umbrellaMat, umbrellaSpots.length);
+    const poleInst = new THREE.InstancedMesh(umbrellaPoleGeo, poleMat, umbrellaSpots.length);
+    const colTmp = new THREE.Color();
+    for (let i = 0; i < umbrellaSpots.length; i++) {
+      const [ux, uz, hex] = umbrellaSpots[i];
+      dummy.position.set(ux, BASE_Y + 2.35, uz);
+      dummy.rotation.set(0, i * 0.4, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      umbInst.setMatrixAt(i, dummy.matrix);
+      colTmp.setHex(hex);
+      umbInst.setColorAt(i, colTmp);
+
+      dummy.position.set(ux, BASE_Y + 1.15, uz);
+      dummy.updateMatrix();
+      poleInst.setMatrixAt(i, dummy.matrix);
+    }
+    umbInst.instanceMatrix.needsUpdate = true;
+    if (umbInst.instanceColor) umbInst.instanceColor.needsUpdate = true;
+    poleInst.instanceMatrix.needsUpdate = true;
+    umbInst.castShadow = false;
+    poleInst.castShadow = false;
+
+    // Neon shopfront signs & coastal bus-stop shelters along Aurora Blvd
+    const signCoords: [number, number, number][] = [
+      [-64, BASE_Y + 4.2, -73.6], [-42, BASE_Y + 4.5, -75.6], [42, BASE_Y + 4.4, -75.6],
+      [66, BASE_Y + 4.0, -73.6], [-22, BASE_Y + 3.4, -45.5], [22, BASE_Y + 3.4, -45.5],
+    ];
+    const signInst = new THREE.InstancedMesh(unitBox, neonSignMat, signCoords.length);
+    for (let i = 0; i < signCoords.length; i++) {
+      const [sx, sy, sz] = signCoords[i];
+      dummy.position.set(sx, sy, sz);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(5.2, 0.65, 0.25);
+      dummy.updateMatrix();
+      signInst.setMatrixAt(i, dummy.matrix);
+    }
+    signInst.instanceMatrix.needsUpdate = true;
+    signInst.castShadow = false;
+
+    const shelterCoords: [number, number][] = [[-28, -67.8], [28, -67.8], [-56, 67.8], [96, -67.8]];
+    const shelterRoofInst = new THREE.InstancedMesh(unitBox, shelterMat, shelterCoords.length);
+    for (let i = 0; i < shelterCoords.length; i++) {
+      const [bx, bz] = shelterCoords[i];
+      dummy.position.set(bx, BASE_Y + 2.75, bz);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(5.4, 0.22, 1.6);
+      dummy.updateMatrix();
+      shelterRoofInst.setMatrixAt(i, dummy.matrix);
+    }
+    shelterRoofInst.instanceMatrix.needsUpdate = true;
+    shelterRoofInst.castShadow = false;
+
+    // Crisp pedestrian zebra crosswalks near Aurora Plaza & Grand Ave intersection
+    const cwInst = new THREE.InstancedMesh(unitBox, stripeMat, 16);
+    let cwIdx = 0;
+    for (let k = 0; k < 8; k++) {
+      dummy.position.set(62.5, BASE_Y + 0.11, -68 + k * 1.8);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(4.2, 0.02, 0.85);
+      dummy.updateMatrix();
+      cwInst.setMatrixAt(cwIdx++, dummy.matrix);
+
+      dummy.position.set(-68 + k * 1.8, BASE_Y + 0.11, -54.5);
+      dummy.scale.set(0.85, 0.02, 4.2);
+      dummy.updateMatrix();
+      cwInst.setMatrixAt(cwIdx++, dummy.matrix);
+    }
+    cwInst.instanceMatrix.needsUpdate = true;
+    rootGroup.add(umbInst, poleInst, signInst, shelterRoofInst, cwInst);
+  }
 
   // 5B. AURORA CENTRAL PLAZA (Landscaped park, stone walkways, shimmering tiered fountain, glowing spire!)
   const plazaGrassMat = keepMat(
@@ -1845,6 +1957,9 @@ export async function buildSolaraBayWorld(
       gondola.position.set(Math.cos(a) * 9.5, Math.sin(a) * 9.5, 0);
       ferrisRotor.add(gondola);
     }
+    ferrisRotor.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).castShadow = false;
+    });
     ferrisWheelGroup.add(ferrisRotor);
     rootGroup.add(ferrisWheelGroup);
     colliders.push({ x: fwX, z: fwZ, halfW: 4.5, halfD: 4.5, height: 16 });

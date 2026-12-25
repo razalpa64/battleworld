@@ -103,8 +103,8 @@ export class AAAPostPipeline {
       this.height = Math.max(64, size.y || 720);
       const pr = renderer.getPixelRatio();
 
-      const occW = Math.max(128, Math.floor(this.width * 0.5));
-      const occH = Math.max(72, Math.floor(this.height * 0.5));
+      const occW = Math.max(96, Math.floor(this.width * 0.32));
+      const occH = Math.max(54, Math.floor(this.height * 0.32));
       this.occlusionRT = new THREE.WebGLRenderTarget(occW, occH, {
         minFilter: THREE.LinearFilter,
         magFilter: THREE.LinearFilter,
@@ -215,8 +215,8 @@ export class AAAPostPipeline {
         Math.max(64, Math.floor(this.height * 0.5))
       );
     }
-    const occW = Math.max(128, Math.floor(this.width * 0.5));
-    const occH = Math.max(72, Math.floor(this.height * 0.5));
+    const occW = Math.max(96, Math.floor(this.width * 0.32));
+    const occH = Math.max(54, Math.floor(this.height * 0.32));
     this.occlusionRT?.setSize(occW, occH);
     this.raysRT?.setSize(occW, occH);
     this.perObjectMotionBlur.resize(this.width, this.height);
@@ -260,10 +260,20 @@ export class AAAPostPipeline {
       this.renderer.toneMappingExposure += (targetExposure - this.renderer.toneMappingExposure) * 0.05;
     }
 
-    // Step 1: Render Per-Object Velocity Buffer when enabled
+    // Step 1: Render Per-Object Velocity Buffer ONLY when actually speeding / moving fast (saves 1 full scene pass on foot!)
     let hasPerObjectBlur = false;
     if (this.useMotionBlur && opts?.velocityEntries && opts.velocityEntries.length > 0) {
-      hasPerObjectBlur = this.perObjectMotionBlur.renderVelocityBuffer(camera, opts.velocityEntries, dt);
+      let hasFastMover = false;
+      for (let i = 0; i < opts.velocityEntries.length; i++) {
+        const e = opts.velocityEntries[i];
+        if (e.velocity.lengthSq() > 100) {
+          hasFastMover = true;
+          break;
+        }
+      }
+      if (hasFastMover) {
+        hasPerObjectBlur = this.perObjectMotionBlur.renderVelocityBuffer(camera, opts.velocityEntries, dt);
+      }
     }
 
     if (this.enabled && this.composer) {
@@ -319,7 +329,7 @@ export class AAAPostPipeline {
         const sunVis = sunOnScreen ? Math.max(0, 1 - nightFactor * 0.86) : 0;
         const rayStrength = nightFactor > 0.55 ? 0.05 : 0.34;
 
-        if (sunOnScreen && this.occlusionRT && this.raysRT && this.renderPass) {
+        if (sunOnScreen && sunVis > 0.16 && this.occlusionRT && this.raysRT && this.renderPass) {
           // Render this exact frame's beauty pass into composer.readBuffer once so occlusion mask has ZERO lag!
           this.renderPass.renderToScreen = false;
           this.renderPass.render(this.renderer, this.composer.writeBuffer, this.composer.readBuffer, dt, false);

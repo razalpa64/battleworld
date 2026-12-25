@@ -79,10 +79,13 @@ export class CameraRig {
     }
   }
 
+  public invertY = false;
+
   rotateDelta(dx: number, dy: number): void {
     const sens = 0.0048 * this.sensitivity;
     this.camYaw -= dx * sens;
-    this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * sens * 0.75, -0.32, 0.86);
+    const ySign = this.invertY ? -1 : 1;
+    this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * sens * 0.75 * ySign, -0.32, 0.86);
     this.manualOrbitTimer = 2.4;
   }
 

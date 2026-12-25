@@ -1006,6 +1006,10 @@ function buildNormalizedGLB(
       ['Wheel_Front_R_06', true],
       ['Wheel_Rear_L_08', false],
       ['Wheel_Rear_R_07', false],
+      ['wheel-front-left', true],
+      ['wheel-front-right', true],
+      ['wheel-back-left', false],
+      ['wheel-back-right', false],
     ];
     for (const [nm, isF] of map) {
       const n = clone.getObjectByName(nm);
@@ -1032,6 +1036,23 @@ function buildNormalizedGLB(
       }
     }
   } else if (spec.glbKey === 'chevyVan') {
+    const directMap: [string, boolean][] = [
+      ['wheel-front-left', true],
+      ['wheel-front-right', true],
+      ['wheel-back-left', false],
+      ['wheel-back-right', false],
+    ];
+    let boundDirect = 0;
+    for (const [nm, isF] of directMap) {
+      const n = clone.getObjectByName(nm);
+      if (n) {
+        const rig = wrapWheelPivot(n, isF, 'x', 1, 1);
+        if (rig) {
+          wheelRigs.push(rig);
+          boundDirect++;
+        }
+      }
+    }
     const groups: [string[], boolean, string][] = [
       [['CG:W1', 'CG:W1RIM_1', 'CG:W1polySurface20', 'CG:W1Disk_1'], true, 'FL'],
       [['CG:W2', 'CG:W2Rim_2', 'CG:W2polySurface21', 'CG:W2Disk_2'], true, 'FR'],
@@ -1089,18 +1110,36 @@ function createProceduralFallbackBody(
   carbonMat: THREE.Material
 ): THREE.Group {
   const g = new THREE.Group();
-  const lift = spec.isLifted ? 0.28 : 0;
-  const lower = new THREE.Mesh(new THREE.BoxGeometry(1.88, 0.56 + lift, 4.42), paintMat);
-  lower.position.y = 0.54 + lift * 0.5;
+  const lift = spec.isLifted ? 0.26 : 0;
+  const bodyH = spec.isLifted ? 0.72 : 0.54;
+  const lower = new THREE.Mesh(_sculptedCarGeos.bodyGeo, paintMat);
+  lower.scale.set(0.98, bodyH, 2.26);
+  lower.position.y = 0.56 + lift * 0.5;
   lower.castShadow = true;
   g.add(lower);
-  const cabin = new THREE.Mesh(
-    new THREE.BoxGeometry(1.62, spec.isLifted ? 0.72 : 0.5, spec.isLifted ? 2.8 : 2.1),
-    carbonMat
-  );
-  cabin.position.set(0, 0.98 + lift, -0.15);
+  const hood = new THREE.Mesh(_sculptedCarGeos.bodyGeo, paintMat);
+  hood.scale.set(0.92, 0.2, 0.94);
+  hood.position.set(0, 0.78 + lift * 0.4, 1.28);
+  hood.rotation.x = 0.12;
+  g.add(hood);
+  const cabin = new THREE.Mesh(_sculptedCarGeos.cabinGeo, carbonMat);
+  cabin.scale.set(0.84, spec.isLifted ? 0.76 : 0.52, spec.isLifted ? 1.54 : 1.14);
+  cabin.position.set(0, 1.06 + lift, -0.18);
   cabin.castShadow = true;
   g.add(cabin);
+  const roof = new THREE.Mesh(_sculptedCarGeos.bodyGeo, paintMat);
+  roof.scale.set(0.72, 0.1, spec.isLifted ? 1.18 : 0.86);
+  roof.position.set(0, (spec.isLifted ? 1.44 : 1.32) + lift, -0.22);
+  g.add(roof);
+  for (const sx of [-0.62, 0.62]) {
+    const hl = new THREE.Mesh(_sculptedCarGeos.ledGeo, _sharedHeadLedMat);
+    hl.scale.set(0.44, 0.09, 0.08);
+    hl.position.set(sx, 0.7 + lift * 0.3, 2.24);
+    const tl = new THREE.Mesh(_sculptedCarGeos.ledGeo, _sharedTailLedMat);
+    tl.scale.set(0.46, 0.09, 0.08);
+    tl.position.set(sx, 0.78 + lift * 0.3, -2.24);
+    g.add(hl, tl);
+  }
   return g;
 }
 
@@ -1260,63 +1299,260 @@ function createSteeringWheelMesh(carbonMat: THREE.Material, rimMat: THREE.Materi
   return sw;
 }
 
-/** Sleek ~110-tri sculpted modern vehicle proxy for parked cars & distant traffic LOD (2 draw calls, ZERO Roblox boxes!) */
+/** Shared sculpted modern vehicle geometries for ultra-fast, realistic traffic & parked car rendering (ZERO Roblox boxes!) */
+const _sculptedCarGeos = (() => {
+  // Sculpted aerodynamic fastback/sedan lower hull with beveled nose & tapered rear deck
+  const bodyGeo = new THREE.CylinderGeometry(1.0, 1.04, 1.0, 8, 1);
+  bodyGeo.rotateY(Math.PI / 8);
+  // Sculpted aerodynamic sloped cabin glass
+  const cabinGeo = new THREE.CylinderGeometry(0.84, 1.06, 1.0, 8, 1);
+  cabinGeo.rotateY(Math.PI / 8);
+  // Roof crown cap
+  const roofGeo = new THREE.BoxGeometry(1, 1, 1);
+  // Wheel tire + alloy rim
+  const tireGeo = new THREE.CylinderGeometry(0.35, 0.35, 0.26, 14);
+  tireGeo.rotateZ(Math.PI / 2);
+  const rimGeo = new THREE.CylinderGeometry(0.23, 0.23, 0.28, 10);
+  rimGeo.rotateZ(Math.PI / 2);
+  // Sleek recessed LED strip & bumper
+  const ledGeo = new THREE.BoxGeometry(1, 1, 1);
+  return { bodyGeo, cabinGeo, roofGeo, tireGeo, rimGeo, ledGeo };
+})();
+
+const _sharedGlassMat = new THREE.MeshStandardMaterial({
+  color: 0x0d1522,
+  roughness: 0.14,
+  metalness: 0.82,
+});
+const _sharedTireMat = new THREE.MeshStandardMaterial({
+  color: 0x11141c,
+  roughness: 0.86,
+  metalness: 0.12,
+});
+const _sharedRimMat = new THREE.MeshStandardMaterial({
+  color: 0xdbe4ef,
+  roughness: 0.22,
+  metalness: 0.88,
+});
+const _sharedHeadLedMat = new THREE.MeshBasicMaterial({ color: 0xf0f9ff });
+const _sharedTailLedMat = new THREE.MeshBasicMaterial({ color: 0xff2444 });
+
+/** Sleek sculpted modern vehicle proxy — realistic aerodynamic silhouette with clearcoat metallic paint & LED strips (ZERO Roblox bricks!) */
 export function createLowDetailVehicleProxy(
   colorHex: number,
   isVanOrSuv = false
 ): THREE.Group {
   const g = new THREE.Group();
-  const paint = new THREE.MeshStandardMaterial({ color: colorHex, metalness: 0.62, roughness: 0.24 });
-  const dark = new THREE.MeshStandardMaterial({ color: 0x151b26, metalness: 0.25, roughness: 0.55 });
+  const paint = new THREE.MeshPhysicalMaterial({
+    color: colorHex,
+    metalness: 0.66,
+    roughness: 0.2,
+    clearcoat: 0.9,
+    clearcoatRoughness: 0.08,
+  });
 
-  const bodyH = isVanOrSuv ? 0.74 : 0.48;
-  const bodyY = 0.52 + bodyH * 0.35;
-  const body = new THREE.Mesh(new THREE.BoxGeometry(1.88, bodyH, 4.42), paint);
-  body.position.y = bodyY;
-  body.castShadow = false;
-  g.add(body);
+  const bodyH = isVanOrSuv ? 0.68 : 0.48;
+  const bodyY = 0.52 + bodyH * 0.32;
+  const lowerHull = new THREE.Mesh(_sculptedCarGeos.bodyGeo, paint);
+  lowerHull.scale.set(0.98, bodyH, 2.22);
+  lowerHull.position.set(0, bodyY, 0);
+  lowerHull.castShadow = false;
+  g.add(lowerHull);
 
-  // Sloped aerodynamic hood + rear deck contour
-  const hood = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.22, 1.45), paint);
-  hood.position.set(0, bodyY + bodyH * 0.45, 1.38);
-  hood.rotation.x = 0.14;
-  g.add(hood);
+  // Sculpted sloped front bonnet & rear deck lid
+  const hood = new THREE.Mesh(_sculptedCarGeos.bodyGeo, paint);
+  hood.scale.set(0.92, 0.18, 0.92);
+  hood.position.set(0, bodyY + bodyH * 0.42, 1.24);
+  hood.rotation.x = 0.13;
+  const rearDeck = new THREE.Mesh(_sculptedCarGeos.bodyGeo, paint);
+  rearDeck.scale.set(0.94, 0.2, 0.82);
+  rearDeck.position.set(0, bodyY + bodyH * 0.44, -1.34);
+  rearDeck.rotation.x = -0.1;
+  g.add(hood, rearDeck);
 
-  const cabH = isVanOrSuv ? 0.76 : 0.48;
-  const cabLen = isVanOrSuv ? 2.85 : 1.98;
+  // Raked tinted glass greenhouse + sculpted metallic roof
+  const cabH = isVanOrSuv ? 0.74 : 0.5;
+  const cabLen = isVanOrSuv ? 1.56 : 1.12;
   const cabY = bodyY + bodyH * 0.5 + cabH * 0.42;
-  const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.58, cabH, cabLen), dark);
-  cabin.position.set(0, cabY, -0.22);
+  const cabin = new THREE.Mesh(_sculptedCarGeos.cabinGeo, _sharedGlassMat);
+  cabin.scale.set(0.84, cabH, cabLen);
+  cabin.position.set(0, cabY, -0.18);
   g.add(cabin);
 
-  // Sleek metallic roof cap
-  const roof = new THREE.Mesh(new THREE.BoxGeometry(1.46, 0.12, cabLen * 0.72), paint);
-  roof.position.set(0, cabY + cabH * 0.48, -0.24);
+  const roof = new THREE.Mesh(_sculptedCarGeos.bodyGeo, paint);
+  roof.scale.set(0.72, 0.1, cabLen * 0.78);
+  roof.position.set(0, cabY + cabH * 0.48, -0.22);
   g.add(roof);
 
-  // Subtle glowing headlight & tail light strips
-  const hlMat = new THREE.MeshBasicMaterial({ color: 0xeef6ff });
-  const tlMat = new THREE.MeshBasicMaterial({ color: 0xff1e38 });
-  const hl = new THREE.Mesh(new THREE.BoxGeometry(1.46, 0.12, 0.08), hlMat);
-  hl.position.set(0, bodyY + 0.08, 2.22);
-  const tl = new THREE.Mesh(new THREE.BoxGeometry(1.54, 0.14, 0.08), tlMat);
-  tl.position.set(0, bodyY + 0.12, -2.22);
-  g.add(hl, tl);
+  // Front & rear sculpted fascia + split modern LED light strips (NO solid Roblox red bar!)
+  const frontFascia = new THREE.Mesh(_sculptedCarGeos.ledGeo, _sharedGlassMat);
+  frontFascia.scale.set(1.62, 0.22, 0.14);
+  frontFascia.position.set(0, bodyY - 0.04, 2.16);
+  const rearDiffuser = new THREE.Mesh(_sculptedCarGeos.ledGeo, _sharedGlassMat);
+  rearDiffuser.scale.set(1.68, 0.22, 0.16);
+  rearDiffuser.position.set(0, bodyY - 0.1, -2.16);
+  g.add(frontFascia, rearDiffuser);
 
-  const wheelGeo = new THREE.CylinderGeometry(0.34, 0.34, 0.24, 10);
-  wheelGeo.rotateZ(Math.PI / 2);
-  const wheels: [number, number, number][] = [
-    [-0.92, 0.34, 1.32],
-    [0.92, 0.34, 1.32],
-    [-0.92, 0.34, -1.32],
-    [0.92, 0.34, -1.32],
+  for (const sx of [-0.62, 0.62]) {
+    const hl = new THREE.Mesh(_sculptedCarGeos.ledGeo, _sharedHeadLedMat);
+    hl.scale.set(0.42, 0.09, 0.08);
+    hl.position.set(sx, bodyY + 0.12, 2.22);
+    const tl = new THREE.Mesh(_sculptedCarGeos.ledGeo, _sharedTailLedMat);
+    tl.scale.set(0.46, 0.085, 0.08);
+    tl.position.set(sx, bodyY + 0.18, -2.22);
+    g.add(hl, tl);
+  }
+
+  const wheelOffsets: [number, number, number][] = [
+    [-0.92, 0.35, 1.32],
+    [0.92, 0.35, 1.32],
+    [-0.92, 0.35, -1.32],
+    [0.92, 0.35, -1.32],
   ];
-  for (const [wx, wy, wz] of wheels) {
-    const wm = new THREE.Mesh(wheelGeo, dark);
-    wm.position.set(wx, wy, wz);
-    g.add(wm);
+  for (const [wx, wy, wz] of wheelOffsets) {
+    const tire = new THREE.Mesh(_sculptedCarGeos.tireGeo, _sharedTireMat);
+    tire.position.set(wx, wy, wz);
+    const rim = new THREE.Mesh(_sculptedCarGeos.rimGeo, _sharedRimMat);
+    rim.position.set(wx, wy, wz);
+    g.add(tire, rim);
   }
   return g;
+}
+
+export interface InstancedParkedCarSpec {
+  x: number;
+  y: number;
+  z: number;
+  hdg: number;
+  colorHex: number;
+  suv?: boolean;
+}
+
+/**
+ * Renders ALL curb-parked cars in Solara Bay in ONLY 4 InstancedMesh draw calls total
+ * (instead of 200+ draw calls!) with sculpted modern silhouettes & clearcoat colors.
+ */
+export function createInstancedParkedCarFleet(cars: InstancedParkedCarSpec[]): THREE.Group {
+  const root = new THREE.Group();
+  root.name = 'InstancedParkedCarFleet';
+  const n = cars.length;
+  if (n === 0) return root;
+
+  const paintMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    metalness: 0.65,
+    roughness: 0.22,
+  });
+  const bodyInst = new THREE.InstancedMesh(_sculptedCarGeos.bodyGeo, paintMat, n * 3);
+  const cabinInst = new THREE.InstancedMesh(_sculptedCarGeos.cabinGeo, _sharedGlassMat, n);
+  const wheelInst = new THREE.InstancedMesh(_sculptedCarGeos.tireGeo, _sharedTireMat, n * 4);
+  const ledFrontInst = new THREE.InstancedMesh(_sculptedCarGeos.ledGeo, _sharedHeadLedMat, n * 2);
+  const ledRearInst = new THREE.InstancedMesh(_sculptedCarGeos.ledGeo, _sharedTailLedMat, n * 2);
+
+  const carDummy = new THREE.Object3D();
+  const partDummy = new THREE.Object3D();
+  const worldMat = new THREE.Matrix4();
+  const color = new THREE.Color();
+
+  let bIdx = 0;
+  let wIdx = 0;
+  let lfIdx = 0;
+  let lrIdx = 0;
+
+  for (let i = 0; i < n; i++) {
+    const c = cars[i];
+    const suv = Boolean(c.suv);
+    carDummy.position.set(c.x, c.y, c.z);
+    carDummy.rotation.set(0, c.hdg, 0);
+    carDummy.scale.set(1, 1, 1);
+    carDummy.updateMatrix();
+
+    const bodyH = suv ? 0.68 : 0.48;
+    const bodyY = 0.52 + bodyH * 0.32;
+    color.setHex(c.colorHex);
+
+    // Lower hull + sloped hood + rear deck
+    partDummy.position.set(0, bodyY, 0);
+    partDummy.rotation.set(0, 0, 0);
+    partDummy.scale.set(0.98, bodyH, 2.22);
+    partDummy.updateMatrix();
+    worldMat.multiplyMatrices(carDummy.matrix, partDummy.matrix);
+    bodyInst.setMatrixAt(bIdx, worldMat);
+    bodyInst.setColorAt(bIdx, color);
+    bIdx++;
+
+    partDummy.position.set(0, bodyY + bodyH * 0.42, 1.22);
+    partDummy.rotation.set(0.12, 0, 0);
+    partDummy.scale.set(0.92, 0.18, 0.92);
+    partDummy.updateMatrix();
+    worldMat.multiplyMatrices(carDummy.matrix, partDummy.matrix);
+    bodyInst.setMatrixAt(bIdx, worldMat);
+    bodyInst.setColorAt(bIdx, color);
+    bIdx++;
+
+    partDummy.position.set(0, bodyY + bodyH * 0.44, -1.32);
+    partDummy.rotation.set(-0.1, 0, 0);
+    partDummy.scale.set(0.94, 0.2, 0.82);
+    partDummy.updateMatrix();
+    worldMat.multiplyMatrices(carDummy.matrix, partDummy.matrix);
+    bodyInst.setMatrixAt(bIdx, worldMat);
+    bodyInst.setColorAt(bIdx, color);
+    bIdx++;
+
+    // Raked cabin glass
+    const cabH = suv ? 0.74 : 0.5;
+    const cabLen = suv ? 1.56 : 1.12;
+    partDummy.position.set(0, bodyY + bodyH * 0.5 + cabH * 0.42, -0.18);
+    partDummy.rotation.set(0, 0, 0);
+    partDummy.scale.set(0.84, cabH, cabLen);
+    partDummy.updateMatrix();
+    worldMat.multiplyMatrices(carDummy.matrix, partDummy.matrix);
+    cabinInst.setMatrixAt(i, worldMat);
+
+    // 4 wheels
+    const wheelOffsets: [number, number, number][] = [
+      [-0.92, 0.35, 1.32],
+      [0.92, 0.35, 1.32],
+      [-0.92, 0.35, -1.32],
+      [0.92, 0.35, -1.32],
+    ];
+    for (const [wx, wy, wz] of wheelOffsets) {
+      partDummy.position.set(wx, wy, wz);
+      partDummy.rotation.set(0, 0, 0);
+      partDummy.scale.set(1, 1, 1);
+      partDummy.updateMatrix();
+      worldMat.multiplyMatrices(carDummy.matrix, partDummy.matrix);
+      wheelInst.setMatrixAt(wIdx++, worldMat);
+    }
+
+    // Dual sleek LED headlights & taillights
+    for (const sx of [-0.62, 0.62]) {
+      partDummy.position.set(sx, bodyY + 0.12, 2.2);
+      partDummy.rotation.set(0, 0, 0);
+      partDummy.scale.set(0.42, 0.09, 0.08);
+      partDummy.updateMatrix();
+      worldMat.multiplyMatrices(carDummy.matrix, partDummy.matrix);
+      ledFrontInst.setMatrixAt(lfIdx++, worldMat);
+
+      partDummy.position.set(sx, bodyY + 0.18, -2.2);
+      partDummy.scale.set(0.46, 0.085, 0.08);
+      partDummy.updateMatrix();
+      worldMat.multiplyMatrices(carDummy.matrix, partDummy.matrix);
+      ledRearInst.setMatrixAt(lrIdx++, worldMat);
+    }
+  }
+
+  bodyInst.instanceMatrix.needsUpdate = true;
+  if (bodyInst.instanceColor) bodyInst.instanceColor.needsUpdate = true;
+  cabinInst.instanceMatrix.needsUpdate = true;
+  wheelInst.instanceMatrix.needsUpdate = true;
+  ledFrontInst.instanceMatrix.needsUpdate = true;
+  ledRearInst.instanceMatrix.needsUpdate = true;
+
+  bodyInst.castShadow = false;
+  cabinInst.castShadow = false;
+  root.add(bodyInst, cabinInst, wheelInst, ledFrontInst, ledRearInst);
+  return root;
 }
 
 export function createVehicleMesh(

@@ -36,6 +36,15 @@ export interface DrivingInputState {
   weaponSlot: number | null; // 1..7 pressed on keyboard
   cycleWeaponDelta: number; // +1 / -1 from mouse wheel or mobile WEAPON button
   cycleOutfit: boolean; // O key on foot
+  // Anime Action RPG & Hand-to-Hand Combat inputs
+  meleeLightPressed: boolean;
+  meleeLightHeld: boolean;
+  meleeHeavyPressed: boolean;
+  meleeSpecialPressed: boolean;
+  dodgePressed: boolean;
+  blockHeld: boolean;
+  toggleLockOn: boolean;
+  togglePointerLock: boolean;
   usingGamepad: boolean;
   usingTouch: boolean;
 }
@@ -54,7 +63,7 @@ export interface TouchInputState {
 }
 
 export type ActionCallback = (
-  action: 'pause' | 'camera' | 'reset' | 'map' | 'debug' | 'interact' | 'lights' | 'horn' | 'garage' | 'career' | 'save' | 'toggleAutoThrottle'
+  action: 'pause' | 'camera' | 'reset' | 'map' | 'debug' | 'interact' | 'lights' | 'horn' | 'garage' | 'career' | 'save' | 'toggleAutoThrottle' | 'progression'
 ) => void;
 
 function applyDeadzone(v: number, dz = 0.14): number {
@@ -73,6 +82,11 @@ export class InputManager {
   private pendingFireClick = false;
   private pendingFireHold = false;
   private pendingRightAim = false;
+  private pendingMeleeHeavy = false;
+  private pendingMeleeSpecial = false;
+  private pendingDodge = false;
+  private pendingToggleLockOn = false;
+  private pendingTogglePointerLock = false;
   private pendingWheelDelta = 0;
   private pendingMobileFire = false;
   private pendingMobileCycleWeapon = false;
@@ -82,6 +96,8 @@ export class InputManager {
   private pointerDownY = 0;
   private pointerDownAt = 0;
   private pointerDragged = false;
+  private pointerLocked = false;
+  private meleeMode = false;
   private enabled = false;
   private touchWanted = false;
   private inCar = true;
@@ -178,7 +194,40 @@ export class InputManager {
     window.addEventListener('pointermove', this.handlePointerMove, { passive: true });
     window.addEventListener('pointerup', this.handlePointerUp, { passive: true });
     canvas.addEventListener('pointercancel', this.handlePointerUp, { passive: true });
+    document.addEventListener('pointerlockchange', this.handlePointerLockChange);
   }
+
+  public setMeleeMode(on: boolean): void {
+    this.meleeMode = on;
+  }
+
+  public isPointerLocked(): boolean {
+    return this.pointerLocked;
+  }
+
+  public togglePointerLock(): boolean {
+    if (typeof document === 'undefined' || !this.canvasEl) return false;
+    if (this.pointerLocked) {
+      try {
+        document.exitPointerLock?.();
+      } catch {
+        // ignore
+      }
+      this.pointerLocked = false;
+      return false;
+    }
+    try {
+      const res = this.canvasEl.requestPointerLock?.() as unknown as Promise<void> | undefined;
+      if (res && typeof res.catch === 'function') res.catch(() => {});
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private handlePointerLockChange = (): void => {
+    this.pointerLocked = typeof document !== 'undefined' && document.pointerLockElement === this.canvasEl;
+  };
 
   bindTouchButtons(root: ParentNode): void {
     this.mobileCtrl.bindDom(root);
@@ -213,9 +262,27 @@ export class InputManager {
       this.pendingRightAim = true;
       return;
     }
-    if (e.button === 0 && !this.inCar && e.pointerType === 'mouse') {
-      this.pendingFireHold = true;
-      this.pendingFireClick = true;
+    if (this.pointerLocked && e.button === 0 && !this.inCar && e.pointerType === 'mouse') {
+      if (e.shiftKey) {
+        this.pendingMeleeHeavy = true;
+      } else {
+        this.pendingFireHold = true;
+        this.pendingFireClick = true;
+      }
+      return;
+    }
+    // Non-pointer-locked desktop:
+    // - Shift + LMB or Middle Click in melee triggers heavy attack
+    // - Holding RMB + dragging aims camera freely WITHOUT firing a bullet!
+    // - Plain LMB click (< 6px drag) fires cleanly on release; dragging LMB orbits camera WITHOUT accidental misfiring!
+    if (e.button === 1 && !this.inCar) {
+      e.preventDefault();
+      if (this.meleeMode) {
+        this.pendingMeleeHeavy = true;
+      } else {
+        this.pendingToggleLockOn = true;
+      }
+      return;
     }
     if (this.cameraPointerId !== null) return;
     this.cameraPointerId = e.pointerId;
@@ -225,6 +292,17 @@ export class InputManager {
     this.pointerDragged = false;
     this.lastDragX = e.clientX;
     this.lastDragY = e.clientY;
+    if (e.button === 0 && !this.inCar && e.pointerType === 'mouse') {
+      if (e.shiftKey) {
+        this.pendingMeleeHeavy = true;
+      } else if (this.pendingRightAim) {
+        // RMB held (Aiming) + LMB down = continuous accurate fire!
+        this.pendingFireHold = true;
+        this.pendingFireClick = true;
+      } else {
+        this.pendingFireClick = true;
+      }
+    }
     try {
       if (typeof this.canvasEl?.setPointerCapture === 'function') {
         this.canvasEl.setPointerCapture(e.pointerId);
@@ -235,11 +313,21 @@ export class InputManager {
   };
 
   private handlePointerMove = (e: PointerEvent): void => {
+    if (this.pointerLocked) {
+      const dx = e.movementX || 0;
+      const dy = e.movementY || 0;
+      if (dx !== 0 || dy !== 0) this.onCameraDrag?.(dx, dy);
+      return;
+    }
     if (this.cameraPointerId === null || e.pointerId !== this.cameraPointerId) return;
     const dx = e.clientX - this.lastDragX;
     const dy = e.clientY - this.lastDragY;
     if (Math.hypot(e.clientX - this.pointerDownX, e.clientY - this.pointerDownY) > 6) {
       this.pointerDragged = true;
+      // Dragging mouse to look around cancels accidental single click fire!
+      if (!this.pendingRightAim) {
+        this.pendingFireClick = false;
+      }
     }
     this.lastDragX = e.clientX;
     this.lastDragY = e.clientY;
@@ -271,6 +359,7 @@ export class InputManager {
     window.removeEventListener('pointermove', this.handlePointerMove);
     window.removeEventListener('pointerup', this.handlePointerUp);
     this.canvasEl?.removeEventListener('pointercancel', this.handlePointerUp);
+    document.removeEventListener('pointerlockchange', this.handlePointerLockChange);
     this.clearAll();
   }
 
@@ -305,6 +394,11 @@ export class InputManager {
     this.pendingFireClick = false;
     this.pendingFireHold = false;
     this.pendingRightAim = false;
+    this.pendingMeleeHeavy = false;
+    this.pendingMeleeSpecial = false;
+    this.pendingDodge = false;
+    this.pendingToggleLockOn = false;
+    this.pendingTogglePointerLock = false;
     this.pendingWheelDelta = 0;
     this.pendingMobileFire = false;
     this.pendingMobileCycleWeapon = false;
@@ -331,7 +425,12 @@ export class InputManager {
         this.actionHandler?.('map');
         return;
       }
-      if (code === 'KeyG' || code === 'Tab') {
+      if (code === 'KeyU' || code === 'KeyI') {
+        e.preventDefault();
+        this.actionHandler?.('progression');
+        return;
+      }
+      if (code === 'KeyG' || (code === 'Tab' && this.inCar)) {
         e.preventDefault();
         this.actionHandler?.('garage');
         return;
@@ -344,6 +443,26 @@ export class InputManager {
         e.preventDefault();
         this.actionHandler?.('save');
         return;
+      }
+      if (!this.inCar) {
+        if (code === 'KeyT' || code === 'Tab') {
+          e.preventDefault();
+          this.pendingToggleLockOn = true;
+          return;
+        }
+        if (code === 'KeyV') {
+          e.preventDefault();
+          this.pendingTogglePointerLock = true;
+          return;
+        }
+        if (code === 'KeyK') {
+          this.pendingMeleeHeavy = true;
+        } else if (code === 'KeyX') {
+          this.pendingMeleeSpecial = true;
+        } else if (code === 'AltLeft' || code === 'ControlLeft') {
+          e.preventDefault();
+          this.pendingDodge = true;
+        }
       }
     }
 
@@ -390,11 +509,17 @@ export class InputManager {
     }
 
     const indL = this.pressedOnce.has('KeyZ');
-    const indR = this.pressedOnce.has('KeyX');
+    const indR = this.inCar && this.pressedOnce.has('KeyX');
     const jumpPressed = this.pressedOnce.has('Space') || this.pendingMobileJump;
     const resetPressed = this.pressedOnce.has('KeyR');
     const outfitPressed = this.pressedOnce.has('KeyO');
     const fireKeyJust = this.pressedOnce.has('KeyF');
+    const meleeHeavyPressed = !this.inCar && (this.pendingMeleeHeavy || this.pressedOnce.has('KeyK'));
+    const meleeSpecialPressed = !this.inCar && (this.pendingMeleeSpecial || this.pressedOnce.has('KeyX'));
+    const dodgePressed = !this.inCar && (this.pendingDodge || this.pressedOnce.has('AltLeft') || this.pressedOnce.has('ControlLeft'));
+    const toggleLockOn = !this.inCar && this.pendingToggleLockOn;
+    const togglePointerLock = !this.inCar && this.pendingTogglePointerLock;
+    const kbBlockHeld = !this.inCar && (this.keys.has('KeyB') || (this.meleeMode && (this.pendingRightAim || this.keys.has('KeyQ'))));
 
     let weaponSlot: number | null = null;
     for (let s = 1; s <= 7; s++) {
@@ -406,8 +531,13 @@ export class InputManager {
     let cycleWeaponDelta = this.pendingWheelDelta + (this.pressedOnce.has('BracketRight') && !this.inCar ? 1 : 0);
     if (this.pendingMobileCycleWeapon) cycleWeaponDelta += 1;
 
-    const mouseFireJust = this.pendingFireClick && !this.pointerDragged;
+    const mouseFireJust = (this.pendingFireClick && !this.pointerDragged) || (this.pointerLocked && this.pendingFireClick);
     this.pendingFireClick = false;
+    this.pendingMeleeHeavy = false;
+    this.pendingMeleeSpecial = false;
+    this.pendingDodge = false;
+    this.pendingToggleLockOn = false;
+    this.pendingTogglePointerLock = false;
     this.pendingWheelDelta = 0;
     this.pendingMobileCycleWeapon = false;
     this.pendingMobileJump = false;
@@ -444,6 +574,14 @@ export class InputManager {
         weaponSlot: null,
         cycleWeaponDelta: 0,
         cycleOutfit: false,
+        meleeLightPressed: false,
+        meleeLightHeld: false,
+        meleeHeavyPressed: false,
+        meleeSpecialPressed: false,
+        dodgePressed: false,
+        blockHeld: false,
+        toggleLockOn: false,
+        togglePointerLock: false,
         usingGamepad: false,
         usingTouch: false,
       };
@@ -549,7 +687,7 @@ export class InputManager {
     const fireWeapon = kbFireHold || touchOut.fireHeld || this.pendingMobileFire || gpFire;
     this.pendingMobileFire = false;
 
-    const aimWeapon = !this.inCar && (this.pendingRightAim || this.keys.has('KeyQ') || gpAim);
+    const aimWeapon = !this.inCar && !this.meleeMode && (this.pendingRightAim || this.keys.has('KeyQ') || gpAim);
     const reloadWeapon = !this.inCar && (resetPressed || this.pendingMobileReload);
 
     return {
@@ -581,6 +719,14 @@ export class InputManager {
       weaponSlot,
       cycleWeaponDelta,
       cycleOutfit: !this.inCar && outfitPressed,
+      meleeLightPressed: fireWeaponJustPressed,
+      meleeLightHeld: fireWeapon,
+      meleeHeavyPressed,
+      meleeSpecialPressed,
+      dodgePressed,
+      blockHeld: kbBlockHeld,
+      toggleLockOn,
+      togglePointerLock,
       usingGamepad,
       usingTouch,
     };
