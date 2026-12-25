@@ -1,4 +1,4 @@
-# APEX HORIZON 3D — Open-World Driving Simulator
+# BATTLEWORLD — Open-World 3D Driving Simulator
 
 A realistic, open-world 3D browser driving simulator powered by **Three.js (WebGL2)**, **Rapier 3D (`@dimforge/rapier3d-compat`)** raycast vehicle physics, real **CC0 PBR textures, HDRIs, 3D models & audio**, and an automotive telemetry UI.
 

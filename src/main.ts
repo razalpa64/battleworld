@@ -479,6 +479,14 @@ function openSettings(): void {
       });
       wRow.appendChild(b);
     }
+    const autoBtn = document.createElement('button');
+    autoBtn.className = `btn-ui ${game.autoClimateCycle ? 'primary' : ''}`;
+    autoBtn.textContent = game.autoClimateCycle ? 'Auto Cycle: ON' : 'Auto Cycle: OFF';
+    autoBtn.addEventListener('click', () => {
+      game.autoClimateCycle = !game.autoClimateCycle;
+      openSettings();
+    });
+    wRow.appendChild(autoBtn);
     body.appendChild(wRow);
 
     const sRow = document.createElement('div');

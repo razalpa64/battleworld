@@ -99,31 +99,33 @@ export function createAISystem(
   const pedestrians: PedestrianAgent[] = [];
   const animals: AnimalAgent[] = [];
 
-  // 1. Realistic Blender/GLB Traffic & Police Fleet (smartly budgeted & distance-culled for 60 FPS)
+  // 1. Lively Realistic Blender/GLB Traffic & Police Fleet (18 cars, distance-culled for 60 FPS!)
   const trafficPool = [
     'bmw_m4',
     'ford_focus_rs',
     'city_cab',
     'bmw_executive',
     'ford_focus_rs',
-    'police_interceptor',
+    'bmw_m4',
+    'city_cab',
+    'ford_focus_rs',
   ];
   const nodeIds = Object.keys(ROAD_NODES);
 
-  for (let i = 0; i < 6; i++) {
-    const isPol = i >= 5;
-    const specId = isPol ? 'police_interceptor' : trafficPool[i % (trafficPool.length - 1)];
+  for (let i = 0; i < 18; i++) {
+    const isPol = i >= 15; // 3 active Police Interceptors patrolling the city!
+    const specId = isPol ? 'police_interceptor' : trafficPool[i % trafficPool.length];
     const spec = VEHICLE_SPECS.find((s) => s.id === specId) || VEHICLE_SPECS[4];
     const v = createVehicleMesh(spec, shared, false);
     v.driverType = isPol ? 'police' : 'traffic';
     v.sirenActive = false;
 
-    const startSeg = ROAD_SEGMENTS[(i * 3) % ROAD_SEGMENTS.length];
+    const startSeg = ROAD_SEGMENTS[(i * 4) % ROAD_SEGMENTS.length];
     const fromNode = i % 2 === 0 ? startSeg.a : startSeg.b;
     const toNode = i % 2 === 0 ? startSeg.b : startSeg.a;
     const nA = ROAD_NODES[fromNode] || ROAD_NODES[nodeIds[0]];
 
-    v.pos.set(nA.x, nA.y ?? 2.6, nA.z);
+    v.pos.set(nA.x, nA.y ?? 3.0, nA.z);
     v.group.position.copy(v.pos);
     scene.add(v.group);
 
@@ -138,8 +140,8 @@ export function createAISystem(
       fromNode,
       toNode,
       progress: (i % 5) * 0.16,
-      laneOffset: 3.4,
-      targetSpeed: isPol ? 20 : 13 + (i % 4) * 2.5,
+      laneOffset: 3.6,
+      targetSpeed: isPol ? 22 : 13 + (i % 5) * 2.5,
       isPolice: isPol,
       colliderIndex,
     });
@@ -295,10 +297,10 @@ export function createAISystem(
     ];
     const cwLoop = [...ccwLoop].reverse();
 
-    // 2 varied pedestrians per city block along sidewalks (balanced mix of Xbot civilians + Soldier)
-    for (let k = 0; k < 2; k++) {
+    // 3 varied pedestrians per city block along sidewalks (lively bustling city!)
+    for (let k = 0; k < 3; k++) {
       const loop = (b + k) % 2 === 0 ? ccwLoop : cwLoop;
-      spawnPedestrian(loop, k * 2, pedIdx % 2 === 0, pedIdx);
+      spawnPedestrian(loop, k % loop.length, (pedIdx + k) % 2 === 0, pedIdx);
       pedIdx++;
     }
   }
@@ -477,20 +479,23 @@ export function createAISystem(
         v.sirenActive = pursuing;
 
         const dPlayer = v.pos.distanceTo(playerPos);
-        v.group.visible = dPlayer < 165;
+        v.group.visible = dPlayer < 190;
         if (ag.isPolice && dPlayer < nearestCopDist) nearestCopDist = dPlayer;
-        if (playerVehicle && dPlayer < 3.9 && playerSpeed > 5.0) {
+        if (playerVehicle && dPlayer < 4.2 && playerSpeed > 3.5) {
           playerHitTraffic = true;
-          // Real physical traffic car knockback & spin-out!
+          // Clean deterministic push-out separation so cars NEVER interpenetrate & "dance"!
           const pushX = v.pos.x - playerPos.x;
           const pushZ = v.pos.z - playerPos.z;
           const pushLen = Math.max(0.1, Math.hypot(pushX, pushZ));
-          const impulse = Math.min(2.6, playerSpeed * 0.12);
-          v.pos.x += (pushX / pushLen) * impulse * 0.65;
-          v.pos.z += (pushZ / pushLen) * impulse * 0.65;
-          v.heading += (Math.random() - 0.5) * impulse * 0.35;
-          v.speed *= 0.25;
-        } else if (playerVehicle && dPlayer < 5.8 && playerSpeed > 26 && nearMissCooldown <= 0) {
+          const sepDist = Math.max(4.5 - pushLen, Math.min(2.8, playerSpeed * 0.11));
+          v.pos.x += (pushX / pushLen) * sepDist;
+          v.pos.z += (pushZ / pushLen) * sepDist;
+          v.heading += (Math.sin(time * 7 + i) >= 0 ? 1 : -1) * Math.min(0.45, playerSpeed * 0.015);
+          v.speed *= 0.2;
+          if (physics && ag.colliderIndex >= 0) {
+            physics.syncTrafficBody(ag.colliderIndex, v.pos, v.heading);
+          }
+        } else if (playerVehicle && dPlayer < 6.0 && playerSpeed > 26 && nearMissCooldown <= 0) {
           nearMissCount++;
           nearMissCooldown = 1.4;
         }

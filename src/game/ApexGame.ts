@@ -113,6 +113,9 @@ export class ApexGame {
   private prevGearForVfx = 1;
   private cameraShake = 0;
   private damageSmokeTimer = 0;
+  private autoClimateTimer = 0;
+  private autoClimateIdx = 0;
+  public autoClimateCycle = true;
 
   private keys = new Set<string>();
   private touchControls = { throttle: 0, steer: 0, boost: false, handbrake: false };
@@ -515,6 +518,7 @@ export class ApexGame {
   }
 
   public setWeather(w: WeatherMode): void {
+    this.autoClimateCycle = false; // manual override pauses auto cycle
     this.weather.setWeather(w);
     this.showToast(`Weather: ${w.toUpperCase()}`);
   }
@@ -864,6 +868,18 @@ export class ApexGame {
 
       for (const hv of this.heroVehicles) {
         updateVehicleVisualLights(hv, this.elapsedTime, this.weather.nightFactor);
+      }
+
+      // Automatic dynamic day/night & weather climate cycle (every 42s when enabled!)
+      if (this.autoClimateCycle) {
+        this.autoClimateTimer += dt;
+        if (this.autoClimateTimer >= 42) {
+          this.autoClimateTimer = 0;
+          const cycle: WeatherMode[] = ['sunny', 'golden', 'night', 'mist', 'storm', 'sunny'];
+          this.autoClimateIdx = (this.autoClimateIdx + 1) % cycle.length;
+          this.weather.setWeather(cycle[this.autoClimateIdx]);
+          this.showToast(`Climate Shift: ${cycle[this.autoClimateIdx].toUpperCase()}`);
+        }
       }
 
       // Update seated player character idle animation inside the car

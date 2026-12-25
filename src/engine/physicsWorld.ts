@@ -264,11 +264,12 @@ export class PhysicsWorld {
     }
 
     for (let i = 0; i < 4; i++) {
-      vc.setWheelSuspensionStiffness(i, cfg.suspensionStiffness);
-      vc.setWheelSuspensionCompression(i, cfg.suspensionDamping);
-      vc.setWheelSuspensionRelaxation(i, cfg.suspensionDamping * 1.15);
+      // Smooth, planted, non-bouncing suspension tuning (eliminates car "dancing"!)
+      vc.setWheelSuspensionStiffness(i, Math.min(40, cfg.suspensionStiffness));
+      vc.setWheelSuspensionCompression(i, Math.max(5.8, cfg.suspensionDamping * 1.2));
+      vc.setWheelSuspensionRelaxation(i, Math.max(6.4, cfg.suspensionDamping * 1.32));
       vc.setWheelMaxSuspensionTravel(i, cfg.maxTravel);
-      vc.setWheelMaxSuspensionForce(i, cfg.massKg * 32);
+      vc.setWheelMaxSuspensionForce(i, cfg.massKg * 19);
       vc.setWheelFrictionSlip(i, cfg.baseGrip);
       vc.setWheelSideFrictionStiffness(i, 1.45);
     }
@@ -660,19 +661,36 @@ export class PhysicsWorld {
         vc.setWheelBrake(2, brakeForce);
         vc.setWheelBrake(3, brakeForce);
 
-        // --- Gentle Damped Anti-Roll Sway Bar (stabilizes cornering WITHOUT oscillating/shaking!) ---
+        // --- Gentle Damped Anti-Roll Sway Bar (OFF when parked so car sits 100% motionless!) ---
         const sFL = vc.wheelSuspensionLength(0) ?? this.cfg.suspensionRest;
         const sFR = vc.wheelSuspensionLength(1) ?? this.cfg.suspensionRest;
         const sRL = vc.wheelSuspensionLength(2) ?? this.cfg.suspensionRest;
         const sRR = vc.wheelSuspensionLength(3) ?? this.cfg.suspensionRest;
-        const antiRollStiffness = this.cfg.massKg * 0.28;
-        const frontRollDiff = THREE.MathUtils.clamp((sFL - sFR) * antiRollStiffness, -450, 450);
-        const rearRollDiff = THREE.MathUtils.clamp((sRL - sRR) * antiRollStiffness, -450, 450);
-        if (vc.wheelIsInContact(0) && vc.wheelIsInContact(1)) {
-          rb.applyTorqueImpulse({ x: 0, y: 0, z: -frontRollDiff * subDt }, true);
+        if (speedMps > 2.2) {
+          const antiRollStiffness = this.cfg.massKg * 0.2;
+          const frontRollDiff = THREE.MathUtils.clamp((sFL - sFR) * antiRollStiffness, -280, 280);
+          const rearRollDiff = THREE.MathUtils.clamp((sRL - sRR) * antiRollStiffness, -280, 280);
+          if (vc.wheelIsInContact(0) && vc.wheelIsInContact(1)) {
+            rb.applyTorqueImpulse({ x: 0, y: 0, z: -frontRollDiff * subDt }, true);
+          }
+          if (vc.wheelIsInContact(2) && vc.wheelIsInContact(3)) {
+            rb.applyTorqueImpulse({ x: 0, y: 0, z: -rearRollDiff * subDt }, true);
+          }
         }
-        if (vc.wheelIsInContact(2) && vc.wheelIsInContact(3)) {
-          rb.applyTorqueImpulse({ x: 0, y: 0, z: -rearRollDiff * subDt }, true);
+
+        // Damp unwanted pitch/roll oscillation when grounded (completely kills "car dancing"!)
+        const av = rb.angvel();
+        if (Math.abs(av.x) > 1.2 || Math.abs(av.z) > 1.2) {
+          rb.setAngvel(
+            {
+              x: THREE.MathUtils.clamp(av.x, -1.2, 1.2) * 0.85,
+              y: av.y,
+              z: THREE.MathUtils.clamp(av.z, -1.2, 1.2) * 0.85,
+            },
+            true
+          );
+        } else if (speedMps < 0.8 && Math.abs(input.throttle) < 0.05 && Math.abs(input.brake) < 0.05) {
+          rb.setAngvel({ x: av.x * 0.65, y: av.y * 0.65, z: av.z * 0.65 }, true);
         }
 
         // Low-speed anti-bog assist so the car always pulls away strongly on steep hills/bumps

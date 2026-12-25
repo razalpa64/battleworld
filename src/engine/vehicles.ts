@@ -247,34 +247,33 @@ export const VEHICLE_SPECS: VehicleSpec[] = [
   },
   {
     id: 'police_interceptor',
-    name: 'Metro Police Tactical SUV',
-    vehicleClass: 'SUV',
+    name: 'Metro Police Interceptor',
+    vehicleClass: 'Sedan',
     category: 'Police',
     color: 0x0f172a,
     accentColor: 0xf8fafc,
-    maxSpeed: 76,
-    accel: 34,
-    handling: 2.8,
-    driftFactor: 0.93,
+    maxSpeed: 80,
+    accel: 35,
+    handling: 2.95,
+    driftFactor: 0.94,
     heightOffset: 0,
     isPolice: true,
-    isLifted: true,
-    glbKey: 'fadeswatSuv',
+    glbKey: 'fordFocus',
     physics: {
-      massKg: 2150,
-      maxSpeedKmh: 265,
-      enginePowerN: 18500,
-      wheelBaseHalf: 1.52,
-      trackHalf: 0.96,
-      wheelRadius: 0.44,
-      suspensionRest: 0.44,
-      suspensionStiffness: 44,
-      suspensionDamping: 5.0,
-      maxTravel: 0.28,
-      baseGrip: 2.6,
+      massKg: 1680,
+      maxSpeedKmh: 280,
+      enginePowerN: 16800,
+      wheelBaseHalf: 1.4,
+      trackHalf: 0.88,
+      wheelRadius: 0.37,
+      suspensionRest: 0.37,
+      suspensionStiffness: 40,
+      suspensionDamping: 5.8,
+      maxTravel: 0.22,
+      baseGrip: 2.75,
       driftGrip: 1.15,
       isAWD: true,
-      redlineRpm: 6600,
+      redlineRpm: 7200,
     },
   },
   {
@@ -919,33 +918,28 @@ export function createVehicleMesh(
 
   const lift = spec.isLifted ? 0.25 : 0;
 
-  // Optical light emitters (compact tucked lenses when GLB body is mounted; full light bar on procedural fallback)
-  const fZ = glbMounted ? 2.12 : 2.24;
-  const rZ = glbMounted ? -2.13 : -2.24;
-  for (const s of [-1, 1]) {
-    const hl = new THREE.Mesh(new THREE.BoxGeometry(glbMounted ? 0.2 : 0.28, 0.06, 0.06), headLightsMat);
-    hl.position.set(s * (glbMounted ? 0.56 : 0.66), 0.58 + lift, fZ);
-    bodyGroup.add(hl);
-
-    const indMat = s > 0 ? turnLeftMat : turnRightMat;
-    const indF = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.05, 0.06), indMat);
-    indF.position.set(s * (glbMounted ? 0.66 : 0.84), 0.55 + lift, fZ - 0.03);
-    const indR = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.05, 0.06), indMat);
-    indR.position.set(s * (glbMounted ? 0.66 : 0.8), 0.68 + lift, rZ + 0.02);
-    bodyGroup.add(indF, indR);
-
-    const rev = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.05, 0.06), reverseLightsMat);
-    rev.position.set(s * (glbMounted ? 0.36 : 0.44), 0.66 + lift, rZ + 0.01);
-    bodyGroup.add(rev);
-
-    if (glbMounted) {
-      const brk = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.06, 0.06), brakeLightsMat);
-      brk.position.set(s * 0.54, 0.7 + lift, rZ);
-      bodyGroup.add(brk);
-    }
-  }
-
+  // Optical light blocks ONLY on procedural fallback cars — real Blender GLBs already have sculpted lights!
+  // (Previously caused floating red/white/yellow boxes sticking out in midair behind/in front of Ferrari!)
   if (!glbMounted) {
+    const fZ = 2.24;
+    const rZ = -2.24;
+    for (const s of [-1, 1]) {
+      const hl = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.06, 0.06), headLightsMat);
+      hl.position.set(s * 0.66, 0.58 + lift, fZ);
+      bodyGroup.add(hl);
+
+      const indMat = s > 0 ? turnLeftMat : turnRightMat;
+      const indF = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.05, 0.06), indMat);
+      indF.position.set(s * 0.84, 0.55 + lift, fZ - 0.03);
+      const indR = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.05, 0.06), indMat);
+      indR.position.set(s * 0.8, 0.68 + lift, rZ + 0.02);
+      bodyGroup.add(indF, indR);
+
+      const rev = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.05, 0.06), reverseLightsMat);
+      rev.position.set(s * 0.44, 0.66 + lift, rZ + 0.01);
+      bodyGroup.add(rev);
+    }
+
     const tailBar = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.07, 0.08), brakeLightsMat);
     tailBar.position.set(0, 0.72 + lift, -2.24);
     bodyGroup.add(tailBar);
@@ -1009,7 +1003,8 @@ export function createVehicleMesh(
     nitroFlames.push(fH, fV);
   }
 
-  // Police Lightbar
+  // Police Lightbar — fitted cleanly onto actual GLB roof height using Ford Focus interceptor sedan
+  // (ford_focus_sedan.glb has proper 4-wheel rigs & clean proportions unlike broken fadeswat_suv mesh!)
   let sirenRedMat: THREE.MeshStandardMaterial | undefined;
   let sirenBlueMat: THREE.MeshStandardMaterial | undefined;
   if (spec.isPolice) {
@@ -1023,11 +1018,17 @@ export function createVehicleMesh(
       emissive: new THREE.Color(0x0088ff),
       emissiveIntensity: 3.6,
     });
-    const barL = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.13, 0.28), sirenRedMat);
-    barL.position.set(-0.32, 1.84, -0.15);
-    const barR = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.13, 0.28), sirenBlueMat);
-    barR.position.set(0.32, 1.84, -0.15);
-    bodyGroup.add(barL, barR);
+    const baseMount = new THREE.Mesh(
+      new THREE.BoxGeometry(1.16, 0.08, 0.34),
+      new THREE.MeshStandardMaterial({ color: 0x111827, metalness: 0.6, roughness: 0.35 })
+    );
+    const barY = spec.glbKey === 'fordFocus' ? 1.44 : 1.72;
+    baseMount.position.set(0, barY, -0.05);
+    const barL = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.11, 0.26), sirenRedMat);
+    barL.position.set(-0.28, barY + 0.07, -0.05);
+    const barR = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.11, 0.26), sirenBlueMat);
+    barR.position.set(0.28, barY + 0.07, -0.05);
+    bodyGroup.add(baseMount, barL, barR);
   }
 
   // Taxi Roof Sign

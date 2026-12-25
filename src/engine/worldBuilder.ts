@@ -446,11 +446,11 @@ export function buildWorld(
     map: assets.pbr.pavement.map,
     normalMap: assets.pbr.pavement.normalMap,
     roughnessMap: assets.pbr.pavement.roughnessMap,
-    displacementMap: assets.pbr.pavement.displacementMap,
-    displacementScale: 0.06,
-    displacementBias: -0.03,
     roughness: 0.85,
     metalness: 0.05,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
   });
 
   const cobbleMat = new THREE.MeshStandardMaterial({
@@ -458,11 +458,11 @@ export function buildWorld(
     normalMap: assets.pbr.cobblestone.normalMap,
     roughnessMap: assets.pbr.cobblestone.roughnessMap,
     aoMap: assets.pbr.cobblestone.aoMap,
-    displacementMap: assets.pbr.cobblestone.displacementMap,
-    displacementScale: 0.12,
-    displacementBias: -0.06,
     roughness: 0.84,
     metalness: 0.06,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
   });
 
   const neonColors = [0x0ea5e9, 0x38bdf8, 0xf59e0b, 0x10b981];
@@ -513,8 +513,9 @@ export function buildWorld(
 
   for (const bx of blockCentersX) {
     for (const bz of blockCentersZ) {
-      const curb = new THREE.Mesh(new THREE.BoxGeometry(96, 0.28, 96), sidewalkMat);
-      curb.position.set(bx, 3.12, bz);
+      // Flush low-profile curb (top at y = 3.09m, matching the 3.08m road so cars NEVER sink inside sidewalks!)
+      const curb = new THREE.Mesh(new THREE.BoxGeometry(96, 0.08, 96), sidewalkMat);
+      curb.position.set(bx, 3.05, bz);
       curb.receiveShadow = true;
       scene.add(curb);
 
@@ -524,20 +525,20 @@ export function buildWorld(
           cobbleMat
         );
         cobblePlaza.rotation.x = -Math.PI / 2;
-        cobblePlaza.position.set(0, 3.26, 0);
+        cobblePlaza.position.set(0, 3.095, 0);
         cobblePlaza.receiveShadow = true;
         scene.add(cobblePlaza);
 
         const plaza = new THREE.Mesh(
-          new THREE.CylinderGeometry(28, 30, 0.45, 36),
+          new THREE.CylinderGeometry(28, 30, 0.08, 36),
           bridgeDeckMat
         );
-        plaza.position.set(0, 3.28, 0);
+        plaza.position.set(0, 3.06, 0);
         plaza.receiveShadow = true;
         scene.add(plaza);
 
         const pool = new THREE.Mesh(
-          new THREE.CylinderGeometry(15, 15, 0.2, 32),
+          new THREE.CylinderGeometry(15, 15, 0.12, 32),
           new THREE.MeshPhysicalMaterial({
             color: 0x0369a1,
             roughness: 0.08,
@@ -545,7 +546,7 @@ export function buildWorld(
             clearcoat: 1.0,
           })
         );
-        pool.position.set(0, 3.45, 0);
+        pool.position.set(0, 3.11, 0);
         scene.add(pool);
 
         const spire = new THREE.Mesh(
