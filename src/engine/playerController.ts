@@ -165,21 +165,10 @@ export function createPlayerCharacter(
   group.position.set(startX, startY, startZ);
 
   const weaponMount = new THREE.Group();
-  const handBone = rightHandBone as THREE.Object3D | null;
-  const handParent = handBone ?? group;
-  handParent.add(weaponMount);
-  if (handBone) {
-    group.updateMatrixWorld(true);
-    const ws = new THREE.Vector3();
-    handBone.getWorldScale(ws);
-    const inv = 1 / Math.max(0.0005, ws.x);
-    weaponMount.scale.setScalar(inv);
-    // Seated cleanly inside Soldier/Xbot right hand palm facing forward!
-    weaponMount.position.set(0, 0.06 * inv, 0.04 * inv);
-    weaponMount.rotation.set(Math.PI * 0.5, 0, Math.PI);
-  } else {
-    weaponMount.position.set(0.32, 1.18, 0.36);
-  }
+  // Always keep weaponMount directly under player group at exact 1:1 world meter scale
+  // (avoids Mixamo 0.01 cm scale & -90° X bone distortion!) — synced to real RightHand bone every frame!
+  group.add(weaponMount);
+  weaponMount.position.set(0.32, 1.18, 0.36);
 
   const playerObj: PlayerCharacter = {
     group,
@@ -188,7 +177,7 @@ export function createPlayerCharacter(
     walkAction,
     runAction,
     activeAnim: 'idle',
-    weaponId: 'fists',
+    weaponId: 'pistol',
     weaponMount,
     modelRoot,
     rightHandBone,
@@ -222,8 +211,12 @@ export function createPlayerCharacter(
     onGround: true,
     visible: true,
   };
+  // Pre-equip 9mm Pistol so player immediately sees & holds a real 3D gun on foot!
+  playerObj.setWeapon('pistol');
   return playerObj;
 }
+
+const _tmpHandWorld = new THREE.Vector3();
 
 function transitionAnim(p: PlayerCharacter, next: 'idle' | 'walk' | 'run'): void {
   if (p.activeAnim === next || !p.mixer) return;
@@ -340,16 +333,6 @@ export function stepPlayerOnFoot(
     }
   }
 
-  // Subtle weapon recoil fallback if bone isn't present
-  if (!p.rightHandBone) {
-    p.weaponMount.position.set(
-      0.32,
-      p.weaponId === 'rpg' ? 1.48 : 1.18,
-      0.36 - p.recoilKick * 0.24
-    );
-    p.weaponMount.rotation.x = -p.recoilKick * 0.45;
-  }
-
   p.pos.x = Math.max(-WORLD_HALF + 20, Math.min(WORLD_HALF - 20, p.pos.x));
   p.pos.z = Math.max(-WORLD_HALF + 20, Math.min(WORLD_HALF - 20, p.pos.z));
 
@@ -381,6 +364,29 @@ export function stepPlayerOnFoot(
     p.onGround = true;
   }
 
+  // Snap weaponMount cleanly onto real animated RightHand bone world position (1:1 world scale!)
   p.group.position.copy(p.pos);
   p.group.rotation.y = p.heading;
+  if (p.weaponId !== 'fists' && !p.isSwimming) {
+    p.weaponMount.visible = true;
+    if (p.rightHandBone) {
+      p.group.updateMatrixWorld(true);
+      p.rightHandBone.getWorldPosition(_tmpHandWorld);
+      p.group.worldToLocal(_tmpHandWorld);
+      p.weaponMount.position.set(
+        _tmpHandWorld.x,
+        _tmpHandWorld.y + 0.03,
+        _tmpHandWorld.z + (p.weaponId === 'rpg' ? 0.14 : 0.18) - p.recoilKick * 0.12
+      );
+    } else {
+      p.weaponMount.position.set(
+        0.3,
+        p.weaponId === 'rpg' ? 1.44 : 1.16,
+        0.38 - p.recoilKick * 0.14
+      );
+    }
+    p.weaponMount.rotation.set(-p.recoilKick * 0.28, 0, 0);
+  } else {
+    p.weaponMount.visible = false;
+  }
 }

@@ -21,12 +21,12 @@ export interface WeaponSpec {
 
 export const WEAPON_SPECS: WeaponSpec[] = [
   { id: 'fists',   slot: 1, name: 'Fists / Martial Arts', fireRate: 2.8, damage: 28,  range: 2.9,  pellets: 1, spread: 0.0,   recoil: 0.04, soundKind: 'punch',   targetLen: 0,    tracerColor: 0xffffff },
-  { id: 'pistol',  slot: 2, name: '9mm Tactical Pistol',  fireRate: 4.5, damage: 32,  range: 85,   pellets: 1, spread: 0.018, recoil: 0.14, soundKind: 'pistol',  targetLen: 0.3,  tracerColor: 0xffe08a },
-  { id: 'smg',     slot: 3, name: 'Compact SMG',          fireRate: 11,  damage: 20,  range: 70,   pellets: 1, spread: 0.045, recoil: 0.08, soundKind: 'smg',     targetLen: 0.56, tracerColor: 0xffd166 },
-  { id: 'rifle',   slot: 4, name: 'Assault Rifle',        fireRate: 8.2, damage: 34,  range: 120,  pellets: 1, spread: 0.022, recoil: 0.12, soundKind: 'rifle',   targetLen: 0.88, tracerColor: 0xffcb6b },
-  { id: 'shotgun', slot: 5, name: 'Pump Shotgun',         fireRate: 1.4, damage: 18,  range: 42,   pellets: 6, spread: 0.085, recoil: 0.28, soundKind: 'shotgun', targetLen: 0.94, tracerColor: 0xffb347 },
-  { id: 'sniper',  slot: 6, name: 'Sniper Rifle',         fireRate: 0.9, damage: 120, range: 220,  pellets: 1, spread: 0.002, recoil: 0.32, soundKind: 'sniper',  targetLen: 1.15, tracerColor: 0xe0f2fe },
-  { id: 'rpg',     slot: 7, name: 'RPG-7 Launcher',       fireRate: 0.6, damage: 220, range: 160,  pellets: 1, spread: 0.006, recoil: 0.36, isExplosive: true, soundKind: 'rpg', targetLen: 1.08, tracerColor: 0xff7b29 },
+  { id: 'pistol',  slot: 2, name: '9mm Tactical Pistol',  fireRate: 4.5, damage: 32,  range: 85,   pellets: 1, spread: 0.018, recoil: 0.14, soundKind: 'pistol',  targetLen: 0.42, tracerColor: 0xffe08a },
+  { id: 'smg',     slot: 3, name: 'Compact SMG',          fireRate: 11,  damage: 20,  range: 70,   pellets: 1, spread: 0.045, recoil: 0.08, soundKind: 'smg',     targetLen: 0.66, tracerColor: 0xffd166 },
+  { id: 'rifle',   slot: 4, name: 'Assault Rifle',        fireRate: 8.2, damage: 34,  range: 120,  pellets: 1, spread: 0.022, recoil: 0.12, soundKind: 'rifle',   targetLen: 0.96, tracerColor: 0xffcb6b },
+  { id: 'shotgun', slot: 5, name: 'Pump Shotgun',         fireRate: 1.4, damage: 18,  range: 42,   pellets: 6, spread: 0.085, recoil: 0.28, soundKind: 'shotgun', targetLen: 1.05, tracerColor: 0xffb347 },
+  { id: 'sniper',  slot: 6, name: 'Sniper Rifle',         fireRate: 0.9, damage: 120, range: 220,  pellets: 1, spread: 0.002, recoil: 0.32, soundKind: 'sniper',  targetLen: 1.24, tracerColor: 0xe0f2fe },
+  { id: 'rpg',     slot: 7, name: 'RPG-7 Launcher',       fireRate: 0.6, damage: 220, range: 160,  pellets: 1, spread: 0.006, recoil: 0.36, isExplosive: true, soundKind: 'rpg', targetLen: 1.15, tracerColor: 0xff7b29 },
 ];
 
 export function getWeaponSpec(id: WeaponId): WeaponSpec {
@@ -106,10 +106,10 @@ export function buildWeaponMesh(id: WeaponId, assets?: LoadedAssets): THREE.Grou
   const normBox = new THREE.Box3().setFromObject(clone);
   const normSize = normBox.getSize(new THREE.Vector3());
   const normCenter = normBox.getCenter(new THREE.Vector3());
-  clone.position.sub(normCenter);
-  const maxLen = Math.max(0.01, normSize.z, normSize.x);
+  const maxLen = Math.max(0.0001, normSize.z, normSize.x);
   const s = spec.targetLen / maxLen;
   clone.scale.setScalar(s);
+  clone.position.set(-normCenter.x * s, -normCenter.y * s, -normCenter.z * s);
   clone.traverse((o) => {
     if ((o as THREE.Mesh).isMesh) {
       const m = o as THREE.Mesh;

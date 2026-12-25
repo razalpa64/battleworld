@@ -828,7 +828,12 @@ export class ApexGame {
       this.playerChar.group.visible = true;
       this.activeVehicle = null;
       this.lastTelemetry = null;
-      this.showToast('On foot! Approach any car & press F to drive.');
+      if (this.playerChar.weaponId === 'fists') {
+        this.playerChar.setWeapon('pistol');
+      } else {
+        this.playerChar.weaponMount.visible = true;
+      }
+      this.showToast('On foot! LMB Shoot · RMB Aim · Scroll/1-7 Guns · F Board');
     } else {
       const nearest = this.findNearestVehicle(7.5);
       if (nearest) {
@@ -880,6 +885,7 @@ export class ApexGame {
     // Scaled to fit inside the cabin without poking through the roof!
     this.playerChar.group.scale.setScalar(isFerrari ? 0.56 : 0.54);
     this.playerChar.group.visible = true;
+    this.playerChar.weaponMount.visible = false; // hide gun while seated inside car!
     this.camYaw = v.heading;
     this.physics.mountPlayerVehicle(v.pos, v.heading, v.spec.physics, false);
     this.audio.setEngineProfile(inferEngineProfile(v.spec.id, v.spec.vehicleClass));
