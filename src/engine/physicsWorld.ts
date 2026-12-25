@@ -353,7 +353,15 @@ export class PhysicsWorld {
           outQuat.set(0, 0, 0, 1);
           outVel.set(0, 0, 0);
         } else {
-          outPos.set(t.x, t.y, t.z);
+          // Hard anti-sink guard: never let the chassis sink inside the terrain heightfield
+          const minY = getDriveHeight(t.x, t.z) + 0.16;
+          if (t.y < minY) {
+            rb.setTranslation({ x: t.x, y: minY + 0.08, z: t.z }, true);
+            rb.setLinvel({ x: lv.x, y: Math.max(0, lv.y), z: lv.z }, true);
+            outPos.set(t.x, minY + 0.08, t.z);
+          } else {
+            outPos.set(t.x, t.y, t.z);
+          }
           outQuat.set(r.x, r.y, r.z, r.w);
           outVel.set(lv.x, lv.y, lv.z);
           if (outVel.lengthSq() > 115 * 115) {

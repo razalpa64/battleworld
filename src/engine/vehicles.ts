@@ -1110,14 +1110,17 @@ export function syncVehicleToRapier(
   v.group.position.copy(chassisPos);
   v.group.quaternion.copy(chassisQuat);
 
-  // Offset bodyGroup cleanly onto chassis ground height + subtle suspension travel
+  // Exact Rapier wheel-bottom alignment:
+  // Physics wheel bottom in chassis-local space = connY (0.44) - avgSusp - wheelRadius.
+  // Visual road mesh sits +0.08m above the physics heightfield, so +0.09m places tires FLUSH ON TOP
+  // of asphalt for EVERY vehicle class (sports cars, sedans, pickups, vans, SUVs).
   const avgSusp =
     (tel.wheelSuspensionLen[0] +
       tel.wheelSuspensionLen[1] +
       tel.wheelSuspensionLen[2] +
       tel.wheelSuspensionLen[3]) *
     0.25;
-  v.bodyGroup.position.y = -0.34 + (avgSusp - v.spec.physics.suspensionRest) * 0.42;
+  v.bodyGroup.position.y = (0.44 - avgSusp - v.spec.physics.wheelRadius) + 0.09;
 
   // Dynamic weight transfer (pitch under accel/braking, roll under cornering)
   const targetPitch = THREE.MathUtils.clamp(-tel.longitudinalG * 0.022, -0.055, 0.055);

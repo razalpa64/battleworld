@@ -150,8 +150,8 @@ export function buildWorld(
     normalScale: new THREE.Vector2(0.75, 0.75),
     roughnessMap: assets.pbr.grass.roughnessMap,
     displacementMap: assets.pbr.grass.displacementMap,
-    displacementScale: 0.34,
-    displacementBias: -0.17,
+    displacementScale: 0.12,
+    displacementBias: -0.14,
     roughness: 0.92,
     metalness: 0.03,
   });
