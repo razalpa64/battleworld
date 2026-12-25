@@ -27,7 +27,7 @@ export class PerObjectMotionBlurSystem {
   private renderer: THREE.WebGLRenderer;
   private width = 640;
   private height = 360;
-  private velocityRT!: THREE.WebGLRenderTarget;
+  private velocityRT: THREE.WebGLRenderTarget | null = null;
   private velocityScene: THREE.Scene;
   private velocityCamera: THREE.OrthographicCamera;
 
@@ -43,9 +43,11 @@ export class PerObjectMotionBlurSystem {
   private blitGeo: THREE.PlaneGeometry;
   private blitMat: THREE.ShaderMaterial;
 
-  private enabled = true;
+  private enabled = false;
   private strength = 1.0;
   private activeObjectCount = 0;
+  private _prevClearColor = new THREE.Color();
+  private _neutralColor = new THREE.Color(0.5, 0.5, 0.5);
 
   private _worldPos = new THREE.Vector3();
   private _projPos = new THREE.Vector3();
@@ -57,7 +59,7 @@ export class PerObjectMotionBlurSystem {
 
   constructor(renderer: THREE.WebGLRenderer) {
     this.renderer = renderer;
-    this.initTargets(this.width, this.height);
+    // Lazy velocityRT allocation: ZERO GPU VRAM used unless per-object motion blur is explicitly enabled!
 
     this.velocityScene = new THREE.Scene();
     this.velocityCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
@@ -116,6 +118,20 @@ export class PerObjectMotionBlurSystem {
     this.blitScene.add(new THREE.Mesh(this.blitGeo, this.blitMat));
   }
 
+  private ensureVelocityRT(): THREE.WebGLRenderTarget {
+    if (!this.velocityRT) {
+      this.initTargets(this.width, this.height);
+    }
+    return this.velocityRT!;
+  }
+
+  private releaseVelocityRT(): void {
+    if (this.velocityRT) {
+      this.velocityRT.dispose();
+      this.velocityRT = null;
+    }
+  }
+
   private initTargets(w: number, h: number): void {
     this.width = Math.max(256, Math.floor(w * 0.5));
     this.height = Math.max(180, Math.floor(h * 0.5));
@@ -130,12 +146,20 @@ export class PerObjectMotionBlurSystem {
   public resize(width: number, height: number): void {
     this.width = Math.max(256, Math.floor(width * 0.5));
     this.height = Math.max(180, Math.floor(height * 0.5));
-    this.velocityRT.setSize(this.width, this.height);
+    if (this.velocityRT) {
+      this.velocityRT.setSize(this.width, this.height);
+    }
   }
 
   public setEnabled(enabled: boolean, strength = 1.0): void {
     this.enabled = enabled;
     this.strength = strength;
+    if (enabled) {
+      this.ensureVelocityRT();
+    } else {
+      this.activeObjectCount = 0;
+      this.releaseVelocityRT();
+    }
   }
 
   public isEnabled(): boolean {
@@ -146,8 +170,8 @@ export class PerObjectMotionBlurSystem {
     return this.strength;
   }
 
-  public getVelocityTexture(): THREE.Texture {
-    return this.velocityRT.texture;
+  public getVelocityTexture(): THREE.Texture | null {
+    return this.velocityRT ? this.velocityRT.texture : null;
   }
 
   public getActiveObjectCount(): number {
@@ -244,21 +268,22 @@ export class PerObjectMotionBlurSystem {
     this.activeObjectCount = count;
     if (count === 0) return false;
 
+    const rt = this.ensureVelocityRT();
     this.stampMesh.count = count;
     this.stampMesh.instanceMatrix.needsUpdate = true;
     stampAttr.needsUpdate = true;
 
     const prevTarget = this.renderer.getRenderTarget();
-    const prevColor = this.renderer.getClearColor(new THREE.Color());
+    this.renderer.getClearColor(this._prevClearColor);
     const prevAlpha = this.renderer.getClearAlpha();
 
-    this.renderer.setRenderTarget(this.velocityRT);
+    this.renderer.setRenderTarget(rt);
     // Clear to neutral velocity (0.5, 0.5 -> zero blur)
-    this.renderer.setClearColor(new THREE.Color(0.5, 0.5, 0.5), 1.0);
+    this.renderer.setClearColor(this._neutralColor, 1.0);
     this.renderer.clear(true, false, false);
     this.renderer.render(this.velocityScene, this.velocityCamera);
 
-    this.renderer.setClearColor(prevColor, prevAlpha);
+    this.renderer.setClearColor(this._prevClearColor, prevAlpha);
     this.renderer.setRenderTarget(prevTarget);
     return true;
   }
@@ -271,7 +296,7 @@ export class PerObjectMotionBlurSystem {
     inputRT: THREE.WebGLRenderTarget,
     outputRT: THREE.WebGLRenderTarget
   ): void {
-    if (!this.enabled || this.activeObjectCount === 0) return;
+    if (!this.enabled || this.activeObjectCount === 0 || !this.velocityRT) return;
 
     this.blitMat.uniforms.tDiffuse.value = inputRT.texture;
     this.blitMat.uniforms.tVelocity.value = this.velocityRT.texture;
@@ -289,7 +314,7 @@ export class PerObjectMotionBlurSystem {
   }
 
   public dispose(): void {
-    this.velocityRT.dispose();
+    this.releaseVelocityRT();
     this.stampGeo.dispose();
     this.stampMat.dispose();
     this.blitGeo.dispose();

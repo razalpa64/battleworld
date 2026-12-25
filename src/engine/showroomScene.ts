@@ -23,8 +23,10 @@ export class ShowroomScene {
   private ownedMats: THREE.Material[] = [];
   private studioRefl: DynamicReflectionSystem | null = null;
   private studioClock = 0;
+  private studioReflEnabled = false;
+  private studioReflDirty = true;
 
-  constructor(renderer?: THREE.WebGLRenderer) {
+  constructor(renderer?: THREE.WebGLRenderer, opts?: { enableDynamicReflection?: boolean }) {
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x090e18);
     this.scene.fog = new THREE.Fog(0x090e18, 15, 36);
@@ -33,11 +35,12 @@ export class ShowroomScene {
     this.camera.position.set(5.6, 2.35, 5.8);
     this.camera.lookAt(0, 0.78, 0);
 
-    if (renderer) {
+    if (renderer && opts?.enableDynamicReflection) {
       this.studioRefl = new DynamicReflectionSystem(renderer, this.scene, {
-        cubeSize: 128,
-        updateIntervalMs: 650,
+        cubeSize: 64,
+        updateIntervalMs: 4000,
       });
+      this.studioReflEnabled = true;
     }
 
     const hemi = new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 1.15);
@@ -108,6 +111,7 @@ export class ShowroomScene {
     this.currentVehicle = inst;
     this.currentSpecId = specId;
     this.turntable.add(inst.group);
+    this.studioReflDirty = true;
   }
 
   public updateCustomization(custom: VehicleCustomState): void {
@@ -159,26 +163,40 @@ export class ShowroomScene {
     };
   }
 
+  public setQuality(quality: 'off' | 'low' | 'medium' | 'high' | 'ultra'): void {
+    const wantRefl = quality === 'high' || quality === 'ultra';
+    this.studioReflEnabled = wantRefl && Boolean(this.studioRefl);
+    if (this.studioRefl) {
+      this.studioRefl.setQuality(wantRefl ? (quality as 'high' | 'ultra') : 'off');
+    }
+  }
+
   public updateAndRender(renderer: THREE.WebGLRenderer, dt: number, aspect: number): void {
     this.camera.aspect = Math.max(0.4, aspect);
     this.camera.updateProjectionMatrix();
     if (this.autoSpin) this.spinAngle += dt * 0.42;
     this.turntable.rotation.y = this.spinAngle;
     this.studioClock += dt * 1000;
-    if (this.studioRefl) {
+    if (this.studioRefl && this.studioReflEnabled && this.studioReflDirty) {
       const hidden: THREE.Object3D[] = this.currentVehicle ? [this.currentVehicle.group] : [];
-      this.studioRefl.update(this.studioClock, new THREE.Vector3(0, 0.85, 0), hidden);
+      if (this.studioRefl.update(this.studioClock, new THREE.Vector3(0, 0.85, 0), hidden, true)) {
+        this.studioReflDirty = false;
+      }
     }
     renderer.render(this.scene, this.camera);
   }
 
   public dispose(): void {
     if (this.currentVehicle) {
+      this.turntable.remove(this.currentVehicle.group);
       this.currentVehicle.dispose();
       this.currentVehicle = null;
     }
     this.studioRefl?.dispose();
+    this.studioRefl = null;
     for (const g of this.ownedGeos) g.dispose();
+    this.ownedGeos = [];
     for (const m of this.ownedMats) m.dispose();
+    this.ownedMats = [];
   }
 }

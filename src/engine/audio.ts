@@ -48,8 +48,11 @@ export class SoundEngine {
   private musicPadGain: GainNode | null = null;
 
   private noiseBuffer: AudioBuffer | null = null;
+  private loopSources: AudioScheduledSourceNode[] = [];
   private sirenCooldown = 0;
   private honkCooldown = 0;
+  private updateAccum = 0;
+  private backgroundSuspended = false;
 
   public unlock(): void {
     if (this.initialized) {
@@ -94,6 +97,7 @@ export class SoundEngine {
     src.connect(flt);
     flt.connect(gain);
     src.start();
+    this.loopSources.push(src);
     return { src, gain };
   }
 
@@ -209,6 +213,38 @@ export class SoundEngine {
     this.musicPadGain.connect(this.musicGain);
     this.musicOsc1.start();
     this.musicOsc2.start();
+    this.loopSources.push(
+      this.engineOsc,
+      this.engineSubOsc,
+      this.screechOsc,
+      this.cityHumOsc,
+      this.musicOsc1,
+      this.musicOsc2
+    );
+  }
+
+  public suspendForBackground(): void {
+    if (!this.ctx || this.backgroundSuspended) return;
+    this.backgroundSuspended = true;
+    try {
+      if (this.ctx.state === 'running') {
+        void this.ctx.suspend().catch(() => {});
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  public resumeFromBackground(): void {
+    if (!this.ctx || !this.backgroundSuspended) return;
+    this.backgroundSuspended = false;
+    try {
+      if (this.ctx.state === 'suspended') {
+        void this.ctx.resume().catch(() => {});
+      }
+    } catch {
+      // ignore
+    }
   }
 
   public updateContinuousAudio(
@@ -226,10 +262,16 @@ export class SoundEngine {
     inMenu: boolean,
     time: number
   ): void {
-    if (!this.initialized || !this.ctx) return;
-    const now = this.ctx.currentTime;
+    if (!this.initialized || !this.ctx || this.backgroundSuspended) return;
     this.sirenCooldown = Math.max(0, this.sirenCooldown - dt);
     this.honkCooldown = Math.max(0, this.honkCooldown - dt);
+
+    // Throttle Web Audio parameter automation to ~12 Hz to save CPU audio-thread churn
+    this.updateAccum += dt;
+    if (this.updateAccum < 0.08) return;
+    this.updateAccum = 0;
+
+    const now = this.ctx.currentTime;
 
     // Engine sound
     if (this.engineGain && this.engineOsc && this.engineSubOsc && this.engineFilter) {
@@ -564,5 +606,35 @@ export class SoundEngine {
       tone('triangle', 980, 220, 0.11, 0.22);
       tone('sine', 1600, 520, 0.09, 0.16);
     }
+  }
+
+  public dispose(): void {
+    for (const src of this.loopSources) {
+      try {
+        src.stop();
+        src.disconnect();
+      } catch {
+        // ignore
+      }
+    }
+    this.loopSources = [];
+    try {
+      this.masterGain?.disconnect();
+      this.musicGain?.disconnect();
+      this.sfxGain?.disconnect();
+      this.ambienceGain?.disconnect();
+    } catch {
+      // ignore
+    }
+    if (this.ctx) {
+      try {
+        void this.ctx.close().catch(() => {});
+      } catch {
+        // ignore
+      }
+    }
+    this.ctx = null;
+    this.initialized = false;
+    this.backgroundSuspended = false;
   }
 }

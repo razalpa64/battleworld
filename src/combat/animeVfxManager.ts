@@ -39,6 +39,7 @@ export class AnimeVfxManager {
   public readonly emitter: EffekseerAnimeEmitter;
   private settings: GameSettings;
   private qualityScale = 1.0;
+  private vfxQualityTier: 'low' | 'medium' | 'high' = 'medium';
 
   // Hit-stop freeze frame state
   private freezeTimerSec = 0;
@@ -74,12 +75,36 @@ export class AnimeVfxManager {
     this.ensureDomOverlay(mountEl ?? (typeof document !== 'undefined' ? document.getElementById('game-root') : null));
   }
 
+  public get root(): THREE.Group {
+    return this.emitter.root;
+  }
+
   public applySettings(settings: GameSettings): void {
     this.settings = settings;
   }
 
   public setQualityScale(scale: number): void {
     this.qualityScale = Math.max(0.35, Math.min(1.25, scale));
+  }
+
+  public setQualityTier(tier: 'low' | 'medium' | 'high'): void {
+    this.vfxQualityTier = tier;
+    this.emitter.setQualityTier(tier);
+    if (tier === 'low') {
+      this.qualityScale = 0.55;
+    } else if (tier === 'medium') {
+      this.qualityScale = 0.82;
+    } else {
+      this.qualityScale = 1.0;
+    }
+  }
+
+  public getQualityTier(): 'low' | 'medium' | 'high' {
+    return this.vfxQualityTier;
+  }
+
+  public getActiveParticleCount(): number {
+    return this.emitter.getActiveCount();
   }
 
   public isFrozen(): boolean {
@@ -132,37 +157,39 @@ export class AnimeVfxManager {
 
     const canFlash = !s.reducedFlashing && this.flashCooldown <= 0;
     const canMotion = !s.reducedMotion;
+    const allowHeavyDomOverlays = this.vfxQualityTier !== 'low';
 
-    // 2. Hit-Stop Freeze Frame (rate-limited & capped when reducedMotion is enabled)
-    if (s.freezeFramesEnabled && this.freezeCooldownSec <= 0) {
-      const dur = this.freezeDurationForEvent(req.type, s.reducedMotion);
+    // 2. Hit-Stop Freeze Frame (rate-limited & capped when reducedMotion / reducedFreezeFrames is enabled)
+    if (s.freezeFramesEnabled && !s.reducedFreezeFrames && this.freezeCooldownSec <= 0) {
+      const dur = this.freezeDurationForEvent(req.type, s.reducedMotion || this.vfxQualityTier === 'low');
       if (dur > 0) {
-        this.freezeTimerSec = Math.min(s.reducedMotion ? 0.025 : 0.095, dur);
-        this.freezeCooldownSec = 0.14;
+        const cap = s.reducedMotion || s.reducedFreezeFrames ? 0.02 : this.vfxQualityTier === 'low' ? 0.035 : 0.09;
+        this.freezeTimerSec = Math.min(cap, dur);
+        this.freezeCooldownSec = this.vfxQualityTier === 'low' ? 0.28 : 0.18;
         this.stats.freezeFramesTriggered++;
       }
     }
 
     // 3. Camera Punch-In & Micro-Shake Impulse
     if (s.cameraPunchInEnabled && canMotion) {
-      const punch = this.punchForEvent(req.type);
+      const punch = this.punchForEvent(req.type) * (this.vfxQualityTier === 'low' ? 0.65 : 1.0);
       this.punchInImpulse = Math.max(this.punchInImpulse, punch * intensity);
       this.shakeImpulse = Math.max(this.shakeImpulse, punch * 0.85 * intensity);
     }
 
-    // 4. Color Inversion Flash (optional, accessibility-gated)
-    if (s.colorInvertFlashEnabled && canFlash && this.shouldInvert(req.type)) {
+    // 4. Color Inversion Flash (optional, accessibility-gated, skipped on low VFX tier)
+    if (s.colorInvertFlashEnabled && allowHeavyDomOverlays && canFlash && this.shouldInvert(req.type)) {
       this.triggerInvertFlash(s.reducedMotion ? 0.03 : 0.055);
       this.flashCooldown = 0.22;
     }
 
     // 5. Anime Silhouette / High-Contrast Rim Flash
-    if (s.silhouetteFlashEnabled && canFlash && this.shouldSilhouette(req.type)) {
+    if (s.silhouetteFlashEnabled && allowHeavyDomOverlays && canFlash && this.shouldSilhouette(req.type)) {
       this.triggerSilhouetteFlash(colorHex, s.reducedMotion ? 0.05 : 0.11);
     }
 
     // 6. Manga Radial Burst / Speed Lines
-    if (s.mangaSpeedLinesEnabled && (this.shouldMangaLines(req.type) || canMotion)) {
+    if (s.mangaSpeedLinesEnabled && allowHeavyDomOverlays && (this.shouldMangaLines(req.type) || canMotion)) {
       if (this.shouldMangaLines(req.type)) {
         this.triggerMangaLines(s.reducedMotion ? 0.12 : 0.24, colorHex);
       }

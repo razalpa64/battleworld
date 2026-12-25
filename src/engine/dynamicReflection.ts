@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-export type GraphicsQualityLevel = 'low' | 'medium' | 'high' | 'ultra';
+export type GraphicsQualityLevel = 'off' | 'low' | 'medium' | 'high' | 'ultra';
 
 export interface DynamicReflectionConfig {
   cubeSize?: number;
@@ -18,9 +18,9 @@ export interface DynamicReflectionConfig {
 export class DynamicReflectionSystem {
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
-  private cubeTarget: THREE.WebGLCubeRenderTarget;
-  private cubeCamera: THREE.CubeCamera;
-  private pmrem: THREE.PMREMGenerator;
+  private cubeTarget: THREE.WebGLCubeRenderTarget | null = null;
+  private cubeCamera: THREE.CubeCamera | null = null;
+  private pmrem: THREE.PMREMGenerator | null = null;
   private currentEnvRT: THREE.WebGLRenderTarget | null = null;
   private fallbackEnv: THREE.Texture | null = null;
 
@@ -52,43 +52,75 @@ export class DynamicReflectionSystem {
     this.scene = scene;
     this.cubeSize = config?.cubeSize ?? 128;
     this.updateIntervalMs = config?.updateIntervalMs ?? 420;
-
     this.fallbackEnv = scene.environment;
+  }
 
-    this.cubeTarget = new THREE.WebGLCubeRenderTarget(this.cubeSize, {
-      type: THREE.HalfFloatType,
-      generateMipmaps: true,
-      minFilter: THREE.LinearMipmapLinearFilter,
-    });
+  private ensureResources(): boolean {
+    if (this.cubeTarget && this.cubeCamera && this.pmrem) return true;
+    try {
+      this.cubeTarget = new THREE.WebGLCubeRenderTarget(this.cubeSize, {
+        type: THREE.HalfFloatType,
+        generateMipmaps: true,
+        minFilter: THREE.LinearMipmapLinearFilter,
+      });
+      this.cubeCamera = new THREE.CubeCamera(0.6, 650, this.cubeTarget);
+      this.cubeCamera.position.set(0, 6, 0);
+      this.pmrem = new THREE.PMREMGenerator(this.renderer);
+      this.pmrem.compileCubemapShader();
+      return true;
+    } catch {
+      this.enabled = false;
+      return false;
+    }
+  }
 
-    this.cubeCamera = new THREE.CubeCamera(0.6, 650, this.cubeTarget);
-    this.cubeCamera.position.set(0, 6, 0);
-    this.pmrem = new THREE.PMREMGenerator(renderer);
-    this.pmrem.compileCubemapShader();
+  private releaseGpuResources(): void {
+    if (this.currentEnvRT) {
+      this.currentEnvRT.dispose();
+      this.currentEnvRT = null;
+    }
+    if (this.cubeTarget) {
+      this.cubeTarget.dispose();
+      this.cubeTarget = null;
+    }
+    if (this.pmrem) {
+      this.pmrem.dispose();
+      this.pmrem = null;
+    }
+    this.cubeCamera = null;
+    this.nextCubeFace = -1;
+    if (this.fallbackEnv && this.scene.environment !== this.fallbackEnv) {
+      this.scene.environment = this.fallbackEnv;
+    }
+  }
+
+  public setEnabled(enabled: boolean): void {
+    this.enabled = enabled;
+    if (!enabled) {
+      this.releaseGpuResources();
+      this.dynamicStrength = 0.35;
+    }
   }
 
   public setQuality(quality: GraphicsQualityLevel): void {
-    if (quality === 'low') {
+    if (quality === 'off' || quality === 'low') {
       this.enabled = false;
-      this.nextCubeFace = -1;
+      this.releaseGpuResources();
       this.dynamicStrength = 0.35;
-      if (this.fallbackEnv && this.scene.environment !== this.fallbackEnv) {
-        this.scene.environment = this.fallbackEnv;
-      }
     } else if (quality === 'medium') {
       this.enabled = true;
-      this.updateIntervalMs = 1400;
-      this.minFramesPerFace = 3;
+      this.updateIntervalMs = 2800;
+      this.minFramesPerFace = 6;
       this.dynamicStrength = 0.65;
     } else if (quality === 'high') {
       this.enabled = true;
-      this.updateIntervalMs = 900;
-      this.minFramesPerFace = 2;
+      this.updateIntervalMs = 1800;
+      this.minFramesPerFace = 4;
       this.dynamicStrength = 0.82;
     } else {
       this.enabled = true;
-      this.updateIntervalMs = 600;
-      this.minFramesPerFace = 1;
+      this.updateIntervalMs = 1100;
+      this.minFramesPerFace = 2;
       this.dynamicStrength = 0.95;
     }
   }
@@ -169,6 +201,7 @@ export class DynamicReflectionSystem {
     nowMs: number,
     hiddenExtra: THREE.Object3D[]
   ): boolean {
+    if (!this.ensureResources() || !this.cubeCamera || !this.cubeTarget || !this.pmrem) return false;
     const faceIdx = this.nextCubeFace;
     if (faceIdx < 0 || faceIdx > 5) return false;
 
@@ -240,11 +273,6 @@ export class DynamicReflectionSystem {
   }
 
   public dispose(): void {
-    if (this.currentEnvRT) {
-      this.currentEnvRT.dispose();
-      this.currentEnvRT = null;
-    }
-    this.cubeTarget.dispose();
-    this.pmrem.dispose();
+    this.releaseGpuResources();
   }
 }

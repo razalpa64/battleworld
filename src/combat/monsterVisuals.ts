@@ -42,25 +42,35 @@ function normalizeGroupToHeight(raw: THREE.Group | null, targetH: number): THREE
   wrap.traverse((o) => {
     if ((o as THREE.Mesh).isMesh) {
       const m = o as THREE.Mesh;
-      m.castShadow = true;
-      m.receiveShadow = true;
+      m.castShadow = false;
+      m.receiveShadow = false;
+      if (m.geometry) m.geometry.userData = { ...(m.geometry.userData || {}), sharedAsset: true };
     }
   });
   return wrap;
 }
 
-function tintMeshes(root: THREE.Object3D, tintHex: number, emissiveHex: number, emissiveIntensity: number): THREE.Mesh[] {
+function tintMeshes(
+  root: THREE.Object3D,
+  tintHex: number,
+  emissiveHex: number,
+  emissiveIntensity: number,
+  ownedMats: THREE.Material[]
+): THREE.Mesh[] {
   const hitMeshes: THREE.Mesh[] = [];
   const visited = new Set<THREE.Material>();
   root.traverse((o) => {
     if ((o as THREE.Mesh).isMesh) {
       const m = o as THREE.Mesh;
       hitMeshes.push(m);
+      if (m.geometry) m.geometry.userData = { ...(m.geometry.userData || {}), sharedAsset: true };
       const mats = Array.isArray(m.material) ? m.material : [m.material];
       const cloned = mats.map((mat) => {
-        if (!mat || visited.has(mat)) return mat;
-        visited.add(mat);
+        if (!mat) return mat;
+        if (visited.has(mat)) return mat;
         const c = (mat as THREE.MeshStandardMaterial).clone();
+        visited.add(c);
+        ownedMats.push(c);
         if (c.color) c.color.lerp(new THREE.Color(tintHex), 0.45);
         if (c.emissive) {
           c.emissive = new THREE.Color(emissiveHex);
@@ -170,7 +180,7 @@ export function buildMonsterVisualRig(
       // Real CC0 Guardian Knight GLB + armored amber bark pauldrons & glowing core
       const knight = normalizeGroupToHeight(assets.guardianKnight, targetH);
       if (knight) {
-        hitFlashMeshes.push(...tintMeshes(knight, family.primaryColor, family.auraColor, 0.25));
+        hitFlashMeshes.push(...tintMeshes(knight, family.primaryColor, family.auraColor, 0.25, ownedMats));
         bodyPivot.add(knight);
       } else {
         const hull = new THREE.Mesh(addGeo(new THREE.BoxGeometry(1.1, 1.9, 0.72)), bodyMat);
@@ -199,7 +209,7 @@ export function buildMonsterVisualRig(
       // Real CC0 Phantom Spirit GLB + floating crescent shroud rings
       const spirit = normalizeGroupToHeight(assets.phantomSpirit, targetH);
       if (spirit) {
-        hitFlashMeshes.push(...tintMeshes(spirit, family.primaryColor, family.auraColor, 0.42));
+        hitFlashMeshes.push(...tintMeshes(spirit, family.primaryColor, family.auraColor, 0.42, ownedMats));
         bodyPivot.add(spirit);
       } else {
         const cloak = new THREE.Mesh(addGeo(new THREE.ConeGeometry(0.62, 1.85, 8)), bodyMat);
@@ -248,7 +258,7 @@ export function buildMonsterVisualRig(
       const botSrc = isTrainingDummy ? assets.automatonSentinel : assets.automatonSparring;
       const bot = normalizeGroupToHeight(botSrc, targetH);
       if (bot) {
-        hitFlashMeshes.push(...tintMeshes(bot, family.primaryColor, family.auraColor, isTrainingDummy ? 0.55 : 0.35));
+        hitFlashMeshes.push(...tintMeshes(bot, family.primaryColor, family.auraColor, isTrainingDummy ? 0.55 : 0.35, ownedMats));
         bodyPivot.add(bot);
       } else {
         const torso = new THREE.Mesh(addGeo(new THREE.BoxGeometry(1.35, 2.35, 0.85)), bodyMat);
@@ -279,7 +289,7 @@ export function buildMonsterVisualRig(
         normalizeGroupToHeight(assets.samuraiFighter, targetH) ??
         normalizeGroupToHeight(assets.tacticalFighter, targetH);
       if (baseRig) {
-        hitFlashMeshes.push(...tintMeshes(baseRig, family.primaryColor, family.auraColor, 0.48));
+        hitFlashMeshes.push(...tintMeshes(baseRig, family.primaryColor, family.auraColor, 0.48, ownedMats));
         bodyPivot.add(baseRig);
       } else {
         const suit = new THREE.Mesh(addGeo(new THREE.CapsuleGeometry(0.36, 1.1, 4, 8)), bodyMat);
@@ -304,7 +314,7 @@ export function buildMonsterVisualRig(
         normalizeGroupToHeight(assets.automatonSparring, targetH) ??
         normalizeGroupToHeight(assets.guardianKnight, targetH);
       if (titanBase) {
-        hitFlashMeshes.push(...tintMeshes(titanBase, family.primaryColor, family.auraColor, 0.45));
+        hitFlashMeshes.push(...tintMeshes(titanBase, family.primaryColor, family.auraColor, 0.45, ownedMats));
         bodyPivot.add(titanBase);
       } else {
         const colossus = new THREE.Mesh(addGeo(new THREE.BoxGeometry(1.6, 2.9, 1.0)), bodyMat);

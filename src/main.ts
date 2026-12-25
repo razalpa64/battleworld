@@ -1,17 +1,26 @@
+import { RESOLUTION_SCALE_OPTIONS } from './engine/dynamicResolution';
 import { worldToScreen } from './engine/mapRenderer';
 import { MissionCompletionSummary } from './engine/missions';
 import { LANDMARKS, SERVICE_STATIONS } from './engine/worldData';
 import { ApexGame, AppScreen, HudSnapshot } from './game/ApexGame';
+import { BenchmarkReport } from './game/performanceBenchmark';
 import { computeCareerLevel, createDefaultVehicleCustom, SaveData } from './game/saveSystem';
 import {
+  AntiAliasingMode,
   detectMobileLayoutInfo,
   GameSettings,
   GraphicsPreset,
+  PostProcessingMode,
+  ReflectionsMode,
+  ResolutionScaleOption,
+  ShadowQuality,
+  TextureQualityLevel,
   TouchButtonScale,
   TouchControlsMode,
   TouchLayoutMode,
   TouchOpacity,
   TouchSteeringMode,
+  VegetationDensityLevel,
 } from './game/settings';
 
 const DESKTOP_TIPS = [
@@ -73,6 +82,21 @@ class BattleworldApp {
   private lastHud: HudSnapshot | null = null;
   private selectedEventHighlight: string | undefined = undefined;
   private currentSave!: SaveData;
+  private benchmarkState: {
+    running: boolean;
+    stageTitle: string;
+    stageIndex: number;
+    totalStages: number;
+    progress01: number;
+    lastReport: BenchmarkReport | null;
+  } = {
+    running: false,
+    stageTitle: 'Idle',
+    stageIndex: 0,
+    totalStages: 4,
+    progress01: 0,
+    lastReport: null,
+  };
 
   constructor() {
     this.applyInitialDeviceClasses();
@@ -552,6 +576,17 @@ class BattleworldApp {
           this.renderMenuProfile();
           this.updateWalletDisplays();
         },
+        onBenchmarkUpdate: (state) => {
+          this.benchmarkState = state;
+          if (this.settingsTab === 'graphics' && !this.el('settings-overlay').classList.contains('hidden')) {
+            this.refreshBenchmarkDom();
+          }
+        },
+      });
+
+      window.addEventListener('pagehide', () => {
+        this.stopLoadingTips();
+        this.game?.dispose();
       });
 
       await this.game.init();
@@ -1789,75 +1824,151 @@ class BattleworldApp {
     };
 
     if (this.settingsTab === 'graphics') {
-      const presets: GraphicsPreset[] = ['low', 'medium', 'high', 'ultra'];
+      const presets: { id: GraphicsPreset; label: string }[] = [
+        { id: 'auto', label: 'AUTO' },
+        { id: 'minimum', label: 'MINIMUM' },
+        { id: 'low', label: 'LOW' },
+        { id: 'medium', label: 'BALANCED' },
+        { id: 'high', label: 'HIGH' },
+        { id: 'ultra', label: 'ULTRA' },
+      ];
+      const hw = this.game.getHardwareProfile();
+      const activeCfg = this.game.activeGraphicsConfig;
       body.innerHTML = `
+        <div class="hw-profile-banner">
+          <div class="hw-title">Detected Hardware: ${hw.summary}</div>
+          <div class="hw-meta">
+            GPU: ${hw.gpuRenderer} · ${hw.cores} CPU cores${hw.deviceMemoryGB ? ` · ~${hw.deviceMemoryGB} GB RAM` : ''} · Resolved Active Preset: <b>${activeCfg.preset.toUpperCase()}</b> · Startup: <b>${this.game.startupLoadMs} ms (real)</b>
+          </div>
+        </div>
+
         <div class="setting-row">
           <div class="setting-label">
             <span class="setting-name">Graphics Quality Preset</span>
-            <span class="setting-desc">Adjusts shadows, draw distance, traffic, vegetation &amp; effects</span>
+            <span class="setting-desc">Auto starts safely matched to your GPU &amp; laptop; choose Minimum/Low for maximum stability</span>
           </div>
-          <div class="setting-control">
+          <div class="setting-control" style="flex-wrap:wrap;">
             ${presets
               .map(
-                (p) => `<button class="seg-btn ${s.graphicsPreset === p ? 'active' : ''}" data-preset="${p}">${p.toUpperCase()}</button>`
+                (p) => `<button class="seg-btn ${s.graphicsPreset === p.id ? 'active' : ''}" data-preset="${p.id}">${p.label}</button>`
               )
               .join('')}
           </div>
         </div>
+
         <div class="setting-row">
           <div class="setting-label">
-            <span class="setting-name">Dynamic Adaptive Quality</span>
-            <span class="setting-desc">Automatically scales resolution under sustained FPS drops with hysteresis</span>
+            <span class="setting-name">Built-In Local Performance Benchmark</span>
+            <span class="setting-desc">Measures real FPS, P95 frame times &amp; consistency locally across 4 scenarios (cancellable, zero telemetry sent)</span>
           </div>
           <div class="setting-control">
-            <button id="set-adaptive" class="seg-btn ${s.adaptiveQuality ? 'active' : ''}">${s.adaptiveQuality ? 'ENABLED' : 'OFF'}</button>
+            <button id="btn-bench-toggle" class="bw-btn ${this.benchmarkState.running ? 'crimson' : 'primary'}">
+              ${this.benchmarkState.running ? 'Cancel Benchmark' : 'Run Benchmark'}
+            </button>
           </div>
         </div>
+        <div class="benchmark-box" id="bench-box"></div>
+
         <div class="setting-row">
           <div class="setting-label">
-            <span class="setting-name">Render Resolution Scale</span>
-            <span class="setting-desc">Lower for higher FPS on modest GPUs, higher for sharper visuals</span>
+            <span class="setting-name">Dynamic Resolution Scaling (DRS)</span>
+            <span class="setting-desc">Smoothly scales internal canvas resolution under frame pressure with hysteresis</span>
           </div>
           <div class="setting-control">
-            <input id="set-res-scale" type="range" min="0.55" max="1.25" step="0.05" value="${s.resolutionScale}" />
+            <button id="set-adaptive" class="seg-btn ${s.adaptiveQuality ? 'active' : ''}">${s.adaptiveQuality ? 'DRS ON' : 'OFF'}</button>
+            <button id="set-autoprotect" class="seg-btn ${s.autoPerformanceProtection ? 'active' : ''}" style="margin-left:6px;">${s.autoPerformanceProtection ? 'AUTO-GUARD ON' : 'AUTO-GUARD OFF'}</button>
+            <button id="set-lowpower" class="seg-btn ${s.lowPowerMode ? 'active' : ''}" style="margin-left:6px;">${s.lowPowerMode ? 'LOW POWER 30FPS' : 'NORMAL POWER'}</button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-label">
+            <span class="setting-name">Resolution Scale (Auto / 50%–100%)</span>
+            <span class="setting-desc">Fixed render resolution scale or Auto managed by Dynamic Resolution Scaling</span>
+          </div>
+          <div class="setting-control" style="flex-wrap:wrap;">
+            ${RESOLUTION_SCALE_OPTIONS.map(
+              (opt) =>
+                `<button class="seg-btn ${s.resolutionScaleOption === opt.value ? 'active' : ''}" data-resopt="${opt.value}">${opt.label}</button>`
+            ).join('')}
+            <input id="set-res-scale" type="range" min="0.5" max="1.15" step="0.05" value="${s.resolutionScale}" style="margin-left:8px;" />
             <span id="val-res-scale" class="setting-val">${Math.round(s.resolutionScale * 100)}%</span>
           </div>
         </div>
+
         <div class="setting-row">
           <div class="setting-label">
-            <span class="setting-name">Shadow Quality</span>
-            <span class="setting-desc">Dynamic sun shadow maps for vehicles, buildings &amp; trees</span>
+            <span class="setting-name">Texture Quality &amp; Anti-Aliasing</span>
+            <span class="setting-desc">Controls GPU texture resolution budget &amp; edge smoothing</span>
           </div>
-          <div class="setting-control">
-            <select id="set-shadows">
-              <option value="off" ${s.shadowQuality === 'off' ? 'selected' : ''}>Off</option>
-              <option value="low" ${s.shadowQuality === 'low' ? 'selected' : ''}>Low (512)</option>
-              <option value="medium" ${s.shadowQuality === 'medium' ? 'selected' : ''}>Medium (1024)</option>
-              <option value="high" ${s.shadowQuality === 'high' ? 'selected' : ''}>High (2048)</option>
+          <div class="setting-control" style="flex-wrap:wrap;">
+            <select id="set-texq">
+              <option value="low" ${s.textureQuality === 'low' ? 'selected' : ''}>Textures: Low (256px)</option>
+              <option value="medium" ${s.textureQuality === 'medium' ? 'selected' : ''}>Textures: Med (512px)</option>
+              <option value="high" ${s.textureQuality === 'high' ? 'selected' : ''}>Textures: High (1K)</option>
+            </select>
+            <select id="set-aa" style="margin-left:8px;">
+              <option value="off" ${s.antiAliasingMode === 'off' ? 'selected' : ''}>AA: Off</option>
+              <option value="fxaa" ${s.antiAliasingMode === 'fxaa' ? 'selected' : ''}>AA: FXAA</option>
+              <option value="msaa" ${s.antiAliasingMode === 'msaa' ? 'selected' : ''}>AA: MSAA (GPU)</option>
             </select>
           </div>
         </div>
+
         <div class="setting-row">
           <div class="setting-label">
-            <span class="setting-name">View Distance &amp; Traffic Density</span>
-            <span class="setting-desc">Controls streaming radius and active city traffic volume</span>
+            <span class="setting-name">Shadows, Post-Processing &amp; Reflections</span>
+            <span class="setting-desc">Turn off shadows, post-FX, or reflections to eliminate GPU stalls on laptops</span>
           </div>
-          <div class="setting-control">
-            <span style="font-size:11px;color:var(--text-muted);">Dist</span>
-            <input id="set-viewdist" type="range" min="0.6" max="1.25" step="0.05" value="${s.viewDistanceScale}" />
+          <div class="setting-control" style="flex-wrap:wrap;">
+            <select id="set-shadows">
+              <option value="off" ${s.shadowQuality === 'off' ? 'selected' : ''}>Shadows: Off</option>
+              <option value="low" ${s.shadowQuality === 'low' ? 'selected' : ''}>Shadows: Low (512)</option>
+              <option value="medium" ${s.shadowQuality === 'medium' ? 'selected' : ''}>Shadows: Med (1024)</option>
+              <option value="high" ${s.shadowQuality === 'high' ? 'selected' : ''}>Shadows: High (1536)</option>
+              <option value="ultra" ${s.shadowQuality === 'ultra' ? 'selected' : ''}>Shadows: Ultra (2048)</option>
+            </select>
+            <select id="set-post" style="margin-left:6px;">
+              <option value="off" ${s.postProcessingMode === 'off' ? 'selected' : ''}>Post-FX: Off</option>
+              <option value="low" ${s.postProcessingMode === 'low' ? 'selected' : ''}>Post-FX: Low</option>
+              <option value="high" ${s.postProcessingMode === 'high' ? 'selected' : ''}>Post-FX: High</option>
+            </select>
+            <select id="set-refl" style="margin-left:6px;">
+              <option value="off" ${s.reflectionsMode === 'off' ? 'selected' : ''}>Reflections: Off</option>
+              <option value="low" ${s.reflectionsMode === 'low' ? 'selected' : ''}>Reflections: Low</option>
+              <option value="high" ${s.reflectionsMode === 'high' ? 'selected' : ''}>Reflections: High</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-label">
+            <span class="setting-name">View Distance, Foliage &amp; NPC / Traffic Density</span>
+            <span class="setting-desc">Controls chunk streaming radius, grass/tree LOD &amp; active city crowd/traffic</span>
+          </div>
+          <div class="setting-control" style="flex-wrap:wrap;">
+            <select id="set-vegdens">
+              <option value="off" ${s.vegetationDensity === 'off' ? 'selected' : ''}>Foliage: Off</option>
+              <option value="low" ${s.vegetationDensity === 'low' ? 'selected' : ''}>Foliage: Low</option>
+              <option value="medium" ${s.vegetationDensity === 'medium' ? 'selected' : ''}>Foliage: Med</option>
+              <option value="high" ${s.vegetationDensity === 'high' ? 'selected' : ''}>Foliage: High</option>
+            </select>
+            <span style="font-size:11px;color:var(--text-muted);margin-left:6px;">Dist</span>
+            <input id="set-viewdist" type="range" min="0.5" max="1.2" step="0.05" value="${s.viewDistanceScale}" />
             <span id="val-viewdist" class="setting-val">${Math.round(s.viewDistanceScale * 100)}%</span>
-            <span style="font-size:11px;color:var(--text-muted);margin-left:8px;">Traffic</span>
-            <input id="set-traffic" type="range" min="0.3" max="1.25" step="0.05" value="${s.trafficDensityScale}" />
+            <span style="font-size:11px;color:var(--text-muted);margin-left:6px;">NPC/Traffic</span>
+            <input id="set-traffic" type="range" min="0.25" max="1.2" step="0.05" value="${s.trafficDensityScale}" />
             <span id="val-traffic" class="setting-val">${Math.round(s.trafficDensityScale * 100)}%</span>
           </div>
         </div>
+
         <div class="setting-row">
           <div class="setting-label">
-            <span class="setting-name">Effects Quality &amp; Frame Cap</span>
-            <span class="setting-desc">Particles, rain spray, tire smoke, and optional FPS limiter</span>
+            <span class="setting-name">Effects Quality &amp; Frame Rate Cap</span>
+            <span class="setting-desc">Particles, anime VFX budget, rain spray, tire smoke, and optional FPS limiter</span>
           </div>
           <div class="setting-control">
-            <input id="set-fx" type="range" min="0.25" max="1.0" step="0.05" value="${s.effectsQuality}" />
+            <input id="set-fx" type="range" min="0.2" max="1.0" step="0.05" value="${s.effectsQuality}" />
             <span id="val-fx" class="setting-val">${Math.round(s.effectsQuality * 100)}%</span>
             <select id="set-fpscap" style="margin-left:8px;">
               <option value="0" ${s.frameRateLimit === 0 ? 'selected' : ''}>Uncapped</option>
@@ -1867,10 +1978,11 @@ class BattleworldApp {
             </select>
           </div>
         </div>
+
         <div class="setting-row">
           <div class="setting-label">
-            <span class="setting-name">AAA Rendering Pipeline</span>
-            <span class="setting-desc">Photorealistic shaders, lighting, water simulation &amp; post-processing</span>
+            <span class="setting-name">AAA Rendering Pipeline (High/Ultra Recommended)</span>
+            <span class="setting-desc">Photorealistic shaders, CSM shadows, water ripple simulation &amp; post-processing</span>
           </div>
           <div class="setting-control aaa-toggle-grid">
             <button class="seg-btn ${s.csmShadowsEnabled ? 'active' : ''}" data-aaa="csmShadowsEnabled">CSM Shadows</button>
@@ -1896,8 +2008,8 @@ class BattleworldApp {
         </div>
         <div class="setting-row">
           <div class="setting-label">
-            <span class="setting-name">Live Telemetry Overlay [F3]</span>
-            <span class="setting-desc">Display unfaked FPS, frame ms, draw calls, triangles, AAA shaders &amp; photoscanned assets</span>
+            <span class="setting-name">Developer Performance Dashboard [F3]</span>
+            <span class="setting-desc">Honest real FPS/P95/draw calls/CPU ms separated from estimated GPU VRAM &amp; hardware profile</span>
           </div>
           <div class="setting-control">
             <button id="set-debug" class="seg-btn ${s.showDebugOverlay ? 'active' : ''}">${s.showDebugOverlay ? 'VISIBLE' : 'HIDDEN'}</button>
@@ -1905,11 +2017,32 @@ class BattleworldApp {
         </div>
       `;
 
+      this.refreshBenchmarkDom();
+
       body.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach((b) => {
         b.addEventListener('click', () => {
           this.game.selectGraphicsPreset(b.dataset.preset as GraphicsPreset);
           this.renderSettings();
         });
+      });
+      body.querySelectorAll<HTMLButtonElement>('[data-resopt]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const opt = b.dataset.resopt as ResolutionScaleOption;
+          const def = RESOLUTION_SCALE_OPTIONS.find((o) => o.value === opt);
+          update({
+            resolutionScaleOption: opt,
+            resolutionScale: def?.scale ?? s.resolutionScale,
+          });
+          this.renderSettings();
+        });
+      });
+      this.el('btn-bench-toggle').addEventListener('click', () => {
+        if (this.benchmarkState.running) {
+          this.game.cancelPerformanceBenchmark();
+        } else {
+          this.game.startPerformanceBenchmark();
+        }
+        this.renderSettings();
       });
       const aaaKeys: (keyof Pick<
         GameSettings,
@@ -1948,11 +2081,35 @@ class BattleworldApp {
         update({ adaptiveQuality: !s.adaptiveQuality });
         this.renderSettings();
       });
+      this.el('set-autoprotect').addEventListener('click', () => {
+        update({ autoPerformanceProtection: !s.autoPerformanceProtection });
+        this.renderSettings();
+      });
+      this.el('set-lowpower').addEventListener('click', () => {
+        update({ lowPowerMode: !s.lowPowerMode });
+        this.renderSettings();
+      });
       this.bindRange('set-res-scale', 'val-res-scale', (v) => Math.round(v * 100) + '%', (v) =>
         update({ resolutionScale: v })
       );
+      this.el<HTMLSelectElement>('set-texq').addEventListener('change', (e) => {
+        update({ textureQuality: (e.target as HTMLSelectElement).value as TextureQualityLevel });
+      });
+      this.el<HTMLSelectElement>('set-aa').addEventListener('change', (e) => {
+        const aaVal = (e.target as HTMLSelectElement).value as AntiAliasingMode;
+        update({ antiAliasingMode: aaVal, antiAliasing: aaVal });
+      });
       this.el<HTMLSelectElement>('set-shadows').addEventListener('change', (e) => {
-        update({ shadowQuality: (e.target as HTMLSelectElement).value as GameSettings['shadowQuality'] });
+        update({ shadowQuality: (e.target as HTMLSelectElement).value as ShadowQuality });
+      });
+      this.el<HTMLSelectElement>('set-post').addEventListener('change', (e) => {
+        update({ postProcessingMode: (e.target as HTMLSelectElement).value as PostProcessingMode });
+      });
+      this.el<HTMLSelectElement>('set-refl').addEventListener('change', (e) => {
+        update({ reflectionsMode: (e.target as HTMLSelectElement).value as ReflectionsMode });
+      });
+      this.el<HTMLSelectElement>('set-vegdens').addEventListener('change', (e) => {
+        update({ vegetationDensity: (e.target as HTMLSelectElement).value as VegetationDensityLevel });
       });
       this.bindRange('set-viewdist', 'val-viewdist', (v) => Math.round(v * 100) + '%', (v) =>
         update({ viewDistanceScale: v })
@@ -2378,6 +2535,58 @@ class BattleworldApp {
         this.renderSettings();
       });
     }
+  }
+
+  private refreshBenchmarkDom(): void {
+    const box = document.getElementById('bench-box');
+    if (!box) return;
+    const st = this.benchmarkState;
+    if (st.running) {
+      const pct = Math.round(st.progress01 * 100);
+      box.innerHTML = `
+        <div class="benchmark-head">
+          <strong>Running Scenario ${st.stageIndex + 1}/${st.totalStages}: ${st.stageTitle}</strong>
+          <span class="setting-val">${pct}%</span>
+        </div>
+        <div class="benchmark-bar-track">
+          <div class="benchmark-bar-fill" style="width:${pct}%;"></div>
+        </div>
+        <div class="benchmark-report">
+          Real browser frame-time measurement in progress (100% local, cancellable at any time).
+        </div>
+      `;
+      return;
+    }
+    if (st.lastReport) {
+      const r = st.lastReport;
+      const stageLines = r.stages
+        .map(
+          (s) =>
+            `• ${s.title}: <b>${s.avgFps} FPS</b> avg · P95 ${s.p95FrameMs.toFixed(1)} ms · ${s.maxDrawCalls} draws`
+        )
+        .join('<br/>');
+      box.innerHTML = `
+        <div class="benchmark-head">
+          <strong>Local Benchmark Report (Real Measured)</strong>
+          <button id="btn-bench-apply" class="bw-btn primary">Apply ${r.recommendedPresetLabel}</button>
+        </div>
+        <div class="benchmark-report">
+          <div>${r.summary}</div>
+          <div>Overall: <b>${r.overallAvgFps} FPS</b> avg · P95 <b>${r.overallP95FrameMs.toFixed(1)} ms</b> · Consistency <b>${r.consistencyScore}/100</b> · Startup <b>${r.startupLoadMs} ms</b></div>
+          <div style="color:#94a3b8;font-size:11px;">${stageLines}</div>
+        </div>
+      `;
+      box.querySelector<HTMLButtonElement>('#btn-bench-apply')?.addEventListener('click', () => {
+        this.game.applyBenchmarkRecommendation();
+        this.renderSettings();
+      });
+      return;
+    }
+    box.innerHTML = `
+      <div class="benchmark-report">
+        Click <b>Run Benchmark</b> to measure real FPS, P95 frame times, draw calls &amp; stability across City Roam, Dense Traffic, Forest Stream, and Anime Combat scenarios. Nothing leaves your browser.
+      </div>
+    `;
   }
 
   private bindRange(

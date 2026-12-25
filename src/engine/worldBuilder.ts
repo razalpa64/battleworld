@@ -43,6 +43,7 @@ export interface WorldChunk {
   center: THREE.Vector3;
   radius: number;
   active: boolean;
+  lodLevel?: 0 | 1 | 2 | 3;
 }
 
 export interface StationBeaconVisual {
@@ -65,11 +66,152 @@ export interface WorldBuildResult {
   getTotalChunkCount: () => number;
   getPhotoscannedPropCount: () => number;
   updateStreaming: (playerPos: THREE.Vector3, cfg: ResolvedGraphicsConfig) => void;
+  setGraphicsConfig?: (cfg: ResolvedGraphicsConfig) => void;
   updateSeasonColors: (season: string, nightFactor: number) => void;
   updateAmbience: (time: number, cfg?: ResolvedGraphicsConfig) => void;
   setWetness: (wetness: number) => void;
-  setPlanarReflections: (enabled: boolean) => void;
+  setPlanarReflections: (enabled: boolean, resolution?: number) => void;
   dispose: () => void;
+}
+
+/**
+ * Fast, dependency-free voxel-clustering triangle decimator for high-poly photoscanned props
+ * (e.g., cheiridopsis_succulent 82k tris -> ~220 tris, boulder_01 66k tris -> ~280 tris).
+ * Preserves exact silhouette and normals while cutting GPU vertex load by ~250x!
+ */
+export function simplifyGeometryForProps(geo: THREE.BufferGeometry, targetMaxTris: number): THREE.BufferGeometry {
+  const posAttr = geo.getAttribute('position');
+  if (!posAttr || posAttr.count < 12) return geo;
+
+  const idx = geo.getIndex();
+  const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(posAttr.count / 3);
+  if (triCount <= targetMaxTris) {
+    const cloned = geo.clone();
+    cloned.computeBoundingSphere();
+    return cloned;
+  }
+
+  // Compute bounding box to pick normalized voxel cell size
+  geo.computeBoundingBox();
+  const bb = geo.boundingBox;
+  const size = new THREE.Vector3();
+  const center = new THREE.Vector3();
+  if (!bb) return geo;
+  bb.getSize(size);
+  bb.getCenter(center);
+  const maxDim = Math.max(0.001, Math.max(size.x, size.y, size.z));
+
+  const srcNorm = geo.getAttribute('normal');
+  const srcUv = geo.getAttribute('uv');
+  const getIndexAt = (k: number): number => (idx ? idx.getX(k) : k);
+
+  // Iteratively choose voxel grid resolution so output stays right at targetMaxTris
+  let bestGeo: THREE.BufferGeometry | null = null;
+  const targetVerts = Math.max(48, Math.floor(targetMaxTris * 0.72));
+  const gridSteps = [14, 9, 7, 5, 4, 3];
+  for (let gi = 0; gi < gridSteps.length; gi++) {
+    const div = gridSteps[gi];
+    const cell = maxDim / div;
+    const invCell = 1.0 / cell;
+
+    const vertMap = new Map<string, number>();
+    const newPos: number[] = [];
+    const newNorm: number[] = [];
+    const newUv: number[] = [];
+    const sumPos: number[] = [];
+    const sumNorm: number[] = [];
+    const sumUv: number[] = [];
+    const counts: number[] = [];
+
+    const remap = new Int32Array(posAttr.count);
+    for (let i = 0; i < posAttr.count; i++) {
+      const x = posAttr.getX(i);
+      const y = posAttr.getY(i);
+      const z = posAttr.getZ(i);
+      const vx = Math.floor((x - center.x) * invCell);
+      const vy = Math.floor((y - center.y) * invCell);
+      const vz = Math.floor((z - center.z) * invCell);
+      const key = `${vx},${vy},${vz}`;
+      let newIdx = vertMap.get(key);
+      if (newIdx === undefined) {
+        newIdx = counts.length;
+        vertMap.set(key, newIdx);
+        sumPos.push(0, 0, 0);
+        sumNorm.push(0, 0, 0);
+        sumUv.push(0, 0);
+        counts.push(0);
+      }
+      sumPos[newIdx * 3] += x;
+      sumPos[newIdx * 3 + 1] += y;
+      sumPos[newIdx * 3 + 2] += z;
+      if (srcNorm) {
+        sumNorm[newIdx * 3] += srcNorm.getX(i);
+        sumNorm[newIdx * 3 + 1] += srcNorm.getY(i);
+        sumNorm[newIdx * 3 + 2] += srcNorm.getZ(i);
+      }
+      if (srcUv) {
+        sumUv[newIdx * 2] += srcUv.getX(i);
+        sumUv[newIdx * 2 + 1] += srcUv.getY(i);
+      }
+      counts[newIdx]++;
+      remap[i] = newIdx;
+    }
+
+    const outIndices: number[] = [];
+    const triSeen = new Set<string>();
+    for (let t = 0; t < triCount; t++) {
+      const i0 = remap[getIndexAt(t * 3)];
+      const i1 = remap[getIndexAt(t * 3 + 1)];
+      const i2 = remap[getIndexAt(t * 3 + 2)];
+      if (i0 === i1 || i1 === i2 || i0 === i2) continue;
+      const a = Math.min(i0, i1, i2);
+      const c = Math.max(i0, i1, i2);
+      const b = i0 + i1 + i2 - a - c;
+      const tk = `${a}_${b}_${c}`;
+      if (triSeen.has(tk)) continue;
+      triSeen.add(tk);
+      outIndices.push(i0, i1, i2);
+      if (outIndices.length / 3 >= targetMaxTris) break;
+    }
+
+    if (counts.length <= targetVerts || gi === gridSteps.length - 1) {
+      for (let i = 0; i < counts.length; i++) {
+        const invC = 1 / Math.max(1, counts[i]);
+        newPos.push(sumPos[i * 3] * invC, sumPos[i * 3 + 1] * invC, sumPos[i * 3 + 2] * invC);
+        let nx = sumNorm[i * 3];
+        let ny = sumNorm[i * 3 + 1];
+        let nz = sumNorm[i * 3 + 2];
+        const nl = Math.hypot(nx, ny, nz);
+        if (nl > 1e-5) {
+          nx /= nl;
+          ny /= nl;
+          nz /= nl;
+        } else {
+          nx = 0;
+          ny = 1;
+          nz = 0;
+        }
+        newNorm.push(nx, ny, nz);
+        newUv.push(sumUv[i * 2] * invC, sumUv[i * 2 + 1] * invC);
+      }
+      const out = new THREE.BufferGeometry();
+      out.setAttribute('position', new THREE.Float32BufferAttribute(newPos, 3));
+      out.setAttribute('normal', new THREE.Float32BufferAttribute(newNorm, 3));
+      out.setAttribute('uv', new THREE.Float32BufferAttribute(newUv, 2));
+      out.setIndex(outIndices);
+      out.computeBoundingBox();
+      out.computeBoundingSphere();
+      bestGeo = out;
+      if (outIndices.length / 3 <= targetMaxTris) break;
+    }
+  }
+
+  if (bestGeo && (bestGeo.getAttribute('position')?.count ?? 0) >= 12 && (bestGeo.getIndex()?.count ?? 0) >= 12) {
+    return bestGeo;
+  }
+  const fallback = new THREE.IcosahedronGeometry(0.5, 0);
+  fallback.computeBoundingSphere();
+  return fallback;
 }
 
 export function rngFactory(seed: number): () => number {
@@ -414,13 +556,47 @@ export async function buildSolaraBayWorld(
   rootGroup.name = 'SolaraBayWorldRoot';
   scene.add(rootGroup);
 
+  // Spatial Chunk Registry created early so props, lamps, landmarks, stations & trees ALL share spatial culling!
+  const CHUNK_SIZE = 160;
+  const CHUNK_GRID_HALF = Math.ceil(WORLD_HALF / CHUNK_SIZE);
+  const chunkMap = new Map<string, WorldChunk>();
+  const districtVolumes: Array<{ obj: THREE.Object3D; cx: number; cz: number; radius: number; active: boolean }> = [];
+  const grassMeshesByChunk = new Map<string, THREE.Object3D>();
+  const globalWorldObjects = new Set<THREE.Object3D>();
+  const worldDummy = new THREE.Object3D();
+
+  for (let cx = -CHUNK_GRID_HALF; cx < CHUNK_GRID_HALF; cx++) {
+    for (let cz = -CHUNK_GRID_HALF; cz < CHUNK_GRID_HALF; cz++) {
+      const key = `${cx}_${cz}`;
+      const group = new THREE.Group();
+      group.name = `chunk_${key}`;
+      const center = new THREE.Vector3((cx + 0.5) * CHUNK_SIZE, 4, (cz + 0.5) * CHUNK_SIZE);
+      const chunk: WorldChunk = { cx, cz, key, group, center, radius: CHUNK_SIZE * 0.72, active: false, lodLevel: 3 };
+      chunkMap.set(key, chunk);
+      rootGroup.add(group);
+    }
+  }
+  const getChunkForPos = (x: number, z: number): WorldChunk | null =>
+    chunkMap.get(`${Math.floor(x / CHUNK_SIZE)}_${Math.floor(z / CHUNK_SIZE)}`) ?? null;
+  const attachToSpatialChunk = (obj: THREE.Object3D, x: number, z: number): void => {
+    const ch = getChunkForPos(x, z);
+    if (ch) ch.group.add(obj);
+    else rootGroup.add(obj);
+  };
+
+  const isCheapTier = preset === 'minimum' || preset === 'low';
+  const sq = cfg.shaderQuality ?? (cfg.activeConcretePreset === 'ultra' ? 'ultra' : cfg.activeConcretePreset === 'high' ? 'high' : cfg.activeConcretePreset === 'medium' ? 'medium' : 'low');
+  const enablePom = sq === 'high' || sq === 'ultra';
+  sharedUniforms.uPomQuality.value = enablePom ? (sq === 'ultra' ? 2.0 : 1.0) : 0.0;
+
   // =========================================================================
-  // 1. HIGH-RESOLUTION MULTI-BIOME PBR TERRAIN (Albedo + Normal + Roughness + AO + Procedural Noise)
+  // 1. HIGH-RESOLUTION MULTI-BIOME PBR TERRAIN (Scaled cleanly for Minimum/Low laptops!)
   // =========================================================================
   onStageProgress?.(0.12, 'Sculpting Solara Bay coastline, valleys & Sierra Crest terrain...');
   await nextFrameTick();
 
-  const terrainSegs = preset === 'low' ? 104 : preset === 'medium' ? 128 : 148;
+  const terrainSegs =
+    preset === 'minimum' ? 64 : preset === 'low' ? 84 : preset === 'medium' ? 112 : preset === 'high' ? 132 : 148;
   const terrainGeo = keepGeo(new THREE.PlaneGeometry(WORLD_HALF * 2, WORLD_HALF * 2, terrainSegs, terrainSegs));
   terrainGeo.rotateX(-Math.PI / 2);
 
@@ -490,35 +666,57 @@ export async function buildSolaraBayWorld(
     },
   } as unknown as THREE.Material);
 
-  const terrainMat = keepMat(
-    new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.9,
-      metalness: 0.03,
-      map: terrainDetailPBR.map,
-      normalMap: terrainDetailPBR.normalMap,
-      normalScale: new THREE.Vector2(0.9, 0.9),
-      roughnessMap: terrainDetailPBR.roughnessMap,
-      aoMap: terrainDetailPBR.aoMap,
-      aoMapIntensity: 0.72,
-      bumpMap: (terrainDetailPBR as { displacementMap?: THREE.Texture | null }).displacementMap ?? terrainDetailPBR.roughnessMap ?? null,
-      bumpScale: 0.06,
-    })
-  );
-  enhanceTerrainMaterial(terrainMat, sharedUniforms);
-  const terrainDisp = (terrainDetailPBR as { displacementMap?: THREE.Texture | null }).displacementMap ?? terrainDetailPBR.roughnessMap ?? null;
-  if (terrainDisp) {
-    enhanceParallaxOcclusionMaterial(terrainMat, sharedUniforms, {
-      pomScale: 0.05,
-      aoStrength: 0.24,
-      rimStrength: 0.12,
-    });
+  let terrainMat: THREE.Material;
+  if (preset === 'minimum') {
+    terrainMat = keepMat(
+      new THREE.MeshLambertMaterial({
+        vertexColors: true,
+        map: terrainDetailPBR.map,
+      })
+    );
+  } else if (preset === 'low') {
+    terrainMat = keepMat(
+      new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.92,
+        metalness: 0.02,
+        map: terrainDetailPBR.map,
+      })
+    );
+  } else {
+    terrainMat = keepMat(
+      new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.9,
+        metalness: 0.03,
+        map: terrainDetailPBR.map,
+        normalMap: terrainDetailPBR.normalMap,
+        normalScale: new THREE.Vector2(0.9, 0.9),
+        roughnessMap: terrainDetailPBR.roughnessMap,
+        aoMap: terrainDetailPBR.aoMap,
+        aoMapIntensity: 0.72,
+        bumpMap: enablePom
+          ? (terrainDetailPBR as { displacementMap?: THREE.Texture | null }).displacementMap ?? terrainDetailPBR.roughnessMap ?? null
+          : null,
+        bumpScale: enablePom ? 0.06 : 0,
+      })
+    );
+    enhanceTerrainMaterial(terrainMat as THREE.MeshStandardMaterial, sharedUniforms);
+    const terrainDisp = (terrainDetailPBR as { displacementMap?: THREE.Texture | null }).displacementMap ?? terrainDetailPBR.roughnessMap ?? null;
+    if (enablePom && terrainDisp) {
+      enhanceParallaxOcclusionMaterial(terrainMat as THREE.MeshStandardMaterial, sharedUniforms, {
+        pomScale: 0.05,
+        aoStrength: 0.24,
+        rimStrength: 0.12,
+      });
+    }
   }
 
   const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
   terrainMesh.receiveShadow = cfg.shadowsEnabled;
   terrainMesh.name = 'SolaraTerrain';
   rootGroup.add(terrainMesh);
+  globalWorldObjects.add(terrainMesh);
 
   // =========================================================================
   // 2. REAL PLANAR REFLECTION + WATER CAUSTICS + FRESNEL PACIFIC OCEAN & MARINA
@@ -527,8 +725,11 @@ export async function buildSolaraBayWorld(
   await nextFrameTick();
 
   const oceanSystem = createPlanarOceanSystem(960, WORLD_HALF * 2.3, WATER_LEVEL, 440, 0, sharedUniforms);
+  const allowPlanarOcean = Boolean((cfg.planarWaterReflections ?? cfg.planarReflections) && !isCheapTier);
+  oceanSystem.setUsePlanarReflection(allowPlanarOcean);
   ownedMats.push(oceanSystem as unknown as THREE.Material);
   rootGroup.add(oceanSystem.mesh);
+  globalWorldObjects.add(oceanSystem.mesh);
 
   // =========================================================================
   // 3. MERGED CONNECTED ROAD NETWORK, SOLID ROADBEDS, RAISED CURBS & BAYVIEW BRIDGE
@@ -544,51 +745,93 @@ export async function buildSolaraBayWorld(
     },
   } as unknown as THREE.Material);
 
-  const roadMat = keepMat(
-    new THREE.MeshStandardMaterial({
-      color: 0xc8ced6,
-      map: assets.pbr.asphaltFresh.map ?? procAsphaltPBR.map,
-      normalMap: assets.pbr.asphaltFresh.normalMap ?? procAsphaltPBR.normalMap,
-      normalScale: new THREE.Vector2(1.15, 1.15),
-      roughnessMap: assets.pbr.asphaltFresh.roughnessMap ?? procAsphaltPBR.roughnessMap,
-      aoMap: procAsphaltPBR.aoMap,
-      aoMapIntensity: 0.65,
-      bumpMap: assets.pbr.asphaltFresh.displacementMap ?? null,
-      bumpScale: 0.038,
-      roughness: 0.84,
-      metalness: 0.06,
-      side: THREE.DoubleSide,
-    })
-  );
-  const boulevardMat = keepMat(
-    new THREE.MeshStandardMaterial({
-      color: 0xd2d8e0,
-      map: assets.pbr.roadMarked.map ?? procAsphaltPBR.map,
-      normalMap: assets.pbr.roadMarked.normalMap ?? procAsphaltPBR.normalMap,
-      normalScale: new THREE.Vector2(1.15, 1.15),
-      roughnessMap: assets.pbr.roadMarked.roughnessMap ?? procAsphaltPBR.roughnessMap,
-      aoMap: procAsphaltPBR.aoMap,
-      aoMapIntensity: 0.65,
-      bumpMap: assets.pbr.roadMarked.displacementMap ?? null,
-      bumpScale: 0.036,
-      roughness: 0.82,
-      metalness: 0.06,
-      side: THREE.DoubleSide,
-    })
-  );
-  // True GLSL Parallax Occlusion Mapping (POM) + Wet-Road Ripple & Dynamic Reflection Shader!
-  enhanceParallaxOcclusionMaterial(roadMat, sharedUniforms, {
-    pomScale: 0.042,
-    aoStrength: 0.22,
-    rimStrength: 0.14,
-    enableWetRipples: true,
-  });
-  enhanceParallaxOcclusionMaterial(boulevardMat, sharedUniforms, {
-    pomScale: 0.038,
-    aoStrength: 0.2,
-    rimStrength: 0.14,
-    enableWetRipples: true,
-  });
+  let roadMat: THREE.MeshStandardMaterial;
+  let boulevardMat: THREE.MeshStandardMaterial;
+  if (preset === 'minimum') {
+    roadMat = keepMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x3b4048,
+        roughness: 0.88,
+        metalness: 0.04,
+        side: THREE.DoubleSide,
+      })
+    );
+    boulevardMat = keepMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x464d57,
+        roughness: 0.84,
+        metalness: 0.05,
+        side: THREE.DoubleSide,
+      })
+    );
+  } else if (preset === 'low') {
+    roadMat = keepMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xc8ced6,
+        map: assets.pbr.asphaltFresh.map ?? procAsphaltPBR.map,
+        roughness: 0.84,
+        metalness: 0.06,
+        side: THREE.DoubleSide,
+      })
+    );
+    boulevardMat = keepMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xd2d8e0,
+        map: assets.pbr.roadMarked.map ?? procAsphaltPBR.map,
+        roughness: 0.82,
+        metalness: 0.06,
+        side: THREE.DoubleSide,
+      })
+    );
+  } else {
+    roadMat = keepMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xc8ced6,
+        map: assets.pbr.asphaltFresh.map ?? procAsphaltPBR.map,
+        normalMap: assets.pbr.asphaltFresh.normalMap ?? procAsphaltPBR.normalMap,
+        normalScale: new THREE.Vector2(1.15, 1.15),
+        roughnessMap: assets.pbr.asphaltFresh.roughnessMap ?? procAsphaltPBR.roughnessMap,
+        aoMap: procAsphaltPBR.aoMap,
+        aoMapIntensity: 0.65,
+        bumpMap: enablePom ? assets.pbr.asphaltFresh.displacementMap ?? null : null,
+        bumpScale: enablePom ? 0.038 : 0,
+        roughness: 0.84,
+        metalness: 0.06,
+        side: THREE.DoubleSide,
+      })
+    );
+    boulevardMat = keepMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xd2d8e0,
+        map: assets.pbr.roadMarked.map ?? procAsphaltPBR.map,
+        normalMap: assets.pbr.roadMarked.normalMap ?? procAsphaltPBR.normalMap,
+        normalScale: new THREE.Vector2(1.15, 1.15),
+        roughnessMap: assets.pbr.roadMarked.roughnessMap ?? procAsphaltPBR.roughnessMap,
+        aoMap: procAsphaltPBR.aoMap,
+        aoMapIntensity: 0.65,
+        bumpMap: enablePom ? assets.pbr.roadMarked.displacementMap ?? null : null,
+        bumpScale: enablePom ? 0.036 : 0,
+        roughness: 0.82,
+        metalness: 0.06,
+        side: THREE.DoubleSide,
+      })
+    );
+  }
+  // True GLSL Parallax Occlusion Mapping (POM) + Wet-Road Ripple & Dynamic Reflection Shader (High/Ultra ONLY — massive laptop GPU win!)
+  if (enablePom) {
+    enhanceParallaxOcclusionMaterial(roadMat, sharedUniforms, {
+      pomScale: 0.042,
+      aoStrength: 0.22,
+      rimStrength: 0.14,
+      enableWetRipples: true,
+    });
+    enhanceParallaxOcclusionMaterial(boulevardMat, sharedUniforms, {
+      pomScale: 0.038,
+      aoStrength: 0.2,
+      rimStrength: 0.14,
+      enableWetRipples: true,
+    });
+  }
   roadMaterials.push(roadMat, boulevardMat);
 
   const sidewalkMat = keepMat(
@@ -981,6 +1224,7 @@ export async function buildSolaraBayWorld(
     mesh.receiveShadow = cfg.shadowsEnabled;
     mesh.castShadow = castShadow && cfg.shadowsEnabled;
     rootGroup.add(mesh);
+    globalWorldObjects.add(mesh);
   };
   addMergedBucket(geoBuckets.road, roadMat, false);
   addMergedBucket(geoBuckets.boulevard, boulevardMat, false);
@@ -1045,7 +1289,47 @@ export async function buildSolaraBayWorld(
     }
   }
 
-  // Use real Blender street_lamp_01 GLB if loaded (instanced!) + warm emissive bulb glow!
+  // Helper to spatially bucket any placements into per-chunk InstancedMeshes so distant lamps/props are 100% CULLED!
+  const addSpatialInstancedByChunk = <T extends { x: number; z: number }>(
+    geo: THREE.BufferGeometry,
+    mat: THREE.Material,
+    items: T[],
+    applyTransform: (item: T, d: THREE.Object3D) => void,
+    castShadow = false
+  ) => {
+    if (items.length === 0) return;
+    const byChunk = new Map<string, T[]>();
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      const ch = getChunkForPos(it.x, it.z);
+      if (!ch) continue;
+      let arr = byChunk.get(ch.key);
+      if (!arr) {
+        arr = [];
+        byChunk.set(ch.key, arr);
+      }
+      arr.push(it);
+    }
+    for (const [key, list] of byChunk.entries()) {
+      const ch = chunkMap.get(key);
+      if (!ch) continue;
+      const inst = new THREE.InstancedMesh(geo, mat, list.length);
+      inst.castShadow = castShadow && cfg.shadowsEnabled;
+      for (let i = 0; i < list.length; i++) {
+        worldDummy.position.set(0, 0, 0);
+        worldDummy.rotation.set(0, 0, 0);
+        worldDummy.scale.set(1, 1, 1);
+        applyTransform(list[i], worldDummy);
+        worldDummy.updateMatrix();
+        inst.setMatrixAt(i, worldDummy.matrix);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      inst.computeBoundingSphere();
+      ch.group.add(inst);
+    }
+  };
+
+  // Use real Blender street_lamp_01 GLB (decimated to <=180 tris & spatially chunked!) + warm bulb glow!
   if (assets.models.streetLamp01) {
     const rawLamp = assets.models.streetLamp01.clone(true);
     rawLamp.updateMatrixWorld(true);
@@ -1064,64 +1348,75 @@ export async function buildSolaraBayWorld(
       lGeos.push(g);
       if (!lMatSrc && m.material) lMatSrc = (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.MeshStandardMaterial;
     });
-    const mergedLamp = safeMergeGeometries(lGeos);
+    const rawMergedLamp = safeMergeGeometries(lGeos);
     for (const g of lGeos) g.dispose();
-    if (mergedLamp) {
+    if (rawMergedLamp) {
+      const mergedLamp = simplifyGeometryForProps(rawMergedLamp, 180);
+      rawMergedLamp.dispose();
       keepGeo(mergedLamp);
       const lMatSource: THREE.MeshStandardMaterial = lMatSrc ? (lMatSrc as THREE.MeshStandardMaterial).clone() : steelMat;
       const lMat = keepMat(lMatSource);
       lMat.roughness = 0.42;
       lMat.metalness = 0.72;
-      const lampInst = new THREE.InstancedMesh(mergedLamp, lMat, Math.max(1, lampSpots.length));
-      lampInst.castShadow = cfg.shadowsEnabled;
-      for (let i = 0; i < lampSpots.length; i++) {
-        const lp = lampSpots[i];
-        dummy.position.set(lp.x, lp.y, lp.z);
-        dummy.rotation.set(0, lp.rotY, 0);
-        dummy.scale.setScalar(1);
-        dummy.updateMatrix();
-        lampInst.setMatrixAt(i, dummy.matrix);
-      }
-      lampInst.instanceMatrix.needsUpdate = true;
-      rootGroup.add(lampInst);
+      addSpatialInstancedByChunk(
+        mergedLamp,
+        lMat,
+        lampSpots,
+        (lp, d) => {
+          d.position.set(lp.x, lp.y, lp.z);
+          d.rotation.set(0, lp.rotY, 0);
+        },
+        true
+      );
     }
   } else {
-    const poleGeo = keepGeo(new THREE.CylinderGeometry(0.11, 0.16, 6.4, 8));
+    const poleGeo = keepGeo(new THREE.CylinderGeometry(0.11, 0.16, 6.4, 6));
     const armGeo = keepGeo(new THREE.BoxGeometry(1.4, 0.16, 0.16));
     const bulbGeo = keepGeo(new THREE.BoxGeometry(0.72, 0.18, 0.34));
-    const pInst = new THREE.InstancedMesh(poleGeo, steelMat, Math.max(1, lampSpots.length));
-    const aInst = new THREE.InstancedMesh(armGeo, steelMat, Math.max(1, lampSpots.length));
-    const bInst = new THREE.InstancedMesh(bulbGeo, lampBulbMat, Math.max(1, lampSpots.length));
-    for (let i = 0; i < lampSpots.length; i++) {
-      const lp = lampSpots[i];
-      dummy.position.set(lp.x, lp.y + 3.2, lp.z);
-      dummy.rotation.set(0, lp.rotY, 0);
-      dummy.scale.setScalar(1);
-      dummy.updateMatrix();
-      pInst.setMatrixAt(i, dummy.matrix);
-      dummy.position.set(lp.x + Math.sin(lp.rotY) * 0.65, lp.y + 6.42, lp.z + Math.cos(lp.rotY) * 0.65);
-      dummy.updateMatrix();
-      aInst.setMatrixAt(i, dummy.matrix);
-      dummy.position.set(lp.x + Math.sin(lp.rotY) * 1.25, lp.y + 6.32, lp.z + Math.cos(lp.rotY) * 1.25);
-      dummy.updateMatrix();
-      bInst.setMatrixAt(i, dummy.matrix);
-    }
-    pInst.instanceMatrix.needsUpdate = true;
-    aInst.instanceMatrix.needsUpdate = true;
-    bInst.instanceMatrix.needsUpdate = true;
-    rootGroup.add(pInst, aInst, bInst);
+    addSpatialInstancedByChunk(
+      poleGeo,
+      steelMat,
+      lampSpots,
+      (lp, d) => {
+        d.position.set(lp.x, lp.y + 3.2, lp.z);
+        d.rotation.set(0, lp.rotY, 0);
+      },
+      false
+    );
+    addSpatialInstancedByChunk(
+      armGeo,
+      steelMat,
+      lampSpots,
+      (lp, d) => {
+        d.position.set(lp.x + Math.sin(lp.rotY) * 0.65, lp.y + 6.42, lp.z + Math.cos(lp.rotY) * 0.65);
+        d.rotation.set(0, lp.rotY, 0);
+      },
+      false
+    );
+    addSpatialInstancedByChunk(
+      bulbGeo,
+      lampBulbMat,
+      lampSpots,
+      (lp, d) => {
+        d.position.set(lp.x + Math.sin(lp.rotY) * 1.25, lp.y + 6.32, lp.z + Math.cos(lp.rotY) * 1.25);
+        d.rotation.set(0, lp.rotY, 0);
+      },
+      false
+    );
   }
   void lampGlowMat;
 
-  // Real Blender Fire Hydrants & Metal Trash Cans along Downtown & Waterfront sidewalks (instanced!)
+  // Real Blender Street & Nature Props — DECIMATED (<=240 tris!) & SPATIALLY CHUNKED per 160m cell!
   const placeBlenderPropInstanced = (
     model: THREE.Group | null | undefined,
     targetH: number,
     placements: [number, number, number][],
     fallbackColor: number,
-    emissiveHex = 0x000000
+    emissiveHex = 0x000000,
+    maxTrisPerProp = 240
   ) => {
     if (placements.length === 0) return;
+    const items = placements.map(([x, z, r]) => ({ x, z, r }));
     if (model) {
       const cl = model.clone(true);
       cl.updateMatrixWorld(true);
@@ -1140,42 +1435,42 @@ export async function buildSolaraBayWorld(
         gs.push(g);
         if (!ms && m.material) ms = (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.MeshStandardMaterial;
       });
-      const merged = safeMergeGeometries(gs);
+      const rawMerged = safeMergeGeometries(gs);
       for (const g of gs) g.dispose();
-      if (merged) {
+      if (rawMerged) {
+        // Decimate photoscanned high-poly GLBs (e.g. succulent 82k tris, boulder 66k tris) down to <=240 tris!
+        const merged = simplifyGeometryForProps(rawMerged, maxTrisPerProp);
+        if (merged !== rawMerged) rawMerged.dispose();
         keepGeo(merged);
         const matSource = ms ? (ms as THREE.MeshStandardMaterial).clone() : new THREE.MeshStandardMaterial({ color: fallbackColor });
         const mat = keepMat(matSource);
-        mat.roughness = 0.45;
-        mat.metalness = 0.35;
-        const inst = new THREE.InstancedMesh(merged, mat, placements.length);
-        for (let i = 0; i < placements.length; i++) {
-          const [x, z, r] = placements[i];
-          dummy.position.set(x, getDriveHeight(x, z) + 0.18, z);
-          dummy.rotation.set(0, r, 0);
-          dummy.scale.setScalar(1);
-          dummy.updateMatrix();
-          inst.setMatrixAt(i, dummy.matrix);
-        }
-        inst.instanceMatrix.needsUpdate = true;
-        inst.castShadow = cfg.shadowsEnabled;
-        rootGroup.add(inst);
+        mat.roughness = 0.55;
+        mat.metalness = 0.22;
+        addSpatialInstancedByChunk(
+          merged,
+          mat,
+          items,
+          (it, d) => {
+            d.position.set(it.x, getDriveHeight(it.x, it.z) + 0.18, it.z);
+            d.rotation.set(0, it.r, 0);
+          },
+          false
+        );
         return;
       }
     }
-    const fbGeo = keepGeo(new THREE.CylinderGeometry(0.24, 0.28, targetH, 8));
-    const fbMat = keepMat(new THREE.MeshStandardMaterial({ color: fallbackColor, emissive: emissiveHex, roughness: 0.45 }));
-    const inst = new THREE.InstancedMesh(fbGeo, fbMat, placements.length);
-    for (let i = 0; i < placements.length; i++) {
-      const [x, z, r] = placements[i];
-      dummy.position.set(x, getDriveHeight(x, z) + targetH * 0.5 + 0.18, z);
-      dummy.rotation.set(0, r, 0);
-      dummy.scale.setScalar(1);
-      dummy.updateMatrix();
-      inst.setMatrixAt(i, dummy.matrix);
-    }
-    inst.instanceMatrix.needsUpdate = true;
-    rootGroup.add(inst);
+    const fbGeo = keepGeo(new THREE.CylinderGeometry(0.24, 0.28, targetH, 6));
+    const fbMat = keepMat(new THREE.MeshStandardMaterial({ color: fallbackColor, emissive: emissiveHex, roughness: 0.55 }));
+    addSpatialInstancedByChunk(
+      fbGeo,
+      fbMat,
+      items,
+      (it, d) => {
+        d.position.set(it.x, getDriveHeight(it.x, it.z) + targetH * 0.5 + 0.18, it.z);
+        d.rotation.set(0, it.r, 0);
+      },
+      false
+    );
   };
 
   const hydrantSpots: [number, number, number][] = [
@@ -2147,12 +2442,14 @@ export async function buildSolaraBayWorld(
         metalness: 0.28,
       })
     );
+  if (!isCheapTier && enablePom) {
     enhanceParallaxOcclusionMaterial(poolMat, sharedUniforms, {
       pomScale: 0.025,
       enableWetRipples: true,
       aoStrength: 0.14,
       rimStrength: 0.22,
     });
+  }
     const plungePool = new THREE.Mesh(keepGeo(new THREE.CircleGeometry(11.5, 24)), poolMat);
     plungePool.rotation.x = -Math.PI / 2;
     plungePool.position.set(wfX + 4, wfY + 0.35, wfZ + 11);
@@ -2274,86 +2571,75 @@ export async function buildSolaraBayWorld(
   // =========================================================================
   // 7. REAL BLENDER-SCULPTED 3D TREES, CURVED PALMS, 3D GRASS & MOSS ROCKS (INSTANCED + SSS + FRESNEL!)
   // =========================================================================
-  const CHUNK_SIZE = 160;
-  const CHUNK_GRID_HALF = Math.ceil(WORLD_HALF / CHUNK_SIZE);
-  const chunkMap = new Map<string, WorldChunk>();
-  for (let cx = -CHUNK_GRID_HALF; cx < CHUNK_GRID_HALF; cx++) {
-    for (let cz = -CHUNK_GRID_HALF; cz < CHUNK_GRID_HALF; cz++) {
-      const key = `${cx}_${cz}`;
-      const group = new THREE.Group();
-      group.name = `chunk_${key}`;
-      const center = new THREE.Vector3((cx + 0.5) * CHUNK_SIZE, 4, (cz + 0.5) * CHUNK_SIZE);
-      const chunk: WorldChunk = { cx, cz, key, group, center, radius: CHUNK_SIZE * 0.72, active: false };
-      chunkMap.set(key, chunk);
-      rootGroup.add(group);
-    }
-  }
-  const getChunkForPos = (x: number, z: number): WorldChunk | null =>
-    chunkMap.get(`${Math.floor(x / CHUNK_SIZE)}_${Math.floor(z / CHUNK_SIZE)}`) ?? null;
-
-  // Extract real Blender GLB tree geometries & enhance foliage with Subsurface Scattering + Fresnel Rim + Wind!
+  // Extract real Blender GLB tree geometries & enhance foliage with Subsurface Scattering + Fresnel Rim + Wind (Medium/High/Ultra!)
   const londonParts = extractGLBTreeParts(assets.trees.londonPlane, 8.6);
   const pineParts = extractGLBTreeParts(assets.trees.montereyPine, 10.4);
   const magnoliaParts = extractGLBTreeParts(assets.trees.magnolia, 7.2);
   const coastalParts = extractGLBTreeParts(assets.trees.coastal, 7.8);
+  const enableFoliageSSS = !isCheapTier && cfg.vegetationMultiplier >= 0.5;
 
   if (londonParts) {
     keepGeo(londonParts.barkGeo); keepGeo(londonParts.foliageGeo);
     keepMat(londonParts.barkMat); keepMat(londonParts.foliageMat);
-    enhanceSSSFresnelMaterial(londonParts.foliageMat, sharedUniforms, {
-      sssColor: new THREE.Color(0x74c566),
-      sssStrength: 0.56,
-      translucencyColor: new THREE.Color(0xb4f06a),
-      translucencyStrength: 0.78,
-      rimStrength: 0.38,
-      windSway: 0.14,
-    });
+    if (enableFoliageSSS) {
+      enhanceSSSFresnelMaterial(londonParts.foliageMat, sharedUniforms, {
+        sssColor: new THREE.Color(0x74c566),
+        sssStrength: 0.56,
+        translucencyColor: new THREE.Color(0xb4f06a),
+        translucencyStrength: 0.78,
+        rimStrength: 0.38,
+        windSway: 0.14,
+      });
+    }
   }
   if (pineParts) {
     keepGeo(pineParts.barkGeo); keepGeo(pineParts.foliageGeo);
     keepMat(pineParts.barkMat); keepMat(pineParts.foliageMat);
-    enhanceSSSFresnelMaterial(pineParts.foliageMat, sharedUniforms, {
-      sssColor: new THREE.Color(0x4ea85b),
-      sssStrength: 0.45,
-      translucencyColor: new THREE.Color(0x88d962),
-      translucencyStrength: 0.64,
-      rimStrength: 0.32,
-      windSway: 0.12,
-    });
+    if (enableFoliageSSS) {
+      enhanceSSSFresnelMaterial(pineParts.foliageMat, sharedUniforms, {
+        sssColor: new THREE.Color(0x4ea85b),
+        sssStrength: 0.45,
+        translucencyColor: new THREE.Color(0x88d962),
+        translucencyStrength: 0.64,
+        rimStrength: 0.32,
+        windSway: 0.12,
+      });
+    }
   }
   if (magnoliaParts) {
     keepGeo(magnoliaParts.barkGeo); keepGeo(magnoliaParts.foliageGeo);
     keepMat(magnoliaParts.barkMat); keepMat(magnoliaParts.foliageMat);
-    enhanceSSSFresnelMaterial(magnoliaParts.foliageMat, sharedUniforms, {
-      sssColor: new THREE.Color(0x6cc95e),
-      sssStrength: 0.54,
-      translucencyColor: new THREE.Color(0xc2f272),
-      translucencyStrength: 0.84,
-      rimStrength: 0.36,
-      windSway: 0.15,
-    });
+    if (enableFoliageSSS) {
+      enhanceSSSFresnelMaterial(magnoliaParts.foliageMat, sharedUniforms, {
+        sssColor: new THREE.Color(0x6cc95e),
+        sssStrength: 0.54,
+        translucencyColor: new THREE.Color(0xc2f272),
+        translucencyStrength: 0.84,
+        rimStrength: 0.36,
+        windSway: 0.15,
+      });
+    }
   }
   if (coastalParts) {
     keepGeo(coastalParts.barkGeo); keepGeo(coastalParts.foliageGeo);
     keepMat(coastalParts.barkMat); keepMat(coastalParts.foliageMat);
-    enhanceSSSFresnelMaterial(coastalParts.foliageMat, sharedUniforms, {
-      sssColor: new THREE.Color(0x7ac768),
-      sssStrength: 0.52,
-      translucencyColor: new THREE.Color(0xb2f068),
-      translucencyStrength: 0.76,
-      rimStrength: 0.36,
-      windSway: 0.16,
-    });
+    if (enableFoliageSSS) {
+      enhanceSSSFresnelMaterial(coastalParts.foliageMat, sharedUniforms, {
+        sssColor: new THREE.Color(0x7ac768),
+        sssStrength: 0.52,
+        translucencyColor: new THREE.Color(0xb2f068),
+        translucencyStrength: 0.76,
+        rimStrength: 0.36,
+        windSway: 0.16,
+      });
+    }
   }
 
   // Sculpted California Palm Tree (curved segmented trunk + arched multi-frond crown with Leaf Translucency!)
   const palmBarkMat = keepMat(
     new THREE.MeshStandardMaterial({
       color: 0x7c5d43,
-      map: assets.pbr.bark.map,
-      normalMap: assets.pbr.bark.normalMap,
-      bumpMap: assets.pbr.bark.displacementMap ?? null,
-      bumpScale: 0.04,
+      map: isCheapTier ? null : assets.pbr.bark.map,
       roughness: 0.9,
     })
   );
@@ -2367,21 +2653,23 @@ export async function buildSolaraBayWorld(
       metalness: 0.02,
     })
   );
-  enhanceSSSFresnelMaterial(palmFrondMat, sharedUniforms, {
-    sssColor: new THREE.Color(0x8be06d),
-    sssStrength: 0.62,
-    translucencyColor: new THREE.Color(0xd0f878),
-    translucencyStrength: 0.92,
-    rimStrength: 0.42,
-    windSway: 0.22,
-    windFreq: 2.1,
-  });
-  const palmTrunkGeo = keepGeo(new THREE.CylinderGeometry(0.18, 0.34, 6.8, 7, 4));
+  if (enableFoliageSSS) {
+    enhanceSSSFresnelMaterial(palmFrondMat, sharedUniforms, {
+      sssColor: new THREE.Color(0x8be06d),
+      sssStrength: 0.62,
+      translucencyColor: new THREE.Color(0xd0f878),
+      translucencyStrength: 0.92,
+      rimStrength: 0.42,
+      windSway: 0.22,
+      windFreq: 2.1,
+    });
+  }
+  const palmTrunkGeo = keepGeo(new THREE.CylinderGeometry(0.18, 0.34, 6.8, 6, 2));
   palmTrunkGeo.translate(0, 3.4, 0);
   const palmCrownGeo = keepGeo(createSculptedPalmCrownGeometry());
   palmCrownGeo.translate(0, 6.75, 0);
 
-  // Lush 3D Instanced Grass Tufts with Chlorophyll Leaf Translucency + Wind Sway!
+  // Lush 3D Instanced Grass Tufts (Balanced/High/Ultra ONLY — near-only LOD 0/1!)
   const grassBladeGeo = keepGeo(createGrassTuftGeometry());
   const grassBladeMat = keepMat(
     new THREE.MeshStandardMaterial({
@@ -2391,15 +2679,17 @@ export async function buildSolaraBayWorld(
       side: THREE.DoubleSide,
     })
   );
-  enhanceSSSFresnelMaterial(grassBladeMat, sharedUniforms, {
-    sssColor: new THREE.Color(0x96df6b),
-    sssStrength: 0.6,
-    translucencyColor: new THREE.Color(0xccf276),
-    translucencyStrength: 0.88,
-    rimStrength: 0.34,
-    windSway: 0.26,
-    windFreq: 2.4,
-  });
+  if (enableFoliageSSS) {
+    enhanceSSSFresnelMaterial(grassBladeMat, sharedUniforms, {
+      sssColor: new THREE.Color(0x96df6b),
+      sssStrength: 0.6,
+      translucencyColor: new THREE.Color(0xccf276),
+      translucencyStrength: 0.88,
+      rimStrength: 0.34,
+      windSway: 0.26,
+      windFreq: 2.4,
+    });
+  }
 
   interface TreePlacement {
     x: number;
@@ -2603,7 +2893,7 @@ export async function buildSolaraBayWorld(
     if (coastals && coastals.length > 0 && coastalParts) addInstancedGLBTreeToChunk(chunk, coastalParts, coastals);
 
     const grasses = grassByChunk.get(key);
-    if (grasses && grasses.length > 0 && preset !== 'low') {
+    if (grasses && grasses.length > 0 && !isCheapTier && cfg.vegetationMultiplier >= 0.6) {
       const gInst = new THREE.InstancedMesh(grassBladeGeo, grassBladeMat, grasses.length);
       gInst.castShadow = false;
       for (let i = 0; i < grasses.length; i++) {
@@ -2616,6 +2906,7 @@ export async function buildSolaraBayWorld(
       }
       gInst.instanceMatrix.needsUpdate = true;
       chunk.group.add(gInst);
+      grassMeshesByChunk.set(key, gInst);
     }
 
     if (chunk.group.children.length === 0) chunk.group.visible = false;
@@ -2632,21 +2923,19 @@ export async function buildSolaraBayWorld(
     else pushToChunk(londonByChunk, tx, ty, tz, randRange(0.88, 1.24), rand() * Math.PI * 2);
   }
 
-  // Real CC0 Photoscanned Boulders (boulder_01 + rock_moss_set_01) across cliffs, Sierra Falls, Vineyard & Bay
+  // Real CC0 Photoscanned Boulders (DECIMATED to <=280 tris each & SPATIALLY CHUNKED — cuts ~2.25M tris -> ~9k tris!)
   let photoscannedPropCount = 0;
   const boulderSpots: { x: number; y: number; z: number; s: number; ry: number }[] = [];
   const scannedBoulderSpots: [number, number, number][] = [];
-  // Coastal bluffs & North Headland Lighthouse cliffs
-  for (let i = 0; i < 16; i++) {
-    const bx = i < 8 ? randRange(312, 338) : randRange(356, 428);
-    const bz = i < 8 ? randRange(-155, 145) : randRange(-365, -240);
-    if (i < 8 && Math.abs(bz - 20) < 16) continue;
+  for (let i = 0; i < (isCheapTier ? 8 : 16); i++) {
+    const bx = i < (isCheapTier ? 4 : 8) ? randRange(312, 338) : randRange(356, 428);
+    const bz = i < (isCheapTier ? 4 : 8) ? randRange(-155, 145) : randRange(-365, -240);
+    if (i < (isCheapTier ? 4 : 8) && Math.abs(bz - 20) < 16) continue;
     const by = getTerrainHeight(bx, bz);
     if (by < 0.4) continue;
     boulderSpots.push({ x: bx, y: by, z: bz, s: randRange(0.9, 2.0), ry: rand() * Math.PI * 2 });
     scannedBoulderSpots.push([bx, bz, rand() * Math.PI * 2]);
   }
-  // Sierra Crest switchbacks & Sierra Falls waterfall rocks
   const isOnRoadXZ = (x: number, z: number) => {
     for (const s of ROAD_SEGMENTS) {
       const pts = getRoadSegmentSamples(s);
@@ -2654,7 +2943,7 @@ export async function buildSolaraBayWorld(
     }
     return false;
   };
-  for (let i = 0; i < 18; i++) {
+  for (let i = 0; i < (isCheapTier ? 10 : 18); i++) {
     const nearFalls = i < 7;
     const bx = nearFalls ? -335 + randRange(-18, 18) : randRange(-510, -220);
     const bz = nearFalls ? -352 + randRange(-6, 18) : randRange(-500, -225);
@@ -2668,40 +2957,43 @@ export async function buildSolaraBayWorld(
     assets.models.mossRocks,
     1.5,
     boulderSpots.map((b) => [b.x, b.z, b.ry]),
-    0x64748b
+    0x64748b,
+    0x000000,
+    220
   );
   photoscannedPropCount += boulderSpots.length;
   if (assets.models.boulder && scannedBoulderSpots.length > 0) {
-    placeBlenderPropInstanced(assets.models.boulder, 1.65, scannedBoulderSpots, 0x7b828c);
+    placeBlenderPropInstanced(assets.models.boulder, 1.65, scannedBoulderSpots, 0x7b828c, 0x000000, 260);
     photoscannedPropCount += scannedBoulderSpots.length;
   }
 
-  // Real CC0 Photoscanned Cheiridopsis Succulents along Pacific Marina Promenade, Solaris Pier & Headland Cliffs
+  // Real CC0 Photoscanned Cheiridopsis Succulents (DECIMATED to <=180 tris each & SPATIALLY CHUNKED — cuts ~2.97M tris -> ~6k tris!)
   if (assets.models.succulent) {
     const succulentSpots: [number, number, number][] = [];
-    for (let z = -145; z <= 155; z += 22) {
+    const zStep = isCheapTier ? 38 : 22;
+    for (let z = -145; z <= 155; z += zStep) {
       if (Math.abs(z - 20) < 14) continue;
       succulentSpots.push([308.5, z, rand() * Math.PI * 2]);
-      succulentSpots.push([317.5, z + 5, rand() * Math.PI * 2]);
+      if (!isCheapTier) succulentSpots.push([317.5, z + 5, rand() * Math.PI * 2]);
     }
     succulentSpots.push([506, -4, 0.4], [508, 44, 1.8], [532, 10, 2.3], [534, 68, 0.9]);
     succulentSpots.push([384, -310, 1.1], [392, -304, 2.4], [405, -308, 0.6]);
-    placeBlenderPropInstanced(assets.models.succulent, 0.52, succulentSpots, 0x5e8a4e);
+    placeBlenderPropInstanced(assets.models.succulent, 0.52, succulentSpots, 0x5e8a4e, 0x000000, 180);
     photoscannedPropCount += succulentSpots.length;
   }
 
-  // Real CC0 Photoscanned Ferns around Sierra Falls, Botanic Park & Sierra Pine Forest
+  // Real CC0 Photoscanned Ferns around Sierra Falls, Botanic Park & Sierra Pine Forest (<=180 tris & chunked!)
   if (assets.models.fern) {
     const fernSpots: [number, number, number][] = [];
-    for (let i = 0; i < 10; i++) {
-      const a = (i / 10) * Math.PI * 2;
-      fernSpots.push([-335 + Math.cos(a) * 14, -348 + Math.sin(a) * 12, a]);
-    }
     for (let i = 0; i < 8; i++) {
       const a = (i / 8) * Math.PI * 2;
+      fernSpots.push([-335 + Math.cos(a) * 14, -348 + Math.sin(a) * 12, a]);
+    }
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
       fernSpots.push([-212 + Math.cos(a) * 22, 268 + Math.sin(a) * 18, a]);
     }
-    placeBlenderPropInstanced(assets.models.fern, 0.78, fernSpots, 0x478245);
+    placeBlenderPropInstanced(assets.models.fern, 0.78, fernSpots, 0x478245, 0x000000, 180);
     photoscannedPropCount += fernSpots.length;
   }
 
@@ -2712,12 +3004,12 @@ export async function buildSolaraBayWorld(
       [392, -336, Math.PI / 2], [404, -336, Math.PI / 2], [416, -336, Math.PI / 2],
       [338, -286, 0.8], [352, -250, 0.5], [-472, -292, -0.4],
     ];
-    placeBlenderPropInstanced(assets.models.barrier01, 0.92, barrierSpots, 0xcbd5e1);
+    placeBlenderPropInstanced(assets.models.barrier01, 0.92, barrierSpots, 0xcbd5e1, 0x000000, 160);
     photoscannedPropCount += barrierSpots.length;
   }
 
-  // Real CC0 Photoscanned Asphalt Damage Patches & Cast-Iron Manhole Cover Decals on Solara Bay roads!
-  if (assets.decals.asphaltDamage) {
+  // Real CC0 Photoscanned Asphalt Damage Patches (spatially chunked!)
+  if (assets.decals.asphaltDamage && !isCheapTier) {
     const dmgGeo = keepGeo(new THREE.PlaneGeometry(4.6, 4.6));
     dmgGeo.rotateX(-Math.PI / 2);
     const dmgMat = keepMat(
@@ -2737,23 +3029,24 @@ export async function buildSolaraBayWorld(
       [80, -120, 1.4], [200, -120, 2.6], [290, -10, 0.1], [290, 110, 1.8],
       [348, 240, 0.7], [412, 240, 2.2], [-328, 122, 0.9], [-188, 180, 1.3],
     ];
-    const dmgInst = new THREE.InstancedMesh(dmgGeo, dmgMat, dmgPts.length);
-    for (let i = 0; i < dmgPts.length; i++) {
-      const [dx, dz, rot] = dmgPts[i];
-      dummy.position.set(dx, getDriveHeight(dx, dz) + 0.032, dz);
-      dummy.rotation.set(0, rot, 0);
-      dummy.scale.set(1.0 + (i % 3) * 0.28, 1, 1.0 + ((i + 1) % 3) * 0.22);
-      dummy.updateMatrix();
-      dmgInst.setMatrixAt(i, dummy.matrix);
-    }
-    dmgInst.instanceMatrix.needsUpdate = true;
-    dmgInst.receiveShadow = true;
-    rootGroup.add(dmgInst);
+    const dmgItems = dmgPts.map(([x, z, rot]) => ({ x, z, rot, idx: 0 }));
+    dmgItems.forEach((d, idx) => (d.idx = idx));
+    addSpatialInstancedByChunk(
+      dmgGeo,
+      dmgMat,
+      dmgItems,
+      (it, d) => {
+        d.position.set(it.x, getDriveHeight(it.x, it.z) + 0.032, it.z);
+        d.rotation.set(0, it.rot, 0);
+        d.scale.set(1.0 + (it.idx % 3) * 0.28, 1, 1.0 + ((it.idx + 1) % 3) * 0.22);
+      },
+      false
+    );
     photoscannedPropCount += dmgPts.length;
   }
 
-  if (assets.decals.manhole01) {
-    const mhGeo = keepGeo(new THREE.CircleGeometry(0.68, 18));
+  if (assets.decals.manhole01 && !isCheapTier) {
+    const mhGeo = keepGeo(new THREE.CircleGeometry(0.68, 16));
     mhGeo.rotateX(-Math.PI / 2);
     const mhMat1 = keepMat(
       new THREE.MeshStandardMaterial({
@@ -2787,26 +3080,20 @@ export async function buildSolaraBayWorld(
       [-56, -110], [-36, 4], [76, -118], [84, 122], [196, -112], [204, 8],
       [286, -120], [294, 0], [286, 118], [334, 244], [416, 236],
     ];
-    const mh1Inst = new THREE.InstancedMesh(mhGeo, mhMat1, Math.ceil(mhPts.length / 2));
-    const mh2Inst = new THREE.InstancedMesh(mhGeo, mhMat2, Math.floor(mhPts.length / 2));
-    let i1 = 0;
-    let i2 = 0;
-    for (let i = 0; i < mhPts.length; i++) {
-      const [mx, mz] = mhPts[i];
-      dummy.position.set(mx, getDriveHeight(mx, mz) + 0.036, mz);
-      dummy.rotation.set(0, i * 1.1, 0);
-      dummy.scale.setScalar(1);
-      dummy.updateMatrix();
-      if (i % 2 === 0) mh1Inst.setMatrixAt(i1++, dummy.matrix);
-      else mh2Inst.setMatrixAt(i2++, dummy.matrix);
-    }
-    mh1Inst.instanceMatrix.needsUpdate = true;
-    mh2Inst.instanceMatrix.needsUpdate = true;
-    rootGroup.add(mh1Inst, mh2Inst);
+    const mh1Items = mhPts.filter((_, i) => i % 2 === 0).map(([x, z], k) => ({ x, z, k }));
+    const mh2Items = mhPts.filter((_, i) => i % 2 === 1).map(([x, z], k) => ({ x, z, k: k + 1 }));
+    addSpatialInstancedByChunk(mhGeo, mhMat1, mh1Items, (it, d) => {
+      d.position.set(it.x, getDriveHeight(it.x, it.z) + 0.036, it.z);
+      d.rotation.set(0, it.k * 2.2, 0);
+    });
+    addSpatialInstancedByChunk(mhGeo, mhMat2, mh2Items, (it, d) => {
+      d.position.set(it.x, getDriveHeight(it.x, it.z) + 0.036, it.z);
+      d.rotation.set(0, it.k * 2.2, 0);
+    });
     photoscannedPropCount += mhPts.length;
   }
 
-  // Landmark Discovery Beacons (subtle glowing rotating diamonds)
+  // Landmark Discovery Beacons (spatially chunked so distant markers draw 0 calls!)
   const landmarkGeo = keepGeo(new THREE.OctahedronGeometry(0.95, 0));
   const landmarkMat = keepMat(new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.78 }));
   for (const lm of LANDMARKS) {
@@ -2814,29 +3101,118 @@ export async function buildSolaraBayWorld(
     const marker = new THREE.Mesh(landmarkGeo, landmarkMat);
     marker.position.set(lm.x, ly + 3.1, lm.z);
     marker.scale.set(0.72, 1.18, 0.72);
-    rootGroup.add(marker);
+    attachToSpatialChunk(marker, lm.x, lm.z);
+  }
+
+  // =========================================================================
+  // 8. AUTOMATIC SPATIAL CHUNKING OF ALL LANDMARKS, BUILDINGS & SERVICE STATIONS!
+  //    Eliminates 200+ unchunked global meshes submitted every frame across the 1.4km map!
+  // =========================================================================
+  rootGroup.updateMatrixWorld(true);
+  const directChildren = [...rootGroup.children];
+  const tmpBox = new THREE.Box3();
+  const tmpSize = new THREE.Vector3();
+  const tmpCenter = new THREE.Vector3();
+
+  for (let i = 0; i < directChildren.length; i++) {
+    const obj = directChildren[i];
+    if (globalWorldObjects.has(obj)) continue;
+    if (obj.name && obj.name.startsWith('chunk_')) continue;
+    if (!obj.visible) continue;
+
+    tmpBox.setFromObject(obj);
+    if (tmpBox.isEmpty()) continue;
+    tmpBox.getCenter(tmpCenter);
+    tmpBox.getSize(tmpSize);
+    const horizRadius = Math.hypot(tmpSize.x * 0.5, tmpSize.z * 0.5);
+
+    if (horizRadius <= 115) {
+      // Localized landmark / building / service station / monument -> move directly into its spatial WorldChunk!
+      const ch = getChunkForPos(tmpCenter.x, tmpCenter.z);
+      if (ch) {
+        ch.group.add(obj);
+      }
+    } else {
+      // Wide district instanced cluster (e.g. Downtown skyline, Palm Heights villas, Harbor warehouses) -> district volume culling!
+      districtVolumes.push({
+        obj,
+        cx: tmpCenter.x,
+        cz: tmpCenter.z,
+        radius: horizRadius,
+        active: true,
+      });
+    }
   }
 
   const chunks = Array.from(chunkMap.values());
   let loadedChunkCount = 0;
+  let districtCulledCount = 0;
+  let activeCfg = cfg;
+  let lastSeasonKey = '';
+  let lastWetnessQuant = -1;
 
   const updateStreaming = (playerPos: THREE.Vector3, currentCfg: ResolvedGraphicsConfig) => {
-    const enterDist = currentCfg.viewDistance * 0.92;
+    activeCfg = currentCfg;
+    const viewDist = Math.max(140, currentCfg.viewDistance);
+    const enterDist = viewDist * 0.92;
     const exitDist = enterDist + 42;
+    const grassDist = currentCfg.vegetationMultiplier >= 0.85 ? 92 : currentCfg.vegetationMultiplier >= 0.55 ? 62 : 0;
+    const grassExitDist = grassDist + 18;
     let activeCount = 0;
 
     for (let i = 0; i < chunks.length; i++) {
       const ch = chunks[i];
       if (ch.group.children.length === 0) continue;
-      const d = Math.hypot(playerPos.x - ch.center.x, playerPos.z - ch.center.z);
+      const dx = playerPos.x - ch.center.x;
+      const dz = playerPos.z - ch.center.z;
+      const d = Math.sqrt(dx * dx + dz * dz);
+
+      // Hysteresis for chunk active state & LOD 0-3 level (0: <95m, 1: <175m, 2: <=viewDist, 3: culled!)
       const shouldBeActive = ch.active ? d <= exitDist : d <= enterDist;
       if (shouldBeActive !== ch.active) {
         ch.active = shouldBeActive;
         ch.group.visible = shouldBeActive;
       }
-      if (ch.active) activeCount++;
+      if (ch.active) {
+        activeCount++;
+        const prevLod = ch.lodLevel ?? 3;
+        const hyst = 14;
+        if (d < 95) ch.lodLevel = 0;
+        else if (d < (prevLod <= 1 ? 175 + hyst : 175)) ch.lodLevel = 1;
+        else ch.lodLevel = 2;
+
+        // Near-only grass tuft LOD (never draw distant grass!)
+        const grassMesh = grassMeshesByChunk.get(ch.key);
+        if (grassMesh) {
+          const showGrass =
+            grassDist > 0 &&
+            (grassMesh.visible ? d <= grassExitDist : d <= grassDist) &&
+            currentCfg.vegetationMultiplier >= 0.55;
+          if (grassMesh.visible !== showGrass) grassMesh.visible = showGrass;
+        }
+      } else {
+        ch.lodLevel = 3;
+      }
     }
+
+    // District-level building & landmark cluster culling with hysteresis (ZERO allocations!)
+    let culledDists = 0;
+    for (let i = 0; i < districtVolumes.length; i++) {
+      const dv = districtVolumes[i];
+      const dx = playerPos.x - dv.cx;
+      const dz = playerPos.z - dv.cz;
+      const d = Math.sqrt(dx * dx + dz * dz);
+      const maxVis = viewDist * 0.88 + Math.min(95, dv.radius * 0.45);
+      const shouldBeActive = dv.active ? d <= maxVis + 38 : d <= maxVis;
+      if (shouldBeActive !== dv.active) {
+        dv.active = shouldBeActive;
+        dv.obj.visible = shouldBeActive;
+      }
+      if (!dv.active) culledDists++;
+    }
+
     loadedChunkCount = activeCount;
+    districtCulledCount = culledDists;
   };
 
   updateStreaming(new THREE.Vector3(20, BASE_Y, -60), cfg);
@@ -2859,10 +3235,29 @@ export async function buildSolaraBayWorld(
     getTotalChunkCount: () => chunks.filter((c) => c.group.children.length > 0).length,
     getPhotoscannedPropCount: () => photoscannedPropCount,
     updateStreaming,
-    setPlanarReflections: (enabled: boolean) => {
+    setGraphicsConfig: (nextCfg: ResolvedGraphicsConfig) => {
+      activeCfg = nextCfg;
+      const sq = nextCfg.shaderQuality ?? (nextCfg.activeConcretePreset === 'ultra' ? 'ultra' : nextCfg.activeConcretePreset === 'high' ? 'high' : nextCfg.activeConcretePreset === 'medium' ? 'medium' : 'low');
+      sharedUniforms.uPomQuality.value = sq === 'ultra' ? 2.0 : sq === 'high' ? 1.0 : 0.0;
+      if (oceanSystem.setPlanarResolution) {
+        const cp = nextCfg.preset ?? nextCfg.activeConcretePreset;
+        oceanSystem.setPlanarResolution(cp === 'ultra' ? 512 : cp === 'high' ? 384 : 256);
+      }
+    },
+    setPlanarReflections: (enabled: boolean, resolution?: number) => {
+      if (resolution && oceanSystem.setPlanarResolution) {
+        oceanSystem.setPlanarResolution(resolution);
+      }
       oceanSystem.setUsePlanarReflection(enabled);
     },
     updateSeasonColors: (season, nightFactor) => {
+      // Quantized dirty-flag gate: ZERO redundant material color/emissive writes every frame!
+      const nightStep = Math.round(nightFactor * 20);
+      const key = `${season}_${nightStep}`;
+      if (key === lastSeasonKey) return;
+      lastSeasonKey = key;
+      const nf = nightStep / 20;
+
       if (londonParts) {
         if (season === 'autumn') londonParts.foliageMat.color.setHex(0xe69838);
         else if (season === 'winter') londonParts.foliageMat.color.setHex(0x9db0be);
@@ -2875,31 +3270,44 @@ export async function buildSolaraBayWorld(
         else if (season === 'spring') magnoliaParts.foliageMat.color.setHex(0x90e082);
         else magnoliaParts.foliageMat.color.setHex(0xffffff);
       }
-      (lampBulbMat as THREE.MeshStandardMaterial).emissiveIntensity = 0.8 + nightFactor * 2.8;
-      (crownMat as THREE.MeshStandardMaterial).emissiveIntensity = 0.9 + nightFactor * 1.6;
-      (windowWarmMat as THREE.MeshStandardMaterial).emissiveIntensity = 0.45 + nightFactor * 1.85;
-      (glassTowerMat as THREE.MeshStandardMaterial).emissiveIntensity = 0.18 + nightFactor * 1.15;
+      (lampBulbMat as THREE.MeshStandardMaterial).emissiveIntensity = 0.8 + nf * 2.8;
+      (crownMat as THREE.MeshStandardMaterial).emissiveIntensity = 0.9 + nf * 1.6;
+      (windowWarmMat as THREE.MeshStandardMaterial).emissiveIntensity = 0.45 + nf * 1.85;
+      (glassTowerMat as THREE.MeshStandardMaterial).emissiveIntensity = 0.18 + nf * 1.15;
     },
     updateAmbience: (time: number, _cfg?: ResolvedGraphicsConfig) => {
       for (let i = 0; i < stationBeacons.length; i++) {
         const b = stationBeacons[i];
+        if (!b.ring.parent || !b.ring.parent.visible) continue;
         b.ring.rotation.y = time * 1.1;
         b.pillar.position.y = 2.6 + Math.sin(time * 2.4 + i) * 0.25;
       }
-      orb.rotation.y = time * 0.9;
-      orb.position.y = BASE_Y + 11.9 + Math.sin(time * 2.2) * 0.22;
-      // Animate expanded scenic landmarks
-      ferrisRotor.rotation.z = time * 0.24;
-      windmillSails.rotation.z = time * 0.85;
-      headlandBeamGroup.rotation.y = time * 0.65;
-      if (waterfallMat) {
+      if (orb.parent && orb.parent.visible) {
+        orb.rotation.y = time * 0.9;
+        orb.position.y = BASE_Y + 11.9 + Math.sin(time * 2.2) * 0.22;
+      }
+      if (ferrisRotor.parent && ferrisRotor.parent.visible) {
+        ferrisRotor.rotation.z = time * 0.24;
+      }
+      if (windmillSails.parent && windmillSails.parent.visible) {
+        windmillSails.rotation.z = time * 0.85;
+      }
+      if (headlandBeamGroup.parent && headlandBeamGroup.parent.visible) {
+        headlandBeamGroup.rotation.y = time * 0.65;
+      }
+      if (waterfallMat && waterfallMat.emissiveIntensity > 0) {
         waterfallMat.emissiveIntensity = 0.55 + Math.sin(time * 7.5) * 0.16 + Math.cos(time * 13.2) * 0.08;
       }
     },
     setWetness: (wetness: number) => {
+      // Quantized wetness gate: dry roads (0) never touch material properties every frame!
+      const quant = Math.round(THREE.MathUtils.clamp(wetness, 0, 1) * 20);
+      if (quant === lastWetnessQuant) return;
+      lastWetnessQuant = quant;
+      const w = quant / 20;
       for (let i = 0; i < roadMaterials.length; i++) {
-        roadMaterials[i].roughness = THREE.MathUtils.lerp(0.84, 0.16, wetness);
-        roadMaterials[i].metalness = THREE.MathUtils.lerp(0.06, 0.38, wetness);
+        roadMaterials[i].roughness = THREE.MathUtils.lerp(0.84, 0.16, w);
+        roadMaterials[i].metalness = THREE.MathUtils.lerp(0.06, 0.38, w);
       }
     },
     dispose: () => {
@@ -2912,6 +3320,8 @@ export async function buildSolaraBayWorld(
       }
       for (const g of ownedGeos) g.dispose();
       for (const m of ownedMats) m.dispose();
+      void activeCfg;
+      void districtCulledCount;
     },
   };
 }

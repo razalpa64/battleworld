@@ -349,6 +349,8 @@ export function createVFXSystem(scene: THREE.Scene): VFXSystem {
     polygonOffsetUnits: -5,
   });
   const scorchMeshes: THREE.Mesh[] = [];
+  let maxSmokeCount = SMOKE_MAX;
+  let maxSparkCount = SPARK_MAX;;
 
   // --- 3. Persistent Tire Skid Marks ---
   const SKID_MAX = 260;
@@ -695,6 +697,12 @@ export function createVFXSystem(scene: THREE.Scene): VFXSystem {
     },
 
     emitTracer(from: THREE.Vector3, to: THREE.Vector3, colorHex = 0xffe08a, duration = 0.075) {
+      if (tracers.length >= 20) {
+        const oldest = tracers.shift()!;
+        scene.remove(oldest.line);
+        oldest.line.geometry.dispose();
+        (oldest.line.material as THREE.Material).dispose();
+      }
       const geo = new THREE.BufferGeometry().setFromPoints([from.clone(), to.clone()]);
       const mat = new THREE.LineBasicMaterial({
         color: colorHex,
@@ -710,13 +718,20 @@ export function createVFXSystem(scene: THREE.Scene): VFXSystem {
     },
 
     emitExplosion(pos: THREE.Vector3, scale = 1.0) {
-      flashLight.position.set(pos.x, pos.y + 2.5, pos.z);
-      flashLight.color.setHex(0xff8c2b);
-      flashLight.distance = 62 * scale;
-      flashTimer = 0.38;
-      flashLight.intensity = 68 * scale;
+      const allowDynamicLight = qualityScale > 0.35;
+      flashLight.visible = allowDynamicLight;
+      if (allowDynamicLight) {
+        flashLight.position.set(pos.x, pos.y + 2.5, pos.z);
+        flashLight.color.setHex(0xff8c2b);
+        flashLight.distance = 62 * scale;
+        flashTimer = 0.38;
+        flashLight.intensity = 68 * scale;
+      } else {
+        flashTimer = 0;
+        flashLight.intensity = 0;
+      }
 
-      if (heatSources.length >= 8) heatSources.shift();
+      if (heatSources.length >= 6) heatSources.shift();
       heatSources.push({
         worldPos: new THREE.Vector3(pos.x, pos.y + 1.8, pos.z),
         radius: 8.5 * scale,
@@ -730,11 +745,17 @@ export function createVFXSystem(scene: THREE.Scene): VFXSystem {
       sc.scale.setScalar(scale * (0.85 + Math.random() * 0.4));
       scene.add(sc);
       scorchMeshes.push(sc);
-      if (scorchMeshes.length > 16) {
+      const maxScorch = qualityScale <= 0.4 ? 4 : 10;
+      if (scorchMeshes.length > maxScorch) {
         const old = scorchMeshes.shift()!;
         scene.remove(old);
       }
 
+      if (rings.length >= 8) {
+        const oldest = rings.shift()!;
+        scene.remove(oldest.mesh);
+        (oldest.mesh.material as THREE.Material).dispose();
+      }
       const rm = new THREE.Mesh(
         ringGeo,
         new THREE.MeshBasicMaterial({
@@ -750,7 +771,13 @@ export function createVFXSystem(scene: THREE.Scene): VFXSystem {
       scene.add(rm);
       rings.push({ mesh: rm, age: 0, maxAge: 0.55, maxScale: 16 * scale });
 
-      for (let k = 0; k < 2; k++) {
+      const orbCount = qualityScale <= 0.4 ? 1 : 2;
+      for (let k = 0; k < orbCount; k++) {
+        if (orbs.length >= 10) {
+          const oldest = orbs.shift()!;
+          scene.remove(oldest.mesh);
+          (oldest.mesh.material as THREE.Material).dispose();
+        }
         const om = new THREE.Mesh(
           orbGeo,
           new THREE.MeshBasicMaterial({
@@ -766,7 +793,8 @@ export function createVFXSystem(scene: THREE.Scene): VFXSystem {
         orbs.push({ mesh: om, age: 0, maxAge: 0.48 + k * 0.25, maxScale: (5.2 + k * 2.4) * scale });
       }
 
-      for (let i = 0; i < 26; i++) {
+      const smokeBurst = Math.max(6, Math.round(26 * qualityScale));
+      for (let i = 0; i < smokeBurst; i++) {
         const isDark = i % 3 !== 0;
         spawnSmoke({
           pos: new THREE.Vector3(
@@ -789,8 +817,9 @@ export function createVFXSystem(scene: THREE.Scene): VFXSystem {
         });
       }
 
-      for (let i = 0; i < 36; i++) {
-        const p = sparkPool[sparkCursor++ % SPARK_MAX];
+      const sparkBurst = Math.max(8, Math.round(36 * qualityScale));
+      for (let i = 0; i < sparkBurst; i++) {
+        const p = sparkPool[sparkCursor++ % maxSparkCount];
         p.active = true;
         p.age = 0;
         p.maxAge = 0.45 + Math.random() * 0.55;
@@ -840,7 +869,16 @@ export function createVFXSystem(scene: THREE.Scene): VFXSystem {
     },
 
     setQualityScale(scale: number) {
-      qualityScale = Math.max(0.25, Math.min(1, scale));
+      qualityScale = Math.max(0.2, Math.min(1, scale));
+      maxSmokeCount = Math.max(36, Math.round(SMOKE_MAX * qualityScale));
+      maxSparkCount = Math.max(28, Math.round(SPARK_MAX * qualityScale));
+      smokeGeo.setDrawRange(0, maxSmokeCount);
+      sparkGeo.setDrawRange(0, maxSparkCount);
+      flashLight.visible = qualityScale > 0.35;
+      if (!flashLight.visible) {
+        flashTimer = 0;
+        flashLight.intensity = 0;
+      }
     },
 
     getActiveVolumetricSmokeCount() {

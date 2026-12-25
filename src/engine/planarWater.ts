@@ -4,6 +4,7 @@ import { createAnalyticWaterMaterial, createPlanarWaterMaterial, SharedShaderUni
 export interface PlanarOceanSystem {
   mesh: THREE.Mesh;
   setUsePlanarReflection: (enabled: boolean) => void;
+  setPlanarResolution?: (size: number) => void;
   renderWithReflection: (
     renderer: THREE.WebGLRenderer,
     scene: THREE.Scene,
@@ -35,34 +36,44 @@ export function createPlanarOceanSystem(
   const geo = new THREE.PlaneGeometry(width, depth, 1, 1);
   geo.rotateX(-Math.PI / 2);
 
-  // 1. Planar Reflection Render Target (512x512 = crisp reflections at ultra-low GPU cost)
+  // 1. Lazy Planar Reflection Render Target (ZERO GPU VRAM allocated unless setUsePlanarReflection(true)!)
   let reflRT: THREE.WebGLRenderTarget | null = null;
-  try {
-    reflRT = new THREE.WebGLRenderTarget(512, 512, {
-      minFilter: THREE.LinearFilter,
-      magFilter: THREE.LinearFilter,
-      format: THREE.RGBAFormat,
-      depthBuffer: true,
-    });
-  } catch {
-    reflRT = null;
-  }
+  let reflSize = 256;
 
   const planarMat = createPlanarWaterMaterial();
   const analyticMat = createAnalyticWaterMaterial(shared);
-  if (reflRT) {
-    planarMat.uniforms.tDiffuse.value = reflRT.texture;
-  }
 
-  let usePlanar = Boolean(reflRT);
+  let usePlanar = false;
   let frameCounter = 0;
   let planarMatrixReady = false;
 
-  const mesh = new THREE.Mesh(geo, usePlanar ? planarMat : analyticMat);
+  const mesh = new THREE.Mesh(geo, analyticMat);
   mesh.position.set(centerX, waterLevel, centerZ);
   mesh.name = 'SolaraBayOcean';
   mesh.receiveShadow = false;
   mesh.frustumCulled = false;
+
+  const ensureReflRT = (size = reflSize): THREE.WebGLRenderTarget | null => {
+    if (reflRT && reflSize === size) return reflRT;
+    if (reflRT) {
+      reflRT.dispose();
+      reflRT = null;
+      planarMatrixReady = false;
+    }
+    reflSize = size;
+    try {
+      reflRT = new THREE.WebGLRenderTarget(size, size, {
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        format: THREE.RGBAFormat,
+        depthBuffer: true,
+      });
+      planarMat.uniforms.tDiffuse.value = reflRT.texture;
+    } catch {
+      reflRT = null;
+    }
+    return reflRT;
+  };
 
   // Planar mirror camera math (Three.js Reflector algorithm — mirrored across Y = waterLevel)
   const mirrorCam = new THREE.PerspectiveCamera();
@@ -148,8 +159,27 @@ export function createPlanarOceanSystem(
   return {
     mesh,
     setUsePlanarReflection(enabled: boolean) {
-      usePlanar = enabled && Boolean(reflRT);
+      if (enabled) {
+        const rt = ensureReflRT(reflSize);
+        usePlanar = Boolean(rt);
+      } else {
+        usePlanar = false;
+        planarMatrixReady = false;
+        if (reflRT) {
+          reflRT.dispose();
+          reflRT = null;
+        }
+      }
       mesh.material = usePlanar ? planarMat : analyticMat;
+    },
+    setPlanarResolution(size: number) {
+      const clamped = Math.max(128, Math.min(512, Math.round(size)));
+      if (clamped === reflSize) return;
+      if (usePlanar) {
+        ensureReflRT(clamped);
+      } else {
+        reflSize = clamped;
+      }
     },
     renderWithReflection(renderer, scene, camera, sunDir, sunColor, skyTop, skyHorizon, nightFactor, time) {
       analyticMat.uniforms.uTime.value = time;

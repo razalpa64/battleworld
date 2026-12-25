@@ -25,6 +25,18 @@ export interface SharedShaderUniforms {
 
 export const MAX_WORLD_RIPPLES = 12;
 
+export type ShaderQualityTier = 'low' | 'medium' | 'high' | 'ultra';
+let currentShaderQualityTier: ShaderQualityTier = 'medium';
+
+/** Sets global GLSL shader injection tier so Minimum/Low presets skip expensive POM/SSS/archNoise/Clearcoat shaders cleanly! */
+export function setShaderQualityTier(tier: ShaderQualityTier): void {
+  currentShaderQualityTier = tier;
+}
+
+export function getShaderQualityTier(): ShaderQualityTier {
+  return currentShaderQualityTier;
+}
+
 export function createSharedUniforms(): SharedShaderUniforms {
   const ripples: THREE.Vector4[] = Array.from({ length: MAX_WORLD_RIPPLES }, () => new THREE.Vector4(0, 0, 0, 0));
   return {
@@ -38,9 +50,9 @@ export function createSharedUniforms(): SharedShaderUniforms {
     uWetness: { value: 0 },
     uFogDensity: { value: 0.0022 },
     uWindStrength: { value: 0.55 },
-    uPomQuality: { value: 2.0 },
-    uLeafTranslucencyScale: { value: 1.0 },
-    uDynamicReflStrength: { value: 0.72 },
+    uPomQuality: { value: 0.0 },
+    uLeafTranslucencyScale: { value: 0.0 },
+    uDynamicReflStrength: { value: 0.0 },
     uRippleTex: { value: null },
     uHasRippleTex: { value: 0 },
     uRippleCenter: { value: new THREE.Vector2(420, 0) },
@@ -72,6 +84,7 @@ export function createAtmosphericSkyMaterial(): THREE.ShaderMaterial {
       uSunIntensity: { value: 1.15 },
       uCloudCover: { value: 0.42 },
       uCloudSpeed: { value: 0.012 },
+      uCloudQuality: { value: 2.0 },
       uNightFactor: { value: 0.0 },
       uFogHorizonBoost: { value: 0.0 },
     },
@@ -94,6 +107,7 @@ export function createAtmosphericSkyMaterial(): THREE.ShaderMaterial {
       uniform float uSunIntensity;
       uniform float uCloudCover;
       uniform float uCloudSpeed;
+      uniform float uCloudQuality;
       uniform float uNightFactor;
       uniform float uFogHorizonBoost;
 
@@ -181,19 +195,21 @@ export function createAtmosphericSkyMaterial(): THREE.ShaderMaterial {
           }
         }
 
-        // Procedural Volumetric Cumulus Cloud Deck (projected onto curved sky plane)
-        if (elev > 0.015 && uCloudCover > 0.02) {
+        // Procedural Volumetric Cumulus Cloud Deck (projected onto curved sky plane, quality-scaled!)
+        if (elev > 0.015 && uCloudCover > 0.02 && uCloudQuality > 0.5) {
           vec2 cloudUV = dir.xz / (elev + 0.16) * 0.85 + vec2(uTime * uCloudSpeed, uTime * uCloudSpeed * 0.45);
           float n1 = fbmClouds(cloudUV * 2.1);
-          float n2 = fbmClouds(cloudUV * 4.8 + vec2(3.4, -2.1));
-          float density = n1 * 0.72 + n2 * 0.28;
+          float density = n1;
+          float lit = 0.78;
+          if (uCloudQuality > 2.5) {
+            float n2 = fbmClouds(cloudUV * 4.8 + vec2(3.4, -2.1));
+            density = n1 * 0.72 + n2 * 0.28;
+            vec2 sunStep = normalize(sunDir.xz + vec2(0.001)) * 0.18;
+            float neighbor = fbmClouds((cloudUV + sunStep) * 2.1);
+            lit = clamp((n1 - neighbor) * 2.4 + 0.58, 0.15, 1.0);
+          }
           float cloudMask = smoothstep(0.66 - uCloudCover * 0.28, 0.92 - uCloudCover * 0.16, density);
           cloudMask *= smoothstep(0.015, 0.16, elev) * (1.0 - smoothstep(0.78, 1.0, elev) * 0.35);
-
-          // Fake volumetric self-shadowing along sun direction for sun-lit silver linings!
-          vec2 sunStep = normalize(sunDir.xz + vec2(0.001)) * 0.18;
-          float neighbor = fbmClouds((cloudUV + sunStep) * 2.1);
-          float lit = clamp((n1 - neighbor) * 2.4 + 0.58, 0.15, 1.0);
           float silverLining = pow(sunCos, 4.0) * (1.0 - cloudMask * 0.55) * 0.6;
 
           vec3 cloudBright = mix(vec3(1.0, 0.98, 0.95), uSunsetColor * 1.35, sunsetFactor * 0.78);
@@ -233,6 +249,7 @@ export function enhanceSSSFresnelMaterial<T extends THREE.MeshStandardMaterial>(
     windFreq?: number;
   }
 ): T {
+  if (currentShaderQualityTier === 'low') return mat;
   const sssColor = opts?.sssColor ?? new THREE.Color(0x6bbf59);
   const translucencyColor = opts?.translucencyColor ?? new THREE.Color(0xd8e85b);
   const sssStrength = opts?.sssStrength ?? 0.52;
@@ -365,6 +382,7 @@ export function enhanceArchitecturePBRMaterial<T extends THREE.MeshStandardMater
   shared: SharedShaderUniforms,
   opts?: { aoStrength?: number; rimStrength?: number; noiseScale?: number }
 ): T {
+  if (currentShaderQualityTier === 'low') return mat;
   const aoStrength = opts?.aoStrength ?? 0.28;
   const rimStrength = opts?.rimStrength ?? 0.22;
   const noiseScale = opts?.noiseScale ?? 0.35;
@@ -474,6 +492,7 @@ export function enhanceVehicleFresnelMaterial<T extends THREE.MeshStandardMateri
   rimIntensity = 0.45,
   flakeStrength = 0.85
 ): T {
+  if (currentShaderQualityTier === 'low') return mat;
   const phys = mat as unknown as THREE.MeshPhysicalMaterial;
   if (phys.isMeshPhysicalMaterial) {
     phys.clearcoat = 1.0;
@@ -615,6 +634,7 @@ export function enhanceParallaxOcclusionMaterial<T extends THREE.MeshStandardMat
     rimStrength?: number;
   }
 ): T {
+  if (currentShaderQualityTier === 'low') return mat;
   const pomScale = opts?.pomScale ?? 0.042;
   const pomBias = opts?.pomBias ?? 0.022;
   const enableWetRipples = opts?.enableWetRipples ?? false;
@@ -873,6 +893,7 @@ export function enhanceTerrainMaterial<T extends THREE.MeshStandardMaterial>(
   mat: T,
   shared: SharedShaderUniforms
 ): T {
+  if (currentShaderQualityTier === 'low') return mat;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uWetness = shared.uWetness;
     shader.uniforms.uTime = shared.uTime;

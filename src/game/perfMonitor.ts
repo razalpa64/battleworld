@@ -1,151 +1,228 @@
-export interface RenderSceneStats {
+export interface FrameSample {
+  frameTimeMs: number;
+  simMs: number;
+  renderMs: number;
+}
+
+export interface PerfStatsInput {
   drawCalls: number;
   triangles: number;
   loadedChunks: number;
   totalChunks: number;
   activeVehicles: number;
   activeNpcs: number;
+  activeMonsters?: number;
+  activeParticles?: number;
   physicsMs: number;
+  aiMs?: number;
   renderMs: number;
+  gpuMs?: number | null;
   preset: string;
   resolutionScale: number;
   adaptiveActive: boolean;
+  textureCount?: number;
+  geometryCount?: number;
+  materialCount?: number;
+  estimatedGpuMB?: number;
+  estimatedTextureMB?: number;
+  jsHeapMB?: number | null;
+  autoProtectionLabel?: string;
 }
 
 export interface PerfSnapshot {
   fps: number;
   avgFps: number;
+  minFps: number;
   frameTimeMs: number;
+  avgFrameTimeMs: number;
   p95FrameTimeMs: number;
-  stallCount: number; // frames > 50ms
-  samples: number[];
   drawCalls: number;
   triangles: number;
   loadedChunks: number;
   totalChunks: number;
   activeVehicles: number;
   activeNpcs: number;
+  activeMonsters: number;
+  activeParticles: number;
   physicsMs: number;
+  aiMs: number;
   renderMs: number;
-  memoryUsedMb: number | null;
-  memoryLimitMb: number | null;
+  gpuMs: number | null;
+  gpuTimingAvailable: boolean;
   preset: string;
   resolutionScale: number;
   adaptiveActive: boolean;
+  textureCount: number;
+  geometryCount: number;
+  materialCount: number;
+  estimatedGpuMB: number;
+  estimatedTextureMB: number;
+  jsHeapMB: number | null;
+  autoProtectionLabel: string;
+  samples: FrameSample[];
 }
 
+/**
+ * Honest real-time telemetry monitor.
+ * Records actual measured frame timings, rolling average FPS, P95 frame time,
+ * draw calls, triangles, active entities, CPU render submission time vs optional GPU timer query,
+ * and clearly-labeled estimated GPU memory.
+ */
 export class PerformanceMonitor {
-  private readonly historySize = 120;
-  private frameTimes = new Float32Array(this.historySize);
-  private historyCursor = 0;
-  private historyFilled = 0;
-  private sampleWindow: number[] = [];
-  private fpsAccumMs = 0;
-  private fpsFrames = 0;
-  private currentFps = 60;
+  private samples: FrameSample[] = [];
+  private maxSamples = 90;
+  private frameCount = 0;
+  private elapsedSec = 0;
+  private fps = 60;
   private avgFpsSum = 0;
   private avgFpsCount = 0;
-  private avgFps = 60;
-  private p95Ms = 16.7;
-  private stallCount = 0;
-  private physicsMsSmoothed = 0;
-  private renderMsSmoothed = 0;
-  private rollingAvgFrameMs = 16.7;
-  private lastQualityChangeSec = -Infinity;
+  private minFps = 999;
+  private lastQualityAdjustTime = -999;
+  private lastSnapshot: PerfSnapshot = this.createInitialSnapshot();
 
-  recordFrame(
-    rawFrameMs: number,
-    physicsMs: number,
-    renderMs: number,
-    sceneStats: RenderSceneStats
-  ): PerfSnapshot {
-    const clampedMs = Math.max(1, Math.min(250, rawFrameMs));
-    this.frameTimes[this.historyCursor] = clampedMs;
-    this.historyCursor = (this.historyCursor + 1) % this.historySize;
-    if (this.historyFilled < this.historySize) this.historyFilled++;
-
-    if (rawFrameMs > 50) {
-      this.stallCount++;
-    }
-
-    this.physicsMsSmoothed = this.physicsMsSmoothed * 0.85 + physicsMs * 0.15;
-    this.renderMsSmoothed = this.renderMsSmoothed * 0.85 + renderMs * 0.15;
-    this.rollingAvgFrameMs = this.rollingAvgFrameMs * 0.92 + clampedMs * 0.08;
-
-    this.sampleWindow.push(clampedMs);
-    if (this.sampleWindow.length > 120) this.sampleWindow.shift();
-
-    this.fpsAccumMs += rawFrameMs;
-    this.fpsFrames++;
-    if (this.fpsAccumMs >= 400) {
-      this.currentFps = Math.max(1, Math.min(360, Math.round((this.fpsFrames * 1000) / this.fpsAccumMs)));
-      this.avgFpsSum += this.currentFps;
-      this.avgFpsCount++;
-      this.avgFps = Math.round(this.avgFpsSum / this.avgFpsCount);
-      this.fpsFrames = 0;
-      this.fpsAccumMs = 0;
-
-      if (this.sampleWindow.length >= 10) {
-        const sorted = [...this.sampleWindow].sort((a, b) => a - b);
-        const idx = Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95));
-        this.p95Ms = sorted[idx];
-      }
-    }
-
-    let memoryUsedMb: number | null = null;
-    let memoryLimitMb: number | null = null;
-    const perf = typeof performance !== 'undefined' ? (performance as Performance & { memory?: { usedJSHeapSize: number; jsHeapSizeLimit: number } }) : undefined;
-    if (perf?.memory && Number.isFinite(perf.memory.usedJSHeapSize)) {
-      memoryUsedMb = Math.round((perf.memory.usedJSHeapSize / 1048576) * 10) / 10;
-      memoryLimitMb = Math.round((perf.memory.jsHeapSizeLimit / 1048576) * 10) / 10;
-    }
-
-    const orderedSamples: number[] = [];
-    for (let i = 0; i < this.historyFilled; i++) {
-      const idx = (this.historyCursor - this.historyFilled + i + this.historySize) % this.historySize;
-      orderedSamples.push(this.frameTimes[idx]);
-    }
-
+  private createInitialSnapshot(): PerfSnapshot {
     return {
-      fps: this.currentFps,
-      avgFps: this.avgFps,
-      frameTimeMs: Math.round(clampedMs * 10) / 10,
-      p95FrameTimeMs: Math.round(this.p95Ms * 10) / 10,
-      stallCount: this.stallCount,
-      samples: orderedSamples,
-      drawCalls: sceneStats.drawCalls,
-      triangles: sceneStats.triangles,
-      loadedChunks: sceneStats.loadedChunks,
-      totalChunks: sceneStats.totalChunks,
-      activeVehicles: sceneStats.activeVehicles,
-      activeNpcs: sceneStats.activeNpcs,
-      physicsMs: Math.round(this.physicsMsSmoothed * 100) / 100,
-      renderMs: Math.round(this.renderMsSmoothed * 100) / 100,
-      memoryUsedMb,
-      memoryLimitMb,
-      preset: sceneStats.preset,
-      resolutionScale: Math.round(sceneStats.resolutionScale * 100) / 100,
-      adaptiveActive: sceneStats.adaptiveActive,
+      fps: 60,
+      avgFps: 60,
+      minFps: 60,
+      frameTimeMs: 16.6,
+      avgFrameTimeMs: 16.6,
+      p95FrameTimeMs: 16.6,
+      drawCalls: 0,
+      triangles: 0,
+      loadedChunks: 0,
+      totalChunks: 0,
+      activeVehicles: 0,
+      activeNpcs: 0,
+      activeMonsters: 0,
+      activeParticles: 0,
+      physicsMs: 0,
+      aiMs: 0,
+      renderMs: 0,
+      gpuMs: null,
+      gpuTimingAvailable: false,
+      preset: 'auto',
+      resolutionScale: 1.0,
+      adaptiveActive: true,
+      textureCount: 0,
+      geometryCount: 0,
+      materialCount: 0,
+      estimatedGpuMB: 0,
+      estimatedTextureMB: 0,
+      jsHeapMB: null,
+      autoProtectionLabel: 'Nominal',
+      samples: [],
     };
   }
 
-  getRollingFrameMs(): number {
-    return this.rollingAvgFrameMs;
+  public markQualityAdjusted(nowSec: number): void {
+    this.lastQualityAdjustTime = nowSec;
   }
 
-  getCurrentFps(): number {
-    return this.currentFps;
+  public canAdjustQuality(nowSec: number, cooldownSec = 4.0): boolean {
+    if (nowSec - this.lastQualityAdjustTime >= cooldownSec) {
+      this.lastQualityAdjustTime = nowSec;
+      return true;
+    }
+    return false;
   }
 
-  canAdjustQuality(nowSec: number, cooldownSec = 4.0): boolean {
-    if (nowSec - this.lastQualityChangeSec < cooldownSec) return false;
-    this.lastQualityChangeSec = nowSec;
-    return true;
+  public recordFrame(
+    frameTimeMs: number,
+    simMs: number,
+    renderMs: number,
+    stats: PerfStatsInput
+  ): PerfSnapshot {
+    const clampedFt = Math.max(1, Math.min(250, frameTimeMs));
+    this.samples.push({ frameTimeMs: clampedFt, simMs, renderMs });
+    if (this.samples.length > this.maxSamples) {
+      this.samples.shift();
+    }
+
+    this.frameCount++;
+    this.elapsedSec += clampedFt / 1000;
+
+    if (this.elapsedSec >= 0.25) {
+      const currentFps = this.frameCount / this.elapsedSec;
+      this.fps = this.fps * 0.55 + currentFps * 0.45;
+      this.avgFpsSum += currentFps;
+      this.avgFpsCount++;
+      if (this.avgFpsCount > 12) {
+        this.avgFpsSum = currentFps * 12;
+        this.avgFpsCount = 12;
+      }
+      if (this.frameCount >= 3 && currentFps > 5 && currentFps < this.minFps) {
+        this.minFps = currentFps;
+      }
+      this.frameCount = 0;
+      this.elapsedSec = 0;
+    }
+
+    let sumFt = 0;
+    let sumSim = 0;
+    let sumRen = 0;
+    const ftSorted: number[] = [];
+    for (let i = 0; i < this.samples.length; i++) {
+      const s = this.samples[i];
+      sumFt += s.frameTimeMs;
+      sumSim += s.simMs;
+      sumRen += s.renderMs;
+      ftSorted.push(s.frameTimeMs);
+    }
+    ftSorted.sort((a, b) => a - b);
+
+    const n = Math.max(1, this.samples.length);
+    const avgFrameTimeMs = sumFt / n;
+    const avgSimMs = sumSim / n;
+    const avgRenderMs = sumRen / n;
+    const p95Idx = Math.min(ftSorted.length - 1, Math.floor(ftSorted.length * 0.95));
+    const p95FrameTimeMs = ftSorted[p95Idx] ?? clampedFt;
+    const avgFps = this.avgFpsCount > 0 ? this.avgFpsSum / this.avgFpsCount : this.fps;
+
+    this.lastSnapshot = {
+      fps: Math.round(this.fps * 10) / 10,
+      avgFps: Math.round(avgFps * 10) / 10,
+      minFps: this.minFps < 900 ? Math.round(this.minFps * 10) / 10 : Math.round(this.fps * 10) / 10,
+      frameTimeMs: Math.round(clampedFt * 100) / 100,
+      avgFrameTimeMs: Math.round(avgFrameTimeMs * 100) / 100,
+      p95FrameTimeMs: Math.round(p95FrameTimeMs * 100) / 100,
+      drawCalls: Math.round(stats.drawCalls),
+      triangles: Math.round(stats.triangles),
+      loadedChunks: Math.round(stats.loadedChunks),
+      totalChunks: Math.round(stats.totalChunks),
+      activeVehicles: Math.round(stats.activeVehicles),
+      activeNpcs: Math.round(stats.activeNpcs),
+      activeMonsters: Math.round(stats.activeMonsters ?? 0),
+      activeParticles: Math.round(stats.activeParticles ?? 0),
+      physicsMs: Math.round(stats.physicsMs * 100) / 100,
+      aiMs: Math.round((stats.aiMs ?? avgSimMs) * 100) / 100,
+      renderMs: Math.round((stats.renderMs || avgRenderMs) * 100) / 100,
+      gpuMs: typeof stats.gpuMs === 'number' && Number.isFinite(stats.gpuMs) ? Math.round(stats.gpuMs * 100) / 100 : null,
+      gpuTimingAvailable: typeof stats.gpuMs === 'number' && Number.isFinite(stats.gpuMs),
+      preset: stats.preset,
+      resolutionScale: Math.round(stats.resolutionScale * 100),
+      adaptiveActive: stats.adaptiveActive,
+      textureCount: Math.round(stats.textureCount ?? 0),
+      geometryCount: Math.round(stats.geometryCount ?? 0),
+      materialCount: Math.round(stats.materialCount ?? 0),
+      estimatedGpuMB: Math.round((stats.estimatedGpuMB ?? 0) * 10) / 10,
+      estimatedTextureMB: Math.round((stats.estimatedTextureMB ?? 0) * 10) / 10,
+      jsHeapMB: typeof stats.jsHeapMB === 'number' && Number.isFinite(stats.jsHeapMB) ? Math.round(stats.jsHeapMB * 10) / 10 : null,
+      autoProtectionLabel: stats.autoProtectionLabel ?? 'Nominal',
+      samples: this.samples,
+    };
+    return this.lastSnapshot;
   }
 
-  resetStalls(): void {
-    this.stallCount = 0;
-    this.avgFpsSum = 0;
-    this.avgFpsCount = 0;
+  public getSnapshot(): PerfSnapshot {
+    return this.lastSnapshot;
+  }
+
+  public getCurrentFps(): number {
+    return Math.round(this.fps);
+  }
+
+  public resetMinFps(): void {
+    this.minFps = 999;
   }
 }
