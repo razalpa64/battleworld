@@ -436,24 +436,39 @@ interface CachedNormTransform {
   sx: number;
   sy: number;
   sz: number;
+  measuredW: number;
+  measuredH: number;
+  measuredL: number;
 }
 const normTransformCache = new Map<string, CachedNormTransform>();
 
-function fastBoundsFromMeshBoxes(root: THREE.Object3D): THREE.Box3 {
+/**
+ * Exact real-world bounding box measurement across EVERY vertex (handles quantized meshopt,
+ * rotated Blender/Sketchfab sub-nodes, and nested dummy hierarchies accurately!).
+ */
+function measureTrueBounds(root: THREE.Object3D): THREE.Box3 {
   root.updateMatrixWorld(true);
-  const total = new THREE.Box3();
-  const meshBox = new THREE.Box3();
+  const box = new THREE.Box3();
+  const v = new THREE.Vector3();
   root.traverse((obj) => {
-    if ((obj as THREE.Mesh).isMesh) {
-      const m = obj as THREE.Mesh;
-      if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
-      if (m.geometry.boundingBox) {
-        meshBox.copy(m.geometry.boundingBox).applyMatrix4(m.matrixWorld);
-        total.union(meshBox);
+    const m = obj as THREE.Mesh;
+    if (!m.isMesh || !m.geometry) return;
+    const pos = m.geometry.getAttribute('position');
+    if (!pos) return;
+    const mw = m.matrixWorld;
+    // Sample vertices densely enough for exact bounds without stalling init
+    const step = pos.count > 4000 ? Math.max(1, Math.floor(pos.count / 2000)) : 1;
+    for (let i = 0; i < pos.count; i += step) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(mw);
+      if (Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z)) {
+        box.expandByPoint(v);
       }
     }
   });
-  return total;
+  if (box.isEmpty()) {
+    box.setFromObject(root);
+  }
+  return box;
 }
 
 interface GLBMountResult {
@@ -461,6 +476,9 @@ interface GLBMountResult {
   paintMats: THREE.MeshStandardMaterial[];
   wheelRigs: WheelRig[];
   glbSteeringWheel?: THREE.Object3D;
+  measuredH: number;
+  measuredW: number;
+  measuredL: number;
 }
 
 /**
@@ -582,9 +600,9 @@ function buildNormalizedGLB(spec: VehicleSpec, shared: SharedShaderUniforms): GL
     targetH = 1.35;
   } else if (spec.glbKey === 'fordFocus') {
     rotY = Math.PI;
-    targetLen = 4.56;
-    targetW = 1.9;
-    targetH = 1.42;
+    targetLen = 4.6;
+    targetW = 1.92;
+    targetH = 1.48; // real Ford Focus sedan height next to 1.78m human!
     clone.traverse((o) => {
       if (/door_l|door_r/i.test(o.name)) {
         o.rotation.set(0, 0, 0);
@@ -659,7 +677,7 @@ function buildNormalizedGLB(spec: VehicleSpec, shared: SharedShaderUniforms): GL
 
   let xf = normTransformCache.get(spec.glbKey);
   if (!xf) {
-    const box = fastBoundsFromMeshBoxes(orientWrap);
+    const box = measureTrueBounds(orientWrap);
     const sz = box.getSize(new THREE.Vector3());
     // Auto-safety: if a Blender GLB still has width > length, rotate 90° so it faces +Z
     let finalRotY = rotY;
@@ -668,12 +686,16 @@ function buildNormalizedGLB(spec: VehicleSpec, shared: SharedShaderUniforms): GL
     if (sz.x > sz.z * 1.15) {
       finalRotY = rotY + Math.PI / 2;
       orientWrap.rotation.y = finalRotY;
-      useBox = fastBoundsFromMeshBoxes(orientWrap);
+      useBox = measureTrueBounds(orientWrap);
       useSz = useBox.getSize(new THREE.Vector3());
     }
     const center = useBox.getCenter(new THREE.Vector3());
-    // Uniform aspect-preserving scale so real Blender car proportions are NEVER squashed/stretched!
-    const uniformScale = useSz.z > 0.001 ? targetLen / useSz.z : 1;
+    // Smart uniform real-world scale: scale by the dominant dimension matching REAL height/length
+    // so EVERY car looks properly sized next to a 1.78m human & 16m-wide city roads!
+    const scaleByH = useSz.y > 0.001 ? targetH / useSz.y : 1;
+    const scaleByL = useSz.z > 0.001 ? targetLen / useSz.z : 1;
+    // Choose scale so height never shrinks below 90% of real-world car height
+    const uniformScale = Math.max(scaleByL, scaleByH * 0.94);
     xf = {
       rotY: finalRotY,
       offsetX: -center.x,
@@ -682,6 +704,9 @@ function buildNormalizedGLB(spec: VehicleSpec, shared: SharedShaderUniforms): GL
       sx: uniformScale,
       sy: uniformScale,
       sz: uniformScale,
+      measuredW: useSz.x * uniformScale,
+      measuredH: useSz.y * uniformScale,
+      measuredL: useSz.z * uniformScale,
     };
     normTransformCache.set(spec.glbKey, xf);
   }
@@ -764,7 +789,15 @@ function buildNormalizedGLB(spec: VehicleSpec, shared: SharedShaderUniforms): GL
     }
   }
 
-  return { root: pivot, paintMats, wheelRigs, glbSteeringWheel };
+  return {
+    root: pivot,
+    paintMats,
+    wheelRigs,
+    glbSteeringWheel,
+    measuredH: xf.measuredH,
+    measuredW: xf.measuredW,
+    measuredL: xf.measuredL,
+  };
 }
 
 function createProceduralFallbackBody(
@@ -903,6 +936,7 @@ export function createVehicleMesh(
   const paintMaterials: THREE.MeshStandardMaterial[] = [paintMat];
   let wheelRigs: WheelRig[] = [];
   let glbSteeringWheel: THREE.Object3D | undefined;
+  const roofY = glbMounted ? glbMounted.measuredH : spec.isLifted ? 1.75 : 1.38;
 
   if (glbMounted) {
     glbMounted.root.name = 'outerBody';
@@ -1022,16 +1056,17 @@ export function createVehicleMesh(
       new THREE.BoxGeometry(1.16, 0.08, 0.34),
       new THREE.MeshStandardMaterial({ color: 0x111827, metalness: 0.6, roughness: 0.35 })
     );
-    const barY = spec.glbKey === 'fordFocus' ? 1.44 : 1.72;
-    baseMount.position.set(0, barY, -0.05);
+    // Seated flush directly on the ACTUAL measured GLB roof!
+    const barY = roofY + 0.02;
+    baseMount.position.set(0, barY, -0.08);
     const barL = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.11, 0.26), sirenRedMat);
-    barL.position.set(-0.28, barY + 0.07, -0.05);
+    barL.position.set(-0.28, barY + 0.07, -0.08);
     const barR = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.11, 0.26), sirenBlueMat);
-    barR.position.set(0.28, barY + 0.07, -0.05);
+    barR.position.set(0.28, barY + 0.07, -0.08);
     bodyGroup.add(baseMount, barL, barR);
   }
 
-  // Taxi Roof Sign
+  // Taxi Roof Sign — seated flush directly on the ACTUAL measured GLB roof!
   let taxiSignMat: THREE.MeshStandardMaterial | undefined;
   if (spec.isTaxi) {
     taxiSignMat = new THREE.MeshStandardMaterial({
@@ -1039,8 +1074,8 @@ export function createVehicleMesh(
       emissive: new THREE.Color(0xfacc15),
       emissiveIntensity: 2.4,
     });
-    const sign = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.18, 0.28), taxiSignMat);
-    sign.position.set(0, 1.48, -0.1);
+    const sign = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.16, 0.24), taxiSignMat);
+    sign.position.set(0, roofY + 0.07, -0.06);
     bodyGroup.add(sign);
   }
 

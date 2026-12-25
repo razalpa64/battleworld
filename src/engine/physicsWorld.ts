@@ -432,8 +432,11 @@ export class PhysicsWorld {
           }
           outQuat.set(r.x, r.y, r.z, r.w);
           outVel.set(lv.x, lv.y, lv.z);
-          if (outVel.lengthSq() > 115 * 115) {
-            outVel.setLength(115);
+          // Clamp velocity strictly to this vehicle's real top speed (+boost headroom)
+          // so a Ford Focus Sedan can NEVER spike to 340 km/h in Gear 1!
+          const hardCapMps = (this.cfg.maxSpeedKmh / 3.6) * 1.24;
+          if (outVel.lengthSq() > hardCapMps * hardCapMps) {
+            outVel.setLength(hardCapMps);
             rb.setLinvel({ x: outVel.x, y: outVel.y, z: outVel.z }, true);
           }
         }

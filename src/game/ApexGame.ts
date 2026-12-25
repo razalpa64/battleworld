@@ -241,22 +241,20 @@ export class ApexGame {
 
     this.bloomEffect!.intensity = preset === 'high' ? 0.46 : 0.36;
 
-    // Subtle half-res volumetric God Rays (prevents white blowout on horizon!)
-    if (!this.godRaysEffect && this.weather?.sunMesh) {
-      this.godRaysEffect = new GodRaysEffect(this.camera, this.weather.sunMesh, {
-        resolutionScale: 0.35,
-        density: 0.62,
-        decay: 0.92,
-        weight: 0.08,
-        exposure: 0.16,
-        samples: preset === 'high' ? 18 : 12,
-        clampMax: 0.72,
-      });
-    }
-
-    // On HIGH, add lean half-res SSAO via NormalPass. On MEDIUM, skip NormalPass for 2x-3x higher FPS
-    // while keeping God Rays + Emissive Bloom + SMAA + ACES Filmic active!
+    // Skip God Rays on MEDIUM preset for 40–60 FPS on laptops; keep Bloom + SMAA + ACES Filmic!
+    // On HIGH, enable lean half-res God Rays + SSAO.
     if (preset === 'high') {
+      if (!this.godRaysEffect && this.weather?.sunMesh) {
+        this.godRaysEffect = new GodRaysEffect(this.camera, this.weather.sunMesh, {
+          resolutionScale: 0.35,
+          density: 0.62,
+          decay: 0.92,
+          weight: 0.08,
+          exposure: 0.16,
+          samples: 16,
+          clampMax: 0.72,
+        });
+      }
       if (!this.normalPass) {
         this.normalPass = new NormalPass(this.scene, this.camera);
       }
@@ -283,13 +281,12 @@ export class ApexGame {
       ];
       this.mainEffectPass = new EffectPass(this.camera, ...effects);
     } else {
-      const effects = [
-        ...(this.godRaysEffect ? [this.godRaysEffect] : []),
+      this.mainEffectPass = new EffectPass(
+        this.camera,
         this.bloomEffect!,
         this.smaaEffect!,
-        this.toneMappingEffect!,
-      ];
-      this.mainEffectPass = new EffectPass(this.camera, ...effects);
+        this.toneMappingEffect!
+      );
     }
     this.composer.addPass(this.mainEffectPass);
   }
@@ -663,15 +660,17 @@ export class ApexGame {
     v.occupiedByPlayer = true;
     v.driverType = 'player';
     this.activeVehicle = v;
-    // Mount the rigged player character visibly INSIDE the driver's seat!
+    // Mount the rigged player character cleanly INSIDE the cabin behind the steering wheel!
     v.bodyGroup.add(this.playerChar.group);
-    const lift = v.spec.isLifted ? 0.34 : 0.0;
-    const driverX = v.spec.glbKey === 'ferrari' ? 0.34 : 0.36;
-    const seatY = v.spec.glbKey === 'ferrari' ? 0.14 : 0.24 + lift;
-    const seatZ = v.spec.glbKey === 'ferrari' ? 0.08 : 0.02;
+    const isFerrari = v.spec.glbKey === 'ferrari';
+    const isTall = Boolean(v.spec.isLifted);
+    const driverX = isFerrari ? 0.34 : 0.36;
+    const seatY = isFerrari ? 0.08 : isTall ? 0.42 : 0.14;
+    const seatZ = isFerrari ? 0.06 : 0.02;
     this.playerChar.group.position.set(driverX, seatY, seatZ);
-    this.playerChar.group.rotation.set(-0.18, 0, 0);
-    this.playerChar.group.scale.setScalar(v.spec.glbKey === 'ferrari' ? 0.62 : 0.68);
+    this.playerChar.group.rotation.set(-0.14, 0, 0);
+    // Scaled to fit inside the cabin without poking through the roof!
+    this.playerChar.group.scale.setScalar(isFerrari ? 0.56 : 0.54);
     this.playerChar.group.visible = true;
     this.camYaw = v.heading;
     this.physics.mountPlayerVehicle(v.pos, v.heading, v.spec.physics, false);

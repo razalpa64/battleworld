@@ -58,7 +58,15 @@ export function createPlayerCharacter(
     if (assets?.characters.soldier) {
       model.rotation.y = Math.PI;
     }
-    model.scale.setScalar(1.0);
+    // Normalize exact real-world human height to 1.76m so cars & buildings have accurate scale!
+    model.updateMatrixWorld(true);
+    const charBox = new THREE.Box3().setFromObject(model);
+    const charH = charBox.getSize(new THREE.Vector3()).y;
+    if (charH > 0.1 && Number.isFinite(charH)) {
+      model.scale.setScalar(1.76 / charH);
+    } else {
+      model.scale.setScalar(1.0);
+    }
     group.add(model);
 
     if (animSrc.animations.length > 0) {
