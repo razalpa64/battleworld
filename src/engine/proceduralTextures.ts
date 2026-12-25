@@ -151,12 +151,12 @@ export function createAsphaltPBR(size = 512): PBRTextureSet {
       const crack = Math.abs(tileableFbm(u, v, 8, 3, 303) - 0.5);
       const crackFactor = crack < 0.01 ? 0.45 : 1.0;
 
-      // Double yellow center line + crisp white edge shoulders + subtle lane dashes
-      const isEdgeLine = (u > 0.035 && u < 0.058) || (u > 0.942 && u < 0.965);
+      // Bold double yellow center line + crisp white edge shoulders + lane dashes
+      const isEdgeLine = (u > 0.025 && u < 0.062) || (u > 0.938 && u < 0.975);
       const isDoubleYellow =
-        (Math.abs(u - 0.486) < 0.008 || Math.abs(u - 0.514) < 0.008);
+        (Math.abs(u - 0.48) < 0.013 || Math.abs(u - 0.52) < 0.013);
       const isLaneDash =
-        (Math.abs(u - 0.26) < 0.009 || Math.abs(u - 0.74) < 0.009) && (v * 3) % 1 < 0.42;
+        (Math.abs(u - 0.26) < 0.011 || Math.abs(u - 0.74) < 0.011) && (v * 3) % 1 < 0.48;
 
       const h = aggregate * 0.55 + micro * 0.45 - (crack < 0.01 ? 0.25 : 0);
       height[y * size + x] = h;

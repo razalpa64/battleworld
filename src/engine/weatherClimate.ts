@@ -71,9 +71,67 @@ export function createWeatherSystem(
   world: WorldObjects,
   assets?: LoadedAssets
 ): WeatherSystem {
-  // Physical Preetham Sky dome
+  // Crisp Calibrated Atmospheric Sky Dome (rich California blue noon, golden sunset, starry indigo night — ZERO whiteout!)
+  const skyUniformsCustom = {
+    uZenith: { value: new THREE.Color(0x1f6fd4) },
+    uHorizon: { value: new THREE.Color(0x9bc7f2) },
+    uSunDir: { value: new THREE.Vector3(0.4, 0.7, 0.4).normalize() },
+    uSunCol: { value: new THREE.Color(0xfff4d6) },
+    uNight: { value: 0.0 },
+  };
+  const skyDome = new THREE.Mesh(
+    new THREE.SphereGeometry(5200, 28, 18),
+    new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+      uniforms: skyUniformsCustom,
+      vertexShader: `
+        varying vec3 vDir;
+        void main() {
+          vDir = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uZenith;
+        uniform vec3 uHorizon;
+        uniform vec3 uSunDir;
+        uniform vec3 uSunCol;
+        uniform float uNight;
+        varying vec3 vDir;
+        float hash21(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+        }
+        void main() {
+          float h = clamp(vDir.y, 0.0, 1.0);
+          vec3 col = mix(uHorizon, uZenith, pow(h, 0.48));
+          // Subtle crisp sun disc & warm atmospheric halo (never washes out sky!)
+          float sunAmt = max(dot(normalize(vDir), normalize(uSunDir)), 0.0);
+          float halo = pow(sunAmt, 16.0) * 0.22 * (1.0 - uNight * 0.85);
+          float disc = smoothstep(0.9985, 0.9996, sunAmt) * (1.0 - uNight * 0.9);
+          col += uSunCol * (halo + disc * 1.1);
+          // Soft subtle cloud wisps above horizon
+          if (vDir.y > 0.08) {
+            vec2 cUv = vDir.xz / (vDir.y + 0.18) * 1.8;
+            float n = sin(cUv.x * 1.7 + cUv.y * 0.9) * cos(cUv.y * 1.5 - cUv.x * 0.6) * 0.5 + 0.5;
+            float cloud = smoothstep(0.62, 0.92, n) * smoothstep(0.08, 0.3, vDir.y) * (1.0 - uNight * 0.8);
+            col = mix(col, mix(vec3(0.96, 0.97, 1.0), uSunCol, 0.18), cloud * 0.28);
+          }
+          // Crisp night stars
+          if (uNight > 0.35 && vDir.y > 0.05) {
+            float st = hash21(floor(vDir.xz * 240.0 + vDir.y * 160.0));
+            if (st > 0.9965) col += vec3(0.85, 0.92, 1.0) * uNight * smoothstep(0.05, 0.3, vDir.y);
+          }
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    })
+  );
+  scene.add(skyDome);
   const sky = new Sky();
   sky.scale.setScalar(6500);
+  sky.visible = false; // replaced by calibrated skyDome for rich blue skies & zero whiteout!
   scene.add(sky);
 
   const fog = new THREE.FogExp2(0x7fb2e8, 0.00018);
@@ -466,18 +524,14 @@ export function createWeatherSystem(
       const skyPhi = THREE.MathUtils.degToRad(90 - skyElev);
       const skySunVec = tmpSkySunVec.setFromSphericalCoords(1, skyPhi, theta);
 
-      const skyUniforms = sky.material.uniforms;
-      skyUniforms['rayleigh'].value = rayleigh;
-      skyUniforms['mieCoefficient'].value =
-        (currentWeather === 'mist' ? 0.0045 : 0.00055) * (turbidity / 1.5);
-      skyUniforms['mieDirectionalG'].value = 0.72;
-      skyUniforms['sunPosition'].value.copy(skySunVec);
-      if (skyUniforms['cloudCoverage']) {
-        skyUniforms['cloudCoverage'].value =
-          currentWeather === 'storm' ? 0.82 : state.nightFactor > 0.7 ? 0.25 : 0.42;
-        skyUniforms['cloudDensity'].value =
-          currentWeather === 'storm' ? 0.82 : 0.4;
-      }
+      skyUniformsCustom.uZenith.value
+        .copy(curHemiSky)
+        .lerp(tmpColA.setHex(state.nightFactor > 0.5 ? 0x0b1736 : 0x1a68d1), state.nightFactor > 0.5 ? 0.65 : 0.45);
+      skyUniformsCustom.uHorizon.value.copy(curFogCol);
+      skyUniformsCustom.uSunDir.value.copy(skySunVec);
+      skyUniformsCustom.uSunCol.value.copy(curSunCol);
+      skyUniformsCustom.uNight.value = state.nightFactor;
+      skyDome.position.copy(playerPos);
 
       shared.uSunDir.value.copy(sunVec).normalize();
       shared.uSunColor.value.copy(curSunCol);

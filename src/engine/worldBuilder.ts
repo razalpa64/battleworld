@@ -190,6 +190,7 @@ export function buildWorld(
     metalness: 0.1,
     aoMap: crispRoadPBR.aoMap,
     aoMapIntensity: 0.75,
+    side: THREE.DoubleSide,
     polygonOffset: true,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
@@ -216,6 +217,7 @@ export function buildWorld(
     roughnessMap: assets.pbr.concrete.roughnessMap,
     roughness: 0.78,
     metalness: 0.1,
+    side: THREE.DoubleSide,
   });
 
   const roadGroup = new THREE.Group();
@@ -251,7 +253,8 @@ export function buildWorld(
 
       if (s < steps) {
         const i0 = s * 2;
-        indices.push(i0, i0 + 2, i0 + 1, i0 + 1, i0 + 2, i0 + 3);
+        // Correct upward (+Y) CCW winding order so road ribbons are NEVER back-face culled!
+        indices.push(i0, i0 + 1, i0 + 2, i0 + 1, i0 + 3, i0 + 2);
       }
     }
 
@@ -267,7 +270,6 @@ export function buildWorld(
     roadGroup.add(rMesh);
 
     // Curved Seamless Concrete Bridge Deck, Guardrails & Support Piers built from exact smoothT curve!
-    // (Eliminates the broken tilted floating BoxGeometry bridge caused by default XYZ Euler order!)
     if (seg.isBridge) {
       const deckPos: number[] = [];
       const deckUvs: number[] = [];
@@ -278,8 +280,8 @@ export function buildWorld(
       const halfDeck = seg.width * 0.5 + 0.9;
       const pNx = -dz / len;
       const pNz = dx / len;
-      const deckThick = 1.15;
-      const railH = 1.15;
+      const deckThick = 1.25;
+      const railH = 1.05;
       const dy = (b.y ?? 3.0) - (a.y ?? 3.0);
       const angle = Math.atan2(dx, dz);
 
@@ -288,12 +290,14 @@ export function buildWorld(
         const st = t * t * (3 - 2 * t);
         const cx = a.x + dx * t;
         const cz = a.z + dz * t;
-        const cy = (a.y ?? 3.0) + dy * st + 0.16;
+        // Keep bridge under-deck strictly -0.14m below asphalt (0.36m clearance = ZERO bleed-through!)
+        const roadTopY = (a.y ?? 3.0) + dy * st + 0.22;
+        const cy = roadTopY - 0.14;
         const lx = cx - pNx * halfDeck;
         const lz = cz - pNz * halfDeck;
         const rx = cx + pNx * halfDeck;
         const rz = cz + pNz * halfDeck;
-        const uV = (t * len) / 14;
+        const uV = (t * len) / 10;
 
         // Under-deck box cross-section: 0=LT, 1=RT, 2=LB, 3=RB
         deckPos.push(
@@ -306,13 +310,13 @@ export function buildWorld(
         if (s < steps) {
           const i0 = s * 4;
           const i1 = i0 + 4;
-          // Left side face, Right side face, Bottom face
+          // Left side face, Right side face, Bottom face (NO top face fighting road!)
           deckIdx.push(i0, i0 + 2, i1, i1, i0 + 2, i1 + 2);
           deckIdx.push(i0 + 1, i1 + 1, i0 + 3, i0 + 3, i1 + 1, i1 + 3);
           deckIdx.push(i0 + 2, i0 + 3, i1 + 2, i1 + 2, i0 + 3, i1 + 3);
         }
 
-        // Raised concrete side guardrails along exact curve
+        // Raised concrete side guardrails with clean non-stretched UVs!
         for (const side of [-1, 1]) {
           const gx = cx + pNx * (halfDeck - 0.25) * side;
           const gz = cz + pNz * (halfDeck - 0.25) * side;
@@ -320,10 +324,11 @@ export function buildWorld(
           wallPos.push(
             gx - pNx * 0.22, cy, gz - pNz * 0.22,
             gx + pNx * 0.22, cy, gz + pNz * 0.22,
-            gx - pNx * 0.22, cy + railH, gz - pNz * 0.22,
-            gx + pNx * 0.22, cy + railH, gz + pNz * 0.22
+            gx - pNx * 0.22, roadTopY + railH, gz - pNz * 0.22,
+            gx + pNx * 0.22, roadTopY + railH, gz + pNz * 0.22
           );
-          wallUvs.push(0, uV, 1, uV, 0, uV, 1, uV);
+          // Map V vertically (0 bottom -> 0.5 top) so concrete NEVER stretches into vertical barcodes!
+          wallUvs.push(uV * 0.5, 0, uV * 0.5, 0, uV * 0.5, 0.5, uV * 0.5, 0.5);
           if (s < steps) {
             const p0 = base - 8;
             wallIdx.push(p0, base, p0 + 2, p0 + 2, base, base + 2);
@@ -358,18 +363,19 @@ export function buildWorld(
         physics?.addStaticBox(mx, 0, mz, 0.35, 1.0, len * 0.5, angle);
       }
 
-      // Solid concrete piers including BOTH end abutments (p = 0, 0.25, 0.5, 0.75, 1.0) so NOTHING ever floats!
+      // Solid concrete piers capped strictly UNDER the bridge deck (-1.2m below road surface!)
+      // Guarantees ZERO cylinders can EVER poke up through the asphalt road!
       for (const p of [0.0, 0.25, 0.5, 0.75, 1.0]) {
         const st = p * p * (3 - 2 * p);
         const px = a.x + dx * p;
         const pz = a.z + dz * p;
-        const py = (a.y ?? 3.0) + dy * st + 0.05;
-        const pierH = Math.max(4, py + 12);
+        const deckBottomY = (a.y ?? 3.0) + dy * st - deckThick + 0.12;
+        const pierH = Math.max(4, deckBottomY + 12);
         const pier = new THREE.Mesh(
           new THREE.CylinderGeometry(p === 0 || p === 1 ? 2.6 : 1.5, p === 0 || p === 1 ? 3.2 : 1.9, pierH, 10),
           bridgeDeckMat
         );
-        pier.position.set(px, py - pierH * 0.5, pz);
+        pier.position.set(px, deckBottomY - pierH * 0.5, pz);
         pier.receiveShadow = true;
         roadGroup.add(pier);
       }
