@@ -30,11 +30,18 @@ export interface VFXSystem {
   dispose: () => void;
 }
 
-function createSoftGlowTexture(inner = 'rgba(255,255,255,1)', mid = 'rgba(255,200,120,0.45)'): THREE.CanvasTexture {
+function makeFallbackDataTex(rgba: [number, number, number, number]): THREE.Texture {
+  const t = new THREE.DataTexture(new Uint8Array(rgba), 1, 1);
+  t.needsUpdate = true;
+  return t;
+}
+
+function createSoftGlowTexture(inner = 'rgba(255,255,255,1)', mid = 'rgba(255,200,120,0.45)'): THREE.Texture {
   const c = document.createElement('canvas');
   c.width = 64;
   c.height = 64;
-  const ctx = c.getContext('2d')!;
+  const ctx = c.getContext('2d');
+  if (!ctx) return makeFallbackDataTex([255, 220, 150, 255]);
   const grad = ctx.createRadialGradient(32, 32, 1, 32, 32, 30);
   grad.addColorStop(0, inner);
   grad.addColorStop(0.32, mid);
@@ -47,11 +54,12 @@ function createSoftGlowTexture(inner = 'rgba(255,255,255,1)', mid = 'rgba(255,20
   return t;
 }
 
-function createSoftSmokeTexture(): THREE.CanvasTexture {
+function createSoftSmokeTexture(): THREE.Texture {
   const c = document.createElement('canvas');
   c.width = 64;
   c.height = 64;
-  const ctx = c.getContext('2d')!;
+  const ctx = c.getContext('2d');
+  if (!ctx) return makeFallbackDataTex([235, 240, 248, 180]);
   const grad = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
   grad.addColorStop(0, 'rgba(245,248,252,0.55)');
   grad.addColorStop(0.45, 'rgba(220,228,238,0.28)');
@@ -64,11 +72,12 @@ function createSoftSmokeTexture(): THREE.CanvasTexture {
   return t;
 }
 
-function createSkidTexture(): THREE.CanvasTexture {
+function createSkidTexture(): THREE.Texture {
   const c = document.createElement('canvas');
   c.width = 64;
   c.height = 32;
-  const ctx = c.getContext('2d')!;
+  const ctx = c.getContext('2d');
+  if (!ctx) return makeFallbackDataTex([16, 16, 20, 190]);
   ctx.clearRect(0, 0, 64, 32);
   ctx.fillStyle = 'rgba(14, 14, 18, 0.7)';
   ctx.fillRect(6, 2, 14, 28);

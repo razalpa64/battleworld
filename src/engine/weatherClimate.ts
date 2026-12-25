@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { LoadedAssets, ensureHDRI } from './assetLoader';
 import { SharedShaderUniforms } from './shaders';
-import { WorldObjects } from './worldBuilder';
+import { WorldBuildResult } from './worldBuilder';
 
 export type WeatherMode = 'sunny' | 'golden' | 'mist' | 'storm' | 'snow' | 'night';
 export type SeasonMode = 'spring' | 'summer' | 'autumn' | 'winter';
@@ -36,11 +36,17 @@ export interface WeatherSystem {
   ) => void;
 }
 
-function createSoftDiscTex(kind: 'snow' | 'petal' | 'glow'): THREE.CanvasTexture {
+function createSoftDiscTex(kind: 'snow' | 'petal' | 'glow'): THREE.Texture {
   const c = document.createElement('canvas');
   c.width = 64;
   c.height = 64;
-  const ctx = c.getContext('2d')!;
+  const ctx = c.getContext('2d');
+  if (!ctx) {
+    const dt = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+    dt.needsUpdate = true;
+    dt.colorSpace = THREE.SRGBColorSpace;
+    return dt;
+  }
   if (kind === 'petal') {
     ctx.translate(32, 32);
     ctx.rotate(-0.4);
@@ -68,7 +74,7 @@ function createSoftDiscTex(kind: 'snow' | 'petal' | 'glow'): THREE.CanvasTexture
 export function createWeatherSystem(
   scene: THREE.Scene,
   shared: SharedShaderUniforms,
-  world: WorldObjects,
+  world: Pick<WorldBuildResult, 'updateSeasonColors' | 'setWetness'>,
   assets?: LoadedAssets
 ): WeatherSystem {
   // Crisp Calibrated Atmospheric Sky Dome (rich California blue noon, golden sunset, starry indigo night — ZERO whiteout!)
@@ -561,6 +567,7 @@ export function createWeatherSystem(
 
       // Update world season & night lights
       world.updateSeasonColors(currentSeason, state.nightFactor);
+      world.setWetness(state.wetness);
 
       sunMesh.position.copy(playerPos).addScaledVector(sunVec, 950);
       sunMesh.visible = state.nightFactor < 0.75;

@@ -597,3 +597,60 @@ export const VolumetricFogGodRaysShader = {
     }
   `,
 };
+
+export function createWetAsphaltMaterial(
+  pbr: { map: THREE.Texture; normalMap?: THREE.Texture; roughnessMap?: THREE.Texture },
+  shared: SharedShaderUniforms
+): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0x383d46,
+    map: pbr.map,
+    normalMap: pbr.normalMap ?? null,
+    roughnessMap: pbr.roughnessMap ?? null,
+    roughness: 0.84,
+    metalness: 0.06,
+  });
+  enhanceRoadMaterial(mat, shared);
+  return mat;
+}
+
+export function createWetSidewalkMaterial(
+  pbr: { map: THREE.Texture; normalMap?: THREE.Texture; roughnessMap?: THREE.Texture },
+  shared: SharedShaderUniforms
+): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0xb4bac4,
+    map: pbr.map,
+    normalMap: pbr.normalMap ?? null,
+    roughnessMap: pbr.roughnessMap ?? null,
+    roughness: 0.88,
+    metalness: 0.03,
+  });
+  enhanceRoadMaterial(mat, shared);
+  return mat;
+}
+
+export function enhanceBuildingPBR(
+  pbr: { map: THREE.Texture; normalMap?: THREE.Texture; roughnessMap?: THREE.Texture },
+  opts: { roughness?: number; metalness?: number; color?: number } = {}
+): THREE.MeshStandardMaterial {
+  const map = pbr.map ? pbr.map.clone() : null;
+  if (map) {
+    map.wrapS = map.wrapT = THREE.RepeatWrapping;
+    map.repeat.set(2, 4);
+    map.needsUpdate = true;
+  }
+  const normalMap = pbr.normalMap ? pbr.normalMap.clone() : null;
+  if (normalMap) {
+    normalMap.wrapS = normalMap.wrapT = THREE.RepeatWrapping;
+    normalMap.repeat.set(2, 4);
+    normalMap.needsUpdate = true;
+  }
+  return new THREE.MeshStandardMaterial({
+    color: opts.color ?? 0xe2e8f0,
+    map,
+    normalMap,
+    roughness: opts.roughness ?? 0.72,
+    metalness: opts.metalness ?? 0.08,
+  });
+}
