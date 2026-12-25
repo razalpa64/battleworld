@@ -201,7 +201,7 @@ export class ApexGame {
     this.hemiLight = new THREE.HemisphereLight(0x7cb8ff, 0x363029, 0.56);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xfff0cc, 2.85);
+    this.sunLight = new THREE.DirectionalLight(0xfff2d6, 2.35);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(1024, 1024);
     this.sunLight.shadow.camera.near = 10;

@@ -230,21 +230,21 @@ export function createWeatherSystem(
 
   const SOLAR_KEYFRAMES: TimeKeyframe[] = [
     // Deep readable moonlit night (NEVER pitch black!)
-    { hour: 0.0,  elev: 34, azimuth: 165, sun: 0x8cb8ff, sunInt: 1.05, hemiSky: 0x354f85, hemiGnd: 0x1e2636, hemiInt: 0.72, fog: 0x1c2b48, fogDens: 0.00048, night: 1.0, turbidity: 2.0, rayleigh: 0.45 },
-    { hour: 4.5,  elev: 28, azimuth: 130, sun: 0x84a8e8, sunInt: 0.95, hemiSky: 0x2e4578, hemiGnd: 0x1b2230, hemiInt: 0.68, fog: 0x22304f, fogDens: 0.0005,  night: 0.95, turbidity: 2.4, rayleigh: 0.65 },
+    { hour: 0.0,  elev: 34, azimuth: 165, sun: 0x8cb8ff, sunInt: 1.05, hemiSky: 0x354f85, hemiGnd: 0x1e2636, hemiInt: 0.72, fog: 0x1c2b48, fogDens: 0.00038, night: 1.0, turbidity: 1.6, rayleigh: 0.4 },
+    { hour: 4.5,  elev: 28, azimuth: 130, sun: 0x84a8e8, sunInt: 0.95, hemiSky: 0x2e4578, hemiGnd: 0x1b2230, hemiInt: 0.68, fog: 0x22304f, fogDens: 0.0004,  night: 0.95, turbidity: 1.8, rayleigh: 0.55 },
     // Dawn / Sunrise
-    { hour: 6.2,  elev: 8,  azimuth: 92,  sun: 0xffa97a, sunInt: 1.85, hemiSky: 0x9987c2, hemiGnd: 0x3d3336, hemiInt: 0.62, fog: 0xc9968c, fogDens: 0.00042, night: 0.35, turbidity: 4.8, rayleigh: 2.1 },
-    // Morning
-    { hour: 9.0,  elev: 30, azimuth: 112, sun: 0xfff0cc, sunInt: 2.95, hemiSky: 0x7cb8ff, hemiGnd: 0x38322b, hemiInt: 0.56, fog: 0x8cb8e8, fogDens: 0.00022, night: 0.0, turbidity: 2.0, rayleigh: 1.65 },
-    // Bright Noon
-    { hour: 12.5, elev: 58, azimuth: 152, sun: 0xfff7e6, sunInt: 3.3,  hemiSky: 0x6ea8ff, hemiGnd: 0x3d3830, hemiInt: 0.54, fog: 0x7fb2e8, fogDens: 0.00018, night: 0.0, turbidity: 1.7, rayleigh: 1.5 },
+    { hour: 6.2,  elev: 12, azimuth: 82,  sun: 0xffa870, sunInt: 1.75, hemiSky: 0x8a82bf, hemiGnd: 0x383032, hemiInt: 0.58, fog: 0xc29285, fogDens: 0.00032, night: 0.35, turbidity: 3.2, rayleigh: 1.65 },
+    // Crisp Morning (rich blue sky, ZERO nuclear white glare!)
+    { hour: 9.0,  elev: 42, azimuth: 62,  sun: 0xfff2d6, sunInt: 2.35, hemiSky: 0x5ea2f2, hemiGnd: 0x38312a, hemiInt: 0.54, fog: 0x7cb0e6, fogDens: 0.00014, night: 0.0, turbidity: 1.2, rayleigh: 1.25 },
+    // Clear High Noon
+    { hour: 12.5, elev: 62, azimuth: 132, sun: 0xfff6e5, sunInt: 2.55, hemiSky: 0x559bf0, hemiGnd: 0x3b352c, hemiInt: 0.52, fog: 0x74aae3, fogDens: 0.00013, night: 0.0, turbidity: 1.15, rayleigh: 1.15 },
     // Golden Afternoon
-    { hour: 16.5, elev: 28, azimuth: 215, sun: 0xffd59c, sunInt: 3.05, hemiSky: 0x8fb0e8, hemiGnd: 0x3d342c, hemiInt: 0.58, fog: 0xbda38e, fogDens: 0.00026, night: 0.05, turbidity: 3.4, rayleigh: 1.9 },
+    { hour: 16.5, elev: 32, azimuth: 230, sun: 0xffcf8e, sunInt: 2.45, hemiSky: 0x7da4e0, hemiGnd: 0x3a322a, hemiInt: 0.54, fog: 0xb29882, fogDens: 0.0002, night: 0.05, turbidity: 2.2, rayleigh: 1.45 },
     // Evening / Sunset
-    { hour: 18.7, elev: 7,  azimuth: 248, sun: 0xff9452, sunInt: 2.05, hemiSky: 0x8c6fa8, hemiGnd: 0x342a30, hemiInt: 0.64, fog: 0xba7c6e, fogDens: 0.00042, night: 0.42, turbidity: 5.5, rayleigh: 2.4 },
+    { hour: 18.7, elev: 9,  azimuth: 256, sun: 0xff8d4d, sunInt: 1.9,  hemiSky: 0x7d649c, hemiGnd: 0x32282d, hemiInt: 0.6,  fog: 0xb07568, fogDens: 0.00034, night: 0.42, turbidity: 3.8, rayleigh: 1.85 },
     // Dusk into Night
-    { hour: 20.5, elev: 24, azimuth: 210, sun: 0x8cb8ff, sunInt: 1.1,  hemiSky: 0x38528a, hemiGnd: 0x1e2636, hemiInt: 0.72, fog: 0x1e2d4d, fogDens: 0.00048, night: 0.92, turbidity: 2.2, rayleigh: 0.55 },
-    { hour: 24.0, elev: 34, azimuth: 165, sun: 0x8cb8ff, sunInt: 1.05, hemiSky: 0x354f85, hemiGnd: 0x1e2636, hemiInt: 0.72, fog: 0x1c2b48, fogDens: 0.00048, night: 1.0, turbidity: 2.0, rayleigh: 0.45 },
+    { hour: 20.5, elev: 24, azimuth: 210, sun: 0x8cb8ff, sunInt: 1.1,  hemiSky: 0x38528a, hemiGnd: 0x1e2636, hemiInt: 0.72, fog: 0x1e2d4d, fogDens: 0.00038, night: 0.92, turbidity: 1.8, rayleigh: 0.48 },
+    { hour: 24.0, elev: 34, azimuth: 165, sun: 0x8cb8ff, sunInt: 1.05, hemiSky: 0x354f85, hemiGnd: 0x1e2636, hemiInt: 0.72, fog: 0x1c2b48, fogDens: 0.00038, night: 1.0, turbidity: 1.6, rayleigh: 0.4 },
   ];
 
   const sampleSolar = (hour: number) => {
@@ -460,8 +460,8 @@ export function createWeatherSystem(
       const skyUniforms = sky.material.uniforms;
       skyUniforms['rayleigh'].value = rayleigh;
       skyUniforms['mieCoefficient'].value =
-        (currentWeather === 'mist' ? 0.01 : 0.0025) * (turbidity / 2.0);
-      skyUniforms['mieDirectionalG'].value = 0.82;
+        (currentWeather === 'mist' ? 0.006 : 0.0011) * (turbidity / 1.5);
+      skyUniforms['mieDirectionalG'].value = 0.76;
       skyUniforms['sunPosition'].value.copy(skySunVec);
       if (skyUniforms['cloudCoverage']) {
         skyUniforms['cloudCoverage'].value =

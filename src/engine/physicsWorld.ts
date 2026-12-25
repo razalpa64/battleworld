@@ -270,6 +270,8 @@ export class PhysicsWorld {
         if (gearRpm > this.cfg.redlineRpm * 0.9 && this.currentGear < 6 && this.shiftCooldown <= 0) {
           this.currentGear++;
           this.shiftCooldown = 0.22;
+          // Crisp realistic upshift micro-torque dip so shifts feel tactile & mechanical!
+          this.forwardSpeed *= 0.988;
         } else if (gearRpm < this.cfg.redlineRpm * 0.34 && this.currentGear > 1 && this.shiftCooldown <= 0) {
           this.currentGear--;
           this.shiftCooldown = 0.22;

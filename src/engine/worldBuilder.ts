@@ -5,6 +5,7 @@ import { detectSwiftShader, LoadedAssets } from './assetLoader';
 import { PhysicsWorld } from './physicsWorld';
 import {
   BuildingTextures,
+  createAsphaltPBR,
   createSkyscraperFacade,
   createWaterNormalTexture,
   fbm2D,
@@ -193,16 +194,17 @@ export function buildWorld(
   waterReflector.position.set(1060, WATER_LEVEL, 0);
   scene.add(waterReflector);
 
-  // 3. Paved Real-PBR Asphalt Road Network (`Road012A` + `Asphalt033`) & Concrete Bridges (`Concrete049`)
+  // 3. Crisp Multi-Lane Asphalt Road Network (double-yellow center, dashed lanes, wear tracks, normal/rough/AO PBR!)
+  const crispRoadPBR = createAsphaltPBR(512);
   const roadMat = new THREE.MeshStandardMaterial({
-    map: assets.pbr.roadMarked.map,
-    normalMap: assets.pbr.roadMarked.normalMap,
-    normalScale: new THREE.Vector2(1.25, 1.25),
-    roughnessMap: assets.pbr.roadMarked.roughnessMap,
+    map: crispRoadPBR.map,
+    normalMap: crispRoadPBR.normalMap,
+    normalScale: new THREE.Vector2(1.1, 1.1),
+    roughnessMap: crispRoadPBR.roughnessMap,
     roughness: 0.78,
     metalness: 0.1,
-    aoMap: assets.pbr.roadMarked.aoMap,
-    aoMapIntensity: 0.7,
+    aoMap: crispRoadPBR.aoMap,
+    aoMapIntensity: 0.75,
     polygonOffset: true,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
@@ -212,8 +214,10 @@ export function buildWorld(
   const junctionMat = new THREE.MeshStandardMaterial({
     map: assets.pbr.asphaltFresh.map,
     normalMap: assets.pbr.asphaltFresh.normalMap,
+    normalScale: new THREE.Vector2(1.0, 1.0),
     roughnessMap: assets.pbr.asphaltFresh.roughnessMap,
-    roughness: 0.82,
+    color: 0xa6aec0,
+    roughness: 0.84,
     metalness: 0.06,
     polygonOffset: true,
     polygonOffsetFactor: -1,
@@ -318,31 +322,49 @@ export function buildWorld(
     }
   }
 
-  // Intersection Junction Asphalt Pads + Zebra Crosswalk Stripes
-  const nodePadGeo = new THREE.CylinderGeometry(8.8, 9.0, 0.14, 16);
-  const stripeMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.75 });
-  const stripeGeo = new THREE.PlaneGeometry(0.55, 2.4);
+  // Flush Properly-UV-Tiled Asphalt Intersection Squares matched to incident road width
+  const nodePadGeo = new THREE.PlaneGeometry(1, 1);
+  nodePadGeo.rotateX(-Math.PI / 2);
+  const stripeMat = new THREE.MeshStandardMaterial({
+    color: 0xe8ecf2,
+    roughness: 0.7,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+  });
+  const stripeGeo = new THREE.PlaneGeometry(0.55, 2.5);
   stripeGeo.rotateX(-Math.PI / 2);
 
+  const nodeMaxWidth = new Map<string, number>();
+  for (const seg of ROAD_SEGMENTS) {
+    nodeMaxWidth.set(seg.a, Math.max(nodeMaxWidth.get(seg.a) ?? 16, seg.width));
+    nodeMaxWidth.set(seg.b, Math.max(nodeMaxWidth.get(seg.b) ?? 16, seg.width));
+  }
+
   for (const node of Object.values(ROAD_NODES)) {
+    const baseY = node.y ?? 2.6;
+    const padSize = (nodeMaxWidth.get(node.id) ?? 16) + 0.3;
     const pad = new THREE.Mesh(nodePadGeo, junctionMat);
-    pad.position.set(node.x, (node.y ?? 2.6) + 0.03, node.z);
+    pad.position.set(node.x, baseY + 0.092, node.z);
+    pad.scale.set(padSize, 1, padSize);
     pad.receiveShadow = true;
     roadGroup.add(pad);
 
     if (TRAFFIC_SIGNAL_NODES.includes(node.id)) {
-      const y = (node.y ?? 2.6) + 0.11;
-      for (const dir of [0, 1]) {
-        for (let k = -2; k <= 2; k++) {
-          const st = new THREE.Mesh(stripeGeo, stripeMat);
-          if (dir === 0) {
-            st.position.set(node.x + k * 1.4, y, node.z + 8.5);
-          } else {
-            st.rotation.y = Math.PI / 2;
-            st.position.set(node.x + 8.5, y, node.z + k * 1.4);
-          }
-          roadGroup.add(st);
-        }
+      const y = baseY + 0.105;
+      const offset = padSize * 0.5 + 0.45;
+      for (let k = -2; k <= 2; k++) {
+        const sN = new THREE.Mesh(stripeGeo, stripeMat);
+        sN.position.set(node.x + k * 1.45, y, node.z + offset);
+        const sS = new THREE.Mesh(stripeGeo, stripeMat);
+        sS.position.set(node.x + k * 1.45, y, node.z - offset);
+        const sE = new THREE.Mesh(stripeGeo, stripeMat);
+        sE.rotation.y = Math.PI / 2;
+        sE.position.set(node.x + offset, y, node.z + k * 1.45);
+        const sW = new THREE.Mesh(stripeGeo, stripeMat);
+        sW.rotation.y = Math.PI / 2;
+        sW.position.set(node.x - offset, y, node.z + k * 1.45);
+        roadGroup.add(sN, sS, sE, sW);
       }
     }
   }
