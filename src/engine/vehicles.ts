@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { VehicleCustomState } from '../game/saveSystem';
 import { LoadedAssets, ensureVehicleGLB } from './assetLoader';
 import { VehiclePhysicsConfig, VehicleTelemetry } from './physicsWorld';
+import { disposeObject3D } from './resourceTracker';
 import { enhanceVehicleFresnelMaterial, SharedShaderUniforms } from './shaders';
 import { getDriveHeight, getTerrainNormal, queryRoadAt, RoadQueryResult } from './worldData';
 
@@ -529,6 +530,7 @@ export interface VehicleInstance {
   damageLevel?: number;
   baseOuterScale?: THREE.Vector3;
   isCustomGLB?: boolean;
+  contactShadow?: THREE.Mesh;
   dispose: () => void;
 }
 
@@ -715,63 +717,120 @@ function groupAndWrapWheels(
   };
 }
 
-/** Merges non-wheel, single-material static submeshes inside traffic cars to drastically cut draw calls */
-function batchStaticNonWheelMeshes(root: THREE.Object3D, ownedGeos: THREE.BufferGeometry[], ownedMats: THREE.Material[]): void {
-  const skipPattern = /wheel|steer|door|light|lamp|glass|interior|salon|dash|dial|caliper|rim|disc|tire/i;
-  const buckets = new Map<THREE.Material, THREE.Mesh[]>();
+/** Merges non-wheel static submeshes inside traffic/parked cars into at most 4 draw calls (paint, glass/trim, lights, wheels) */
+function batchStaticNonWheelMeshes(
+  root: THREE.Object3D,
+  specColorHex: number,
+  ownedGeos: THREE.BufferGeometry[],
+  ownedMats: THREE.Material[]
+): void {
+  const paintGeos: THREE.BufferGeometry[] = [];
+  const darkTrimGeos: THREE.BufferGeometry[] = [];
+  const lightGeos: THREE.BufferGeometry[] = [];
+  const wheelGeos: THREE.BufferGeometry[] = [];
+  const toRemove: THREE.Mesh[] = [];
 
   root.updateMatrixWorld(true);
   const invRoot = new THREE.Matrix4().copy(root.matrixWorld).invert();
 
   root.traverse((obj) => {
     const m = obj as THREE.Mesh;
-    if (!m.isMesh || !m.visible || Array.isArray(m.material)) return;
-    if (skipPattern.test(m.name || '') || skipPattern.test(m.parent?.name || '')) return;
+    if (!m.isMesh || !m.visible) return;
+    const oName = (m.name || '').toLowerCase();
+    const pName = (m.parent?.name || '').toLowerCase();
+    if (/steer|door|wheel_fl|wheel_fr|wheel_rl|wheel_rr|wheel\.00|wheel\.ft|wheel\.bk|cg:w/i.test(oName + ' ' + pName)) {
+      return;
+    }
     if (!m.geometry?.getAttribute('position')) return;
-    const list = buckets.get(m.material) ?? [];
-    list.push(m);
-    buckets.set(m.material, list);
-  });
 
-  for (const [mat, meshes] of buckets.entries()) {
-    if (meshes.length < 2) continue;
-    const geos: THREE.BufferGeometry[] = [];
-    const toRemove: THREE.Mesh[] = [];
-    for (const m of meshes) {
-      let g = m.geometry.clone();
-      if (g.index) {
-        const ni = g.toNonIndexed();
+    const mat = Array.isArray(m.material) ? m.material[0] : m.material;
+    const mName = (mat?.name || '').toLowerCase();
+
+    let g = m.geometry.clone();
+    if (g.index) {
+      const ni = g.toNonIndexed();
+      g.dispose();
+      g = ni;
+    }
+    for (const attr of Object.keys(g.attributes)) {
+      if (attr !== 'position' && attr !== 'normal' && attr !== 'uv') {
+        g.deleteAttribute(attr);
+      }
+    }
+    if (!g.getAttribute('normal')) g.computeVertexNormals();
+    if (!g.getAttribute('uv')) {
+      g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.getAttribute('position').count * 2), 2));
+    }
+    const relMat = new THREE.Matrix4().multiplyMatrices(invRoot, m.matrixWorld);
+    g.applyMatrix4(relMat);
+
+    const isWheel = /wheel|rim|tire|tyre/i.test(oName) || /wheel|tire/i.test(mName);
+    const isLight = /light|lamp|led|tail|head|brake|signal/i.test(oName) || /light|lamp|led|emissive/i.test(mName);
+    const isPaint = /body_color|primary|carpaint|body151|paint|bodywork|paint/i.test(mName) || oName === 'body';
+
+    if (isWheel) {
+      wheelGeos.push(g);
+      toRemove.push(m);
+    } else if (isLight) {
+      lightGeos.push(g);
+      toRemove.push(m);
+    } else if (isPaint) {
+      paintGeos.push(g);
+      toRemove.push(m);
+    } else {
+      // Skip heavy interior/dash/dial clutter on distant traffic cars to save triangles & VRAM!
+      if (/interior|seat|dash|dial|speaker|screw/i.test(oName) || /interior|seat/i.test(mName)) {
         g.dispose();
-        g = ni;
+        toRemove.push(m);
+        return;
       }
-      // Keep only position, normal, uv so mergeGeometries succeeds reliably
-      for (const attr of Object.keys(g.attributes)) {
-        if (attr !== 'position' && attr !== 'normal' && attr !== 'uv') {
-          g.deleteAttribute(attr);
-        }
-      }
-      if (!g.getAttribute('normal')) g.computeVertexNormals();
-      if (!g.getAttribute('uv')) {
-        g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.getAttribute('position').count * 2), 2));
-      }
-      const relMat = new THREE.Matrix4().multiplyMatrices(invRoot, m.matrixWorld);
-      g.applyMatrix4(relMat);
-      geos.push(g);
+      darkTrimGeos.push(g);
       toRemove.push(m);
     }
+  });
+
+  for (const m of toRemove) m.parent?.remove(m);
+
+  const addMerged = (geos: THREE.BufferGeometry[], mat: THREE.Material, name: string) => {
+    if (geos.length === 0) return;
     const merged = mergeGeometries(geos, false);
     for (const g of geos) g.dispose();
-    if (merged) {
-      ownedGeos.push(merged);
-      for (const m of toRemove) m.parent?.remove(m);
-      const mergedMesh = new THREE.Mesh(merged, mat);
-      mergedMesh.name = 'batched_static';
-      mergedMesh.castShadow = false;
-      mergedMesh.receiveShadow = false;
-      root.add(mergedMesh);
-      void ownedMats;
-    }
-  }
+    if (!merged) return;
+    ownedGeos.push(merged);
+    const mesh = new THREE.Mesh(merged, mat);
+    mesh.name = name;
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    root.add(mesh);
+  };
+
+  const paintMat = new THREE.MeshStandardMaterial({
+    color: specColorHex,
+    metalness: 0.52,
+    roughness: 0.28,
+  });
+  const trimMat = new THREE.MeshStandardMaterial({
+    color: 0x18202e,
+    roughness: 0.45,
+    metalness: 0.55,
+  });
+  const lightMat = new THREE.MeshStandardMaterial({
+    color: 0xe2e8f0,
+    emissive: new THREE.Color(0xff3344),
+    emissiveIntensity: 0.75,
+    roughness: 0.25,
+  });
+  const wheelMat = new THREE.MeshStandardMaterial({
+    color: 0x151922,
+    roughness: 0.78,
+    metalness: 0.25,
+  });
+  ownedMats.push(paintMat, trimMat, lightMat, wheelMat);
+
+  addMerged(paintGeos, paintMat, 'batched_paint');
+  addMerged(darkTrimGeos, trimMat, 'batched_trim');
+  addMerged(lightGeos, lightMat, 'batched_lights');
+  addMerged(wheelGeos, wheelMat, 'batched_wheels');
 }
 
 function buildNormalizedGLB(
@@ -866,20 +925,32 @@ function buildNormalizedGLB(
         const isBmwLed = spec.glbKey === 'bmwM4' && mName.includes('led111');
 
         if (isPaint || isBmwBodyPaint) {
+          if (!isHero) {
+            // Traffic / parked non-player vehicles: clean, fast MeshStandardMaterial (NO Clearcoat Metallic Flake GLSL bloat!)
+            const fastPaint = new THREE.MeshStandardMaterial({
+              color: spec.color,
+              metalness: 0.5,
+              roughness: 0.3,
+              side: THREE.DoubleSide,
+            });
+            paintMats.push(fastPaint);
+            ownedMats.push(fastPaint);
+            return fastPaint;
+          }
           const cloned = (mat as THREE.MeshStandardMaterial).clone();
           cloned.color?.setHex(spec.color);
           cloned.side = THREE.DoubleSide;
-          if ('metalness' in cloned) cloned.metalness = Math.max(isHero ? 0.58 : 0.45, Math.min(0.78, cloned.metalness ?? 0.62));
+          if ('metalness' in cloned) cloned.metalness = Math.max(0.58, Math.min(0.78, cloned.metalness ?? 0.62));
           // CRITICAL FIX: NEVER allow roughness === 0 (causes pitch-black rear & specular singularities on BMW M4!)
-          if ('roughness' in cloned) cloned.roughness = THREE.MathUtils.clamp(isHero ? 0.19 : 0.28, 0.14, 0.62);
-          // Automotive Clearcoat Metallic Flake + Pearl Flip + Orange-Peel + Dynamic Reflection on ALL cars!
+          if ('roughness' in cloned) cloned.roughness = THREE.MathUtils.clamp(0.19, 0.14, 0.62);
+          // Automotive Clearcoat Metallic Flake + Pearl Flip + Orange-Peel + Dynamic Reflection on hero player car!
           if ((cloned as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial) {
             const phys = cloned as THREE.MeshPhysicalMaterial;
             phys.clearcoat = 1.0;
-            phys.clearcoatRoughness = isHero ? 0.055 : 0.09;
-            enhanceVehicleFresnelMaterial(phys, shared, isHero ? 0.62 : 0.36, isHero ? 1.15 : 0.72);
+            phys.clearcoatRoughness = 0.055;
+            enhanceVehicleFresnelMaterial(phys, shared, 0.62, 1.15);
           } else {
-            enhanceVehicleFresnelMaterial(cloned, shared, isHero ? 0.58 : 0.32, isHero ? 1.05 : 0.65);
+            enhanceVehicleFresnelMaterial(cloned, shared, 0.58, 1.05);
           }
           paintMats.push(cloned);
           ownedMats.push(cloned);
@@ -1087,7 +1158,7 @@ function buildNormalizedGLB(
   }
 
   if (batchStatic) {
-    batchStaticNonWheelMeshes(pivot, ownedGeos, ownedMats);
+    batchStaticNonWheelMeshes(pivot, spec.color, ownedGeos, ownedMats);
   }
 
   return {
@@ -1106,7 +1177,7 @@ function buildNormalizedGLB(
 
 function createProceduralFallbackBody(
   spec: VehicleSpec,
-  paintMat: THREE.MeshPhysicalMaterial,
+  paintMat: THREE.MeshStandardMaterial,
   carbonMat: THREE.Material
 ): THREE.Group {
   const g = new THREE.Group();
@@ -1337,71 +1408,51 @@ const _sharedRimMat = new THREE.MeshStandardMaterial({
 const _sharedHeadLedMat = new THREE.MeshBasicMaterial({ color: 0xf0f9ff });
 const _sharedTailLedMat = new THREE.MeshBasicMaterial({ color: 0xff2444 });
 
-/** Sleek sculpted modern vehicle proxy — realistic aerodynamic silhouette with clearcoat metallic paint & LED strips (ZERO Roblox bricks!) */
-export function createLowDetailVehicleProxy(
-  colorHex: number,
-  isVanOrSuv = false
-): THREE.Group {
-  const g = new THREE.Group();
-  const paint = new THREE.MeshPhysicalMaterial({
-    color: colorHex,
-    metalness: 0.66,
-    roughness: 0.2,
-    clearcoat: 0.9,
-    clearcoatRoughness: 0.08,
-  });
+// Pre-merged shared proxy geometries (cached ONCE: 4 draw calls per proxy car instead of 18!)
+const _mergedProxyGeoCache = new Map<string, { paint: THREE.BufferGeometry; trim: THREE.BufferGeometry; wheels: THREE.BufferGeometry; leds: THREE.BufferGeometry }>();
+
+function getMergedCarProxyGeos(isVanOrSuv: boolean) {
+  const key = isVanOrSuv ? 'suv' : 'sedan';
+  const cached = _mergedProxyGeoCache.get(key);
+  if (cached) return cached;
+
+  const dummy = new THREE.Object3D();
+  const prep = (base: THREE.BufferGeometry, px: number, py: number, pz: number, sx: number, sy: number, sz: number, rx = 0) => {
+    const g = base.index ? base.toNonIndexed() : base.clone();
+    for (const attr of Object.keys(g.attributes)) {
+      if (attr !== 'position' && attr !== 'normal') g.deleteAttribute(attr);
+    }
+    if (!g.getAttribute('normal')) g.computeVertexNormals();
+    dummy.position.set(px, py, pz);
+    dummy.rotation.set(rx, 0, 0);
+    dummy.scale.set(sx, sy, sz);
+    dummy.updateMatrix();
+    g.applyMatrix4(dummy.matrix);
+    return g;
+  };
 
   const bodyH = isVanOrSuv ? 0.68 : 0.48;
   const bodyY = 0.52 + bodyH * 0.32;
-  const lowerHull = new THREE.Mesh(_sculptedCarGeos.bodyGeo, paint);
-  lowerHull.scale.set(0.98, bodyH, 2.22);
-  lowerHull.position.set(0, bodyY, 0);
-  lowerHull.castShadow = false;
-  g.add(lowerHull);
-
-  // Sculpted sloped front bonnet & rear deck lid
-  const hood = new THREE.Mesh(_sculptedCarGeos.bodyGeo, paint);
-  hood.scale.set(0.92, 0.18, 0.92);
-  hood.position.set(0, bodyY + bodyH * 0.42, 1.24);
-  hood.rotation.x = 0.13;
-  const rearDeck = new THREE.Mesh(_sculptedCarGeos.bodyGeo, paint);
-  rearDeck.scale.set(0.94, 0.2, 0.82);
-  rearDeck.position.set(0, bodyY + bodyH * 0.44, -1.34);
-  rearDeck.rotation.x = -0.1;
-  g.add(hood, rearDeck);
-
-  // Raked tinted glass greenhouse + sculpted metallic roof
   const cabH = isVanOrSuv ? 0.74 : 0.5;
   const cabLen = isVanOrSuv ? 1.56 : 1.12;
   const cabY = bodyY + bodyH * 0.5 + cabH * 0.42;
-  const cabin = new THREE.Mesh(_sculptedCarGeos.cabinGeo, _sharedGlassMat);
-  cabin.scale.set(0.84, cabH, cabLen);
-  cabin.position.set(0, cabY, -0.18);
-  g.add(cabin);
 
-  const roof = new THREE.Mesh(_sculptedCarGeos.bodyGeo, paint);
-  roof.scale.set(0.72, 0.1, cabLen * 0.78);
-  roof.position.set(0, cabY + cabH * 0.48, -0.22);
-  g.add(roof);
+  const paintParts = [
+    prep(_sculptedCarGeos.bodyGeo, 0, bodyY, 0, 0.98, bodyH, 2.22),
+    prep(_sculptedCarGeos.bodyGeo, 0, bodyY + bodyH * 0.42, 1.24, 0.92, 0.18, 0.92, 0.13),
+    prep(_sculptedCarGeos.bodyGeo, 0, bodyY + bodyH * 0.44, -1.34, 0.94, 0.2, 0.82, -0.1),
+    prep(_sculptedCarGeos.bodyGeo, 0, cabY + cabH * 0.48, -0.22, 0.72, 0.1, cabLen * 0.78),
+  ];
+  const paint = mergeGeometries(paintParts, false) ?? new THREE.BoxGeometry(1.9, 0.8, 4.4);
+  paintParts.forEach((p) => p.dispose());
 
-  // Front & rear sculpted fascia + split modern LED light strips (NO solid Roblox red bar!)
-  const frontFascia = new THREE.Mesh(_sculptedCarGeos.ledGeo, _sharedGlassMat);
-  frontFascia.scale.set(1.62, 0.22, 0.14);
-  frontFascia.position.set(0, bodyY - 0.04, 2.16);
-  const rearDiffuser = new THREE.Mesh(_sculptedCarGeos.ledGeo, _sharedGlassMat);
-  rearDiffuser.scale.set(1.68, 0.22, 0.16);
-  rearDiffuser.position.set(0, bodyY - 0.1, -2.16);
-  g.add(frontFascia, rearDiffuser);
-
-  for (const sx of [-0.62, 0.62]) {
-    const hl = new THREE.Mesh(_sculptedCarGeos.ledGeo, _sharedHeadLedMat);
-    hl.scale.set(0.42, 0.09, 0.08);
-    hl.position.set(sx, bodyY + 0.12, 2.22);
-    const tl = new THREE.Mesh(_sculptedCarGeos.ledGeo, _sharedTailLedMat);
-    tl.scale.set(0.46, 0.085, 0.08);
-    tl.position.set(sx, bodyY + 0.18, -2.22);
-    g.add(hl, tl);
-  }
+  const trimParts = [
+    prep(_sculptedCarGeos.cabinGeo, 0, cabY, -0.18, 0.84, cabH, cabLen),
+    prep(_sculptedCarGeos.ledGeo, 0, bodyY - 0.04, 2.16, 1.62, 0.22, 0.14),
+    prep(_sculptedCarGeos.ledGeo, 0, bodyY - 0.1, -2.16, 1.68, 0.22, 0.16),
+  ];
+  const trim = mergeGeometries(trimParts, false) ?? new THREE.BoxGeometry(1.6, 0.5, 2.0);
+  trimParts.forEach((p) => p.dispose());
 
   const wheelOffsets: [number, number, number][] = [
     [-0.92, 0.35, 1.32],
@@ -1409,13 +1460,48 @@ export function createLowDetailVehicleProxy(
     [-0.92, 0.35, -1.32],
     [0.92, 0.35, -1.32],
   ];
+  const wheelParts: THREE.BufferGeometry[] = [];
   for (const [wx, wy, wz] of wheelOffsets) {
-    const tire = new THREE.Mesh(_sculptedCarGeos.tireGeo, _sharedTireMat);
-    tire.position.set(wx, wy, wz);
-    const rim = new THREE.Mesh(_sculptedCarGeos.rimGeo, _sharedRimMat);
-    rim.position.set(wx, wy, wz);
-    g.add(tire, rim);
+    wheelParts.push(prep(_sculptedCarGeos.tireGeo, wx, wy, wz, 1, 1, 1));
   }
+  const wheels = mergeGeometries(wheelParts, false) ?? new THREE.BoxGeometry(1.8, 0.6, 2.6);
+  wheelParts.forEach((p) => p.dispose());
+
+  const ledParts: THREE.BufferGeometry[] = [];
+  for (const sx of [-0.62, 0.62]) {
+    ledParts.push(prep(_sculptedCarGeos.ledGeo, sx, bodyY + 0.12, 2.22, 0.42, 0.09, 0.08));
+    ledParts.push(prep(_sculptedCarGeos.ledGeo, sx, bodyY + 0.18, -2.22, 0.46, 0.085, 0.08));
+  }
+  const leds = mergeGeometries(ledParts, false) ?? new THREE.BoxGeometry(1.6, 0.1, 4.4);
+  ledParts.forEach((p) => p.dispose());
+
+  paint.userData = { sharedAsset: true };
+  trim.userData = { sharedAsset: true };
+  wheels.userData = { sharedAsset: true };
+  leds.userData = { sharedAsset: true };
+  const entry = { paint, trim, wheels, leds };
+  _mergedProxyGeoCache.set(key, entry);
+  return entry;
+}
+
+/** Ultra-fast 4-draw-call sculpted modern vehicle proxy (shared merged geometries, lightweight paint, zero Clearcoat GLSL overhead!) */
+export function createLowDetailVehicleProxy(
+  colorHex: number,
+  isVanOrSuv = false
+): THREE.Group {
+  const g = new THREE.Group();
+  const geos = getMergedCarProxyGeos(isVanOrSuv);
+  const paint = new THREE.MeshStandardMaterial({
+    color: colorHex,
+    metalness: 0.52,
+    roughness: 0.28,
+  });
+  const bodyMesh = new THREE.Mesh(geos.paint, paint);
+  bodyMesh.castShadow = false;
+  const trimMesh = new THREE.Mesh(geos.trim, _sharedGlassMat);
+  const wheelMesh = new THREE.Mesh(geos.wheels, _sharedTireMat);
+  const ledMesh = new THREE.Mesh(geos.leds, _sharedHeadLedMat);
+  g.add(bodyMesh, trimMesh, wheelMesh, ledMesh);
   return g;
 }
 
@@ -1558,7 +1644,8 @@ export function createInstancedParkedCarFleet(cars: InstancedParkedCarSpec[]): T
 export function createVehicleMesh(
   spec: VehicleSpec,
   shared: SharedShaderUniforms,
-  isPlayerOrHero = false
+  isPlayerOrHero = false,
+  opts?: { simplifiedParked?: boolean }
 ): VehicleInstance {
   const group = new THREE.Group();
   const bodyGroup = new THREE.Group();
@@ -1566,14 +1653,26 @@ export function createVehicleMesh(
   const ownedGeos: THREE.BufferGeometry[] = [];
   const ownedMats: THREE.Material[] = [];
 
-  const paintMat = new THREE.MeshPhysicalMaterial({
-    color: spec.color,
-    metalness: 0.68,
-    roughness: 0.18,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.06,
-  });
-  enhanceVehicleFresnelMaterial(paintMat, shared, 0.62, 1.1);
+  const fullHeroFeatures = isPlayerOrHero && !opts?.simplifiedParked;
+
+  let paintMat: THREE.MeshStandardMaterial;
+  if (fullHeroFeatures) {
+    const physPaint = new THREE.MeshPhysicalMaterial({
+      color: spec.color,
+      metalness: 0.68,
+      roughness: 0.18,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.06,
+    });
+    enhanceVehicleFresnelMaterial(physPaint, shared, 0.62, 1.1);
+    paintMat = physPaint;
+  } else {
+    paintMat = new THREE.MeshStandardMaterial({
+      color: spec.color,
+      metalness: 0.54,
+      roughness: 0.28,
+    });
+  }
   ownedMats.push(paintMat);
 
   const carbonMat = new THREE.MeshStandardMaterial({
@@ -1615,7 +1714,7 @@ export function createVehicleMesh(
   });
   ownedMats.push(headLightsMat, brakeLightsMat, reverseLightsMat, turnLeftMat, turnRightMat);
 
-  const glbMounted = buildNormalizedGLB(spec, shared, isPlayerOrHero, !isPlayerOrHero);
+  const glbMounted = buildNormalizedGLB(spec, shared, fullHeroFeatures, !fullHeroFeatures);
   const paintMaterials: THREE.MeshStandardMaterial[] = [paintMat];
   let wheelFinishMats: THREE.MeshStandardMaterial[] = [rimMat];
   let wheelRigs: WheelRig[] = [];
@@ -1629,7 +1728,9 @@ export function createVehicleMesh(
   if (glbMounted) {
     glbMounted.root.name = 'outerBody';
     bodyGroup.add(glbMounted.root);
-    paintMaterials.push(...glbMounted.paintMats);
+    for (const pm of glbMounted.paintMats) {
+      paintMaterials.push(pm);
+    }
     if (glbMounted.wheelFinishMats.length > 0) wheelFinishMats = glbMounted.wheelFinishMats;
     wheelRigs = glbMounted.wheelRigs;
     glbSteeringWheel = glbMounted.glbSteeringWheel;
@@ -1696,7 +1797,7 @@ export function createVehicleMesh(
 
   let cockpitGroup: THREE.Group | undefined;
   let steeringWheelMesh: THREE.Object3D | null = null;
-  if (isPlayerOrHero) {
+  if (fullHeroFeatures) {
     cockpitGroup = buildCockpitInterior(spec, measuredH, carbonMat, paintMat);
     cockpitGroup.visible = false;
     bodyGroup.add(cockpitGroup);
@@ -1708,9 +1809,9 @@ export function createVehicleMesh(
     bodyGroup.add(steeringWheelMesh);
   }
 
-  // Nitro flame exhausts (player/hero only to save draw calls on traffic)
+  // Nitro flame exhausts (player/hero only to save draw calls on traffic & parked fleet)
   const nitroFlames: THREE.Mesh[] = [];
-  if (isPlayerOrHero) {
+  if (fullHeroFeatures) {
     const flameMat = new THREE.MeshBasicMaterial({
       map: getNitroFlameTex(),
       transparent: true,
@@ -1777,7 +1878,7 @@ export function createVehicleMesh(
   }
 
   let headlightSpot: THREE.SpotLight | undefined;
-  if (isPlayerOrHero) {
+  if (fullHeroFeatures) {
     headlightSpot = new THREE.SpotLight(0xeef6ff, 0, 95, Math.PI / 4.6, 0.48, 1.3);
     headlightSpot.position.set(0, 0.72 + lift, measuredL * 0.49);
     const targetObj = new THREE.Object3D();
@@ -1786,22 +1887,25 @@ export function createVehicleMesh(
     headlightSpot.target = targetObj;
   }
 
-  // Grounded contact shadow oval under the car
-  const csMat = new THREE.MeshBasicMaterial({
-    map: getContactShadowTex(),
-    transparent: true,
-    depthWrite: false,
-    polygonOffset: true,
-    polygonOffsetFactor: -5,
-    polygonOffsetUnits: -5,
-  });
-  const csGeo = new THREE.PlaneGeometry(2.5, 5.25);
-  ownedMats.push(csMat);
-  ownedGeos.push(csGeo);
-  const contactShadow = new THREE.Mesh(csGeo, csMat);
-  contactShadow.rotation.x = -Math.PI / 2;
-  contactShadow.position.set(0, 0.03, 0);
-  bodyGroup.add(contactShadow);
+  // Grounded contact shadow oval under the car (always lightweight, essential on Low/Minimum where shadows are off!)
+  let contactShadow: THREE.Mesh | undefined;
+  if (fullHeroFeatures || opts?.simplifiedParked) {
+    const csMat = new THREE.MeshBasicMaterial({
+      map: getContactShadowTex(),
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -5,
+      polygonOffsetUnits: -5,
+    });
+    const csGeo = new THREE.PlaneGeometry(2.5, 5.25);
+    ownedMats.push(csMat);
+    ownedGeos.push(csGeo);
+    contactShadow = new THREE.Mesh(csGeo, csMat);
+    contactShadow.rotation.x = -Math.PI / 2;
+    contactShadow.position.set(0, 0.03, 0);
+    bodyGroup.add(contactShadow);
+  }
 
   const inst: VehicleInstance = {
     spec,
@@ -1845,6 +1949,7 @@ export function createVehicleMesh(
     occupiedByPlayer: false,
     driverType: 'none',
     sirenActive: Boolean(spec.isPolice),
+    contactShadow,
     dispose: () => {
       for (const g of ownedGeos) g.dispose();
       for (const m of ownedMats) m.dispose();
@@ -1853,7 +1958,7 @@ export function createVehicleMesh(
   return inst;
 }
 
-/** Re-mounts a newly lazily loaded GLB onto an existing hero vehicle instance */
+/** Re-mounts a newly lazily loaded GLB onto an existing hero vehicle instance (disposes replaced materials!) */
 export async function ensureAndApplyVehicleGLB(
   v: VehicleInstance,
   spec: VehicleSpec,
@@ -1868,7 +1973,10 @@ export async function ensureAndApplyVehicleGLB(
   if (!glbMounted) return;
 
   const oldOuter = v.bodyGroup.getObjectByName('outerBody');
-  if (oldOuter) v.bodyGroup.remove(oldOuter);
+  if (oldOuter) {
+    v.bodyGroup.remove(oldOuter);
+    disposeObject3D(oldOuter, { disposeGeometries: true, disposeMaterials: true });
+  }
 
   glbMounted.root.name = 'outerBody';
   v.bodyGroup.add(glbMounted.root);

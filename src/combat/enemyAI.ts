@@ -3,6 +3,7 @@ import { AnimeVfxManager } from './animeVfxManager';
 import { buildMonsterVisualRig, MonsterAssetLibrary, MonsterVisualRig } from './monsterVisuals';
 import { MeleeStrikeEvent } from './meleeCombat';
 import { NavMeshGridSystem, NavPoint } from '../engine/navMeshSystem';
+import { disposeObject3D } from '../engine/resourceTracker';
 import { getDriveHeight } from '../engine/worldData';
 import {
   CITY_INVASION_ZONES,
@@ -50,6 +51,17 @@ export interface ActiveProjectile {
   ownerId: string;
 }
 
+export type EnemyAiDistanceTier = 'near' | 'mid' | 'far' | 'inactive';
+
+export interface EnemyUpdateOptions {
+  inCar?: boolean;
+  playerSpeedMps?: number;
+  viewDistance?: number;
+  enemyAiHz?: number;
+  maxActiveMonsters?: number;
+  npcDetail?: 'low' | 'medium' | 'high';
+}
+
 export interface ActiveMonsterAgent {
   id: string;
   family: MonsterFamilyDef;
@@ -80,8 +92,14 @@ export interface ActiveMonsterAgent {
   respawnTimer: number;
   path: NavPoint[];
   pathRecalcTimer: number;
+  lastPathTargetX: number;
+  lastPathTargetZ: number;
   strafeDir: number;
   animPhase: number;
+  aiTier: EnemyAiDistanceTier;
+  aiTickAccum: number;
+  aiTickPhase: number;
+  animLodAccum: number;
   rig: MonsterVisualRig;
 }
 
@@ -151,6 +169,18 @@ export class EnemyCombatAISystem {
   private invasionCooldown = 48;
   private projGeo = new THREE.OctahedronGeometry(0.28, 1);
   private projMatCache = new Map<number, THREE.MeshBasicMaterial>();
+  private projectilePool: THREE.Mesh[] = [];
+  private pendingWildernessSpawns: Array<{
+    spawnIndex: number;
+    monsterIndex: number;
+    familyId: MonsterFamilyId;
+    x: number;
+    z: number;
+    tier: EnemyDifficultyTier;
+    isBoss: boolean;
+    patrolRadius: number;
+  }> = [];
+  private aiTickCounter = 0;
 
   // Arena visual props (shown when Training Arena is active)
   private arenaGroup = new THREE.Group();
@@ -179,7 +209,7 @@ export class EnemyCombatAISystem {
     this.root.add(this.arenaGroup);
     this.root.add(this.shrineMarkers);
     this.buildTrainingArenaVisuals();
-    this.populateWorldEncounters();
+    this.queueWorldEncounters();
   }
 
   private buildTrainingArenaVisuals(): void {
@@ -217,7 +247,59 @@ export class EnemyCombatAISystem {
     }
   }
 
+  /**
+   * Registers wilderness monster clusters for lazy on-demand spawning as the player approaches,
+   * preventing dozens of distant 3D monster rigs & cloned materials from bogging down downtown startup.
+   */
+  public queueWorldEncounters(): void {
+    this.pendingWildernessSpawns = [];
+    let sIdx = 0;
+    for (const sp of FOREST_MONSTER_SPAWNS) {
+      const basePos = new THREE.Vector3(sp.x, getDriveHeight(sp.x, sp.z), sp.z);
+      let mIdx = 0;
+      for (const m of sp.monsters) {
+        for (let c = 0; c < m.count; c++) {
+          const angle = (sIdx * 1.9 + mIdx * 1.3 + c * 2.1) % (Math.PI * 2);
+          const r = c === 0 && m.isBoss ? 0 : 4 + ((mIdx * 3 + c * 2) % Math.min(12, sp.patrolRadius));
+          this.pendingWildernessSpawns.push({
+            spawnIndex: sIdx,
+            monsterIndex: mIdx++,
+            familyId: m.familyId,
+            x: basePos.x + Math.cos(angle) * r,
+            z: basePos.z + Math.sin(angle) * r,
+            tier: m.tier,
+            isBoss: Boolean(m.isBoss),
+            patrolRadius: sp.patrolRadius,
+          });
+        }
+      }
+      sIdx++;
+    }
+  }
+
+  /**
+   * Lazily materializes any queued wilderness monster spawns within `radius` of `playerPos`.
+   */
+  public materializeNearbyWilderness(playerPos: THREE.Vector3, radius = 145): number {
+    if (this.pendingWildernessSpawns.length === 0) return 0;
+    const rSq = radius * radius;
+    let spawned = 0;
+    for (let i = this.pendingWildernessSpawns.length - 1; i >= 0; i--) {
+      const p = this.pendingWildernessSpawns[i];
+      const dx = p.x - playerPos.x;
+      const dz = p.z - playerPos.z;
+      if (dx * dx + dz * dz <= rSq) {
+        this.pendingWildernessSpawns.splice(i, 1);
+        this.spawnEnemy(p.familyId, p.x, p.z, p.tier, p.isBoss, false, false);
+        spawned++;
+      }
+    }
+    return spawned;
+  }
+
   public populateWorldEncounters(): void {
+    // Explicit immediate spawn (used by tests or full-world inspection)
+    this.pendingWildernessSpawns = [];
     for (const sp of FOREST_MONSTER_SPAWNS) {
       const basePos = new THREE.Vector3(sp.x, getDriveHeight(sp.x, sp.z), sp.z);
       for (const m of sp.monsters) {
@@ -230,6 +312,29 @@ export class EnemyCombatAISystem {
         }
       }
     }
+  }
+
+  public isEncounterProtected(e: ActiveMonsterAgent): boolean {
+    if (e.isTrainingOpponent || e.isTrainingDummy || e.isBoss) return true;
+    if (
+      e.state === 'alert' ||
+      e.state === 'chase' ||
+      e.state === 'strafe' ||
+      e.state === 'telegraph' ||
+      e.state === 'attack' ||
+      e.state === 'supernatural_cast' ||
+      e.state === 'phase_shift' ||
+      e.state === 'stagger'
+    ) {
+      return true;
+    }
+    if (this.activeInvasion && this.activeInvasion.active) {
+      const z = this.activeInvasion.zone;
+      if (Math.hypot(e.homePos.x - z.x, e.homePos.z - z.z) <= z.radius + 14) {
+        return true;
+      }
+    }
+    return false;
   }
 
   public spawnEnemy(
@@ -291,8 +396,14 @@ export class EnemyCombatAISystem {
       respawnTimer: 0,
       path: [],
       pathRecalcTimer: 0,
+      lastPathTargetX: wx,
+      lastPathTargetZ: wz,
       strafeDir: Math.random() > 0.5 ? 1 : -1,
       animPhase: Math.random() * Math.PI * 2,
+      aiTier: 'inactive',
+      aiTickAccum: 0,
+      aiTickPhase: (this.nextId % 6) / 6,
+      animLodAccum: 0,
       rig,
     };
     this.enemies.push(agent);
@@ -330,6 +441,7 @@ export class EnemyCombatAISystem {
   public stopInvasion(): void {
     if (this.invasionPortalVisual) {
       this.root.remove(this.invasionPortalVisual);
+      disposeObject3D(this.invasionPortalVisual, { disposeGeometries: true, disposeMaterials: true });
       this.invasionPortalVisual = null;
     }
     if (this.activeInvasion) {
@@ -658,40 +770,82 @@ export class EnemyCombatAISystem {
     }
   }
 
+  public getActiveMonsterCount(): number {
+    let active = 0;
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (e.hp > 0 && e.rig.root.visible) active++;
+    }
+    return active;
+  }
+
+  public getActiveTierCounts(): { near: number; mid: number; far: number; inactive: number; total: number } {
+    let near = 0;
+    let mid = 0;
+    let far = 0;
+    let inactive = 0;
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (e.hp <= 0) continue;
+      if (e.aiTier === 'near') near++;
+      else if (e.aiTier === 'mid') mid++;
+      else if (e.aiTier === 'far') far++;
+      else inactive++;
+    }
+    return { near, mid, far, inactive, total: this.enemies.length };
+  }
+
   public update(
     dt: number,
     elapsedTime: number,
     playerPos: THREE.Vector3,
     playerYaw: number,
-    inTrainingArena: boolean
+    inTrainingArena: boolean,
+    opts?: EnemyUpdateOptions
   ): void {
+    const safeDt = Math.min(0.06, Math.max(0.001, dt));
+    this.aiTickCounter++;
+
     if (this.training.active && inTrainingArena) {
-      this.training.elapsedSec += dt;
+      this.training.elapsedSec += safeDt;
     }
 
+    // Lazily materialize nearby wilderness spawns when player roams toward wilds
+    const viewDist = opts?.viewDistance ?? 340;
+    const spawnRadius = Math.min(160, Math.max(95, viewDist * 0.45));
+    this.materializeNearbyWilderness(playerPos, spawnRadius);
+
     // Rotate active rift portal visual
-    if (this.invasionPortalVisual) {
-      this.invasionPortalVisual.rotation.y += dt * 1.4;
-      this.invasionPortalVisual.position.y = getDriveHeight(this.activeInvasion!.zone.x, this.activeInvasion!.zone.z) + Math.sin(elapsedTime * 2.5) * 0.15;
+    if (this.invasionPortalVisual && this.activeInvasion) {
+      this.invasionPortalVisual.rotation.y += safeDt * 1.4;
+      this.invasionPortalVisual.position.y =
+        getDriveHeight(this.activeInvasion.zone.x, this.activeInvasion.zone.z) + Math.sin(elapsedTime * 2.5) * 0.15;
     }
 
     // Gentle ambient dynamic city invasion hint timer (never interrupts driving aggressively)
     if (!this.activeInvasion && !inTrainingArena) {
-      this.invasionCooldown -= dt;
+      this.invasionCooldown -= safeDt;
     }
 
     // Update active supernatural projectiles
-    this.updateProjectiles(dt, playerPos);
+    this.updateProjectiles(safeDt, playerPos);
 
-    // Update every enemy agent
+    const inCar = opts?.inCar ?? false;
+    const playerSpeedMps = opts?.playerSpeedMps ?? 0;
+    const drivingFast = inCar && playerSpeedMps > 12;
+    const maxVisDist = Math.min(130, Math.max(85, viewDist * 0.38));
+    const nearDist = 32;
+    const midDist = Math.min(72, maxVisDist * 0.62);
+
+    // Update enemy agents using distance-based AI tiers & staggered updates
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const e = this.enemies[i];
 
-      // Despawn defeated enemies cleanly & schedule wilderness respawn
+      // Despawn defeated enemies cleanly (never despawns living active encounters!)
       if (e.hp <= 0) {
-        e.deathTimer -= dt;
+        e.deathTimer -= safeDt;
         e.rig.bodyPivot.scale.setScalar(Math.max(0.01, e.deathTimer / 0.85));
-        e.rig.bodyPivot.rotation.z += dt * 2.5;
+        e.rig.bodyPivot.rotation.z += safeDt * 2.5;
         if (e.deathTimer <= 0) {
           this.root.remove(e.rig.root);
           e.rig.dispose();
@@ -700,19 +854,65 @@ export class EnemyCombatAISystem {
         continue;
       }
 
-      // Distance culling for far wilderness monsters (saves CPU/GPU for 60 FPS!)
       const distToPlayer = Math.hypot(e.pos.x - playerPos.x, e.pos.z - playerPos.z);
-      const visible = e.isTrainingOpponent || distToPlayer < 125;
-      e.rig.root.visible = visible;
-      if (!visible) continue;
+      const protectedEncounter = this.isEncounterProtected(e);
+      const effectiveVisDist = protectedEncounter ? Math.max(maxVisDist, 135) : maxVisDist;
 
-      // Trigger Monster Journal discovery when within 22m
+      // Tier 3: Inactive (far away & not an active encounter) -> hide visual & skip ALL AI/animation work!
+      if (!protectedEncounter && distToPlayer > effectiveVisDist) {
+        e.aiTier = 'inactive';
+        e.rig.root.visible = false;
+        continue;
+      }
+
+      // While speeding in a vehicle past non-aggro wilderness monsters, suspend distant enemy sim
+      if (drivingFast && !protectedEncounter && distToPlayer > 48) {
+        e.aiTier = 'inactive';
+        e.rig.root.visible = false;
+        continue;
+      }
+
+      e.rig.root.visible = true;
       if (distToPlayer < 22 && !e.isTrainingOpponent) {
         this.onMonsterDiscovered?.(e.family.id);
       }
 
-      this.stepEnemyAI(e, dt, elapsedTime, playerPos, playerYaw, distToPlayer);
-      this.animateEnemyVisual(e, dt, elapsedTime);
+      // Classify distance tier
+      const tier: EnemyAiDistanceTier =
+        protectedEncounter || distToPlayer <= nearDist
+          ? 'near'
+          : distToPlayer <= midDist
+            ? 'mid'
+            : 'far';
+      e.aiTier = tier;
+      e.aiTickAccum += safeDt;
+
+      // Staggered update cadence per tier (near: every frame or 20Hz, mid: ~15Hz, far: ~6Hz)
+      const shouldUpdateAI =
+        tier === 'near'
+          ? opts?.npcDetail !== 'low' || ((this.aiTickCounter + Math.floor(e.aiTickPhase * 3)) % 2 === 0) || protectedEncounter
+          : tier === 'mid'
+            ? (this.aiTickCounter + Math.floor(e.aiTickPhase * 6)) % 3 === 0
+            : (this.aiTickCounter + Math.floor(e.aiTickPhase * 6)) % 6 === 0;
+
+      if (shouldUpdateAI) {
+        const stepDt = Math.min(0.12, e.aiTickAccum);
+        e.aiTickAccum = 0;
+        this.stepEnemyAI(e, stepDt, elapsedTime, playerPos, playerYaw, distToPlayer);
+      }
+
+      // Skeletal / Visual Animation LOD (Requirement 15):
+      // Near: full animation; Mid: simplified low-rate bob; Far: frozen pose!
+      e.animLodAccum += safeDt;
+      if (tier === 'near') {
+        this.animateEnemyVisual(e, safeDt, elapsedTime, true);
+      } else if (tier === 'mid' && (this.aiTickCounter + Math.floor(e.aiTickPhase * 4)) % 3 === 0) {
+        this.animateEnemyVisual(e, Math.min(0.1, e.animLodAccum), elapsedTime, false);
+      } else if (tier === 'far') {
+        // Far: sync world transform only — zero pivot/crown/emissive animation cost
+        e.rig.root.position.copy(e.pos);
+        e.rig.root.rotation.y = e.facingYaw;
+      }
     }
   }
 
@@ -879,10 +1079,19 @@ export class EnemyCombatAISystem {
           e.stateTimer = 0.45 + Math.random() * 0.6;
           e.strafeDir = Math.random() > 0.5 ? 1 : -1;
         } else {
-          // Use Recast-inspired NavMesh pathing around buildings!
+          // Cached NavMesh pathing: only recalc when timer expired AND player moved >2.8m (saves A* churn!)
           if (e.pathRecalcTimer <= 0 && !e.isTrainingOpponent) {
-            e.path = this.navMesh.findPath(e.pos, playerPos, 180);
-            e.pathRecalcTimer = 0.65;
+            const movedSq =
+              (playerPos.x - e.lastPathTargetX) * (playerPos.x - e.lastPathTargetX) +
+              (playerPos.z - e.lastPathTargetZ) * (playerPos.z - e.lastPathTargetZ);
+            if (e.path.length === 0 || movedSq > 7.84) {
+              e.path = this.navMesh.findPath(e.pos, playerPos, 180);
+              e.lastPathTargetX = playerPos.x;
+              e.lastPathTargetZ = playerPos.z;
+              e.pathRecalcTimer = 0.95;
+            } else {
+              e.pathRecalcTimer = 0.45;
+            }
           }
           const targetPt = !e.isTrainingOpponent && e.path.length > 0 ? e.path[0] : playerPos;
           if (!e.isTrainingOpponent && e.path.length > 1 && Math.hypot(targetPt.x - e.pos.x, targetPt.z - e.pos.z) < 1.8) {
@@ -1096,9 +1305,18 @@ export class EnemyCombatAISystem {
       const ang = baseAngle + spread;
       const vx = Math.sin(ang);
       const vz = Math.cos(ang);
-      const mesh = new THREE.Mesh(this.projGeo, mat);
+      // Reuse pooled projectile meshes (zero per-volley allocation leak!)
+      let mesh = this.projectilePool.pop();
+      if (!mesh) {
+        mesh = new THREE.Mesh(this.projGeo, mat);
+      } else {
+        mesh.material = mat;
+        mesh.visible = true;
+        mesh.scale.set(1, 1, 1);
+      }
       mesh.position.copy(origin);
-      this.root.add(mesh);
+      mesh.rotation.set(0, 0, 0);
+      if (!mesh.parent) this.root.add(mesh);
       this.projectiles.push({
         mesh,
         pos: origin.clone(),
@@ -1131,7 +1349,12 @@ export class EnemyCombatAISystem {
         this.animeVfx.emitter.emitBurst('spark_burst', p.pos, dir, p.colorHex, 1.1);
       }
       if (remove) {
-        this.root.remove(p.mesh);
+        p.mesh.visible = false;
+        if (this.projectilePool.length < 24) {
+          this.projectilePool.push(p.mesh);
+        } else {
+          this.root.remove(p.mesh);
+        }
         this.projectiles.splice(i, 1);
       }
     }
@@ -1179,7 +1402,8 @@ export class EnemyCombatAISystem {
     e.facingYaw += diff * Math.min(1, dt * rate);
   }
 
-  private animateEnemyVisual(e: ActiveMonsterAgent, dt: number, elapsedTime: number): void {
+  private animateEnemyVisual(e: ActiveMonsterAgent, dt: number, elapsedTime: number, fullDetail = true): void {
+    e.animLodAccum = 0;
     e.animPhase += dt * (e.state === 'chase' || e.state === 'dodge' ? 8.5 : 3.2);
     e.rig.root.position.copy(e.pos);
     e.rig.root.rotation.y = e.facingYaw;
@@ -1187,6 +1411,11 @@ export class EnemyCombatAISystem {
     const floaty = e.family.id === 'lumen_wisp' || e.family.id === 'moonveil_phantom';
     const bob = floaty ? Math.sin(elapsedTime * 3.4 + e.animPhase) * 0.22 + 0.18 : Math.abs(Math.sin(e.animPhase)) * 0.08;
     e.rig.bodyPivot.position.y = bob;
+
+    if (!fullDetail && !e.isBoss && e.hitFlashTimer <= 0) {
+      // Simplified mid-range animation LOD — skip expensive per-material emissive color loops
+      return;
+    }
 
     // Windup lean / strike lunge / hit flash / boss phase glow
     if (e.state === 'telegraph' || e.state === 'supernatural_cast') {
@@ -1227,12 +1456,43 @@ export class EnemyCombatAISystem {
     }
   }
 
+  private qualityCfg = {
+    viewDistance: 320,
+    aiTickHz: 15,
+    shadowEnabled: true,
+    animationLodDistance: 90,
+    densityScale: 1.0,
+  };
+
+  public setQualityConfig(cfg: Partial<{
+    viewDistance: number;
+    aiTickHz: number;
+    shadowEnabled: boolean;
+    animationLodDistance: number;
+    densityScale: number;
+  }>): void {
+    this.qualityCfg = { ...this.qualityCfg, ...cfg };
+    for (const e of this.enemies) {
+      e.rig.root.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (m.isMesh) m.castShadow = this.qualityCfg.shadowEnabled && !e.isTrainingDummy;
+      });
+    }
+  }
+
   public dispose(): void {
     this.stopInvasion();
     this.stopTrainingSession();
     for (const e of this.enemies) e.rig.dispose();
     this.enemies = [];
+    for (const p of this.projectiles) this.root.remove(p.mesh);
+    this.projectiles = [];
+    for (const pm of this.projectilePool) this.root.remove(pm);
+    this.projectilePool = [];
     this.projGeo.dispose();
     for (const m of this.projMatCache.values()) m.dispose();
+    this.projMatCache.clear();
+    disposeObject3D(this.arenaGroup, { disposeGeometries: true, disposeMaterials: true });
+    disposeObject3D(this.shrineMarkers, { disposeGeometries: true, disposeMaterials: true });
   }
 }

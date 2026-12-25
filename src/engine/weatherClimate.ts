@@ -38,6 +38,8 @@ export interface WeatherClimateSystem {
   readonly sunIntensity: number;
   readonly windDir: THREE.Vector2;
   setDynamicEnvManaged: (managed: boolean) => void;
+  setEnvIblEnabled: (enabled: boolean) => void;
+  setShadowQuality: (enabled: boolean, mapSize: number) => void;
   setFestival: (on: boolean) => void;
   dispose: () => void;
 }
@@ -164,10 +166,10 @@ export function createWeatherClimateSystem(
   moonSprite.renderOrder = -95;
   scene.add(moonSprite);
 
-  // 3. Directional Sun/Moon Light with AAA Soft PCF Shadows
+  // 3. Directional Sun/Moon Light with scalable shadows (disabled cleanly on Minimum/Low until configured)
   const sunLight = new THREE.DirectionalLight(0xfff6e5, 2.65);
   sunLight.castShadow = true;
-  sunLight.shadow.mapSize.set(2048, 2048);
+  sunLight.shadow.mapSize.set(1024, 1024);
   sunLight.shadow.camera.near = 6;
   sunLight.shadow.camera.far = 220;
   sunLight.shadow.camera.left = -64;
@@ -188,19 +190,12 @@ export function createWeatherClimateSystem(
   const fog = new THREE.FogExp2(0xaad4f5, 0.00185);
   scene.fog = fog;
 
-  // 6. Dynamic Procedural Sky PMREM IBL for true glossy reflections on cars & skyscrapers!
+  // 6. Dynamic Procedural Sky PMREM IBL — LAZY allocation only when reflections/IBL enabled (ZERO boot stall on Low/Minimum!)
   let pmremGenerator: THREE.PMREMGenerator | null = null;
   let currentEnvRT: THREE.WebGLRenderTarget | null = null;
   let lastEnvBucket = '';
-
-  if (renderer) {
-    try {
-      pmremGenerator = new THREE.PMREMGenerator(renderer);
-      pmremGenerator.compileEquirectangularShader();
-    } catch {
-      pmremGenerator = null;
-    }
-  }
+  let envIblEnabled = false;
+  let shadowsConfigured = false;
 
   // Background Poly Haven HDRIs loaded lazily in case higher fidelity sunset/noon HDRIs are desired
   let loadedNoonHdr: THREE.DataTexture | null = null;
@@ -237,6 +232,18 @@ export function createWeatherClimateSystem(
     });
   }
 
+  function ensurePmremGenerator(): THREE.PMREMGenerator | null {
+    if (pmremGenerator) return pmremGenerator;
+    if (!renderer) return null;
+    try {
+      pmremGenerator = new THREE.PMREMGenerator(renderer);
+      pmremGenerator.compileEquirectangularShader();
+    } catch {
+      pmremGenerator = null;
+    }
+    return pmremGenerator;
+  }
+
   function buildDynamicSkyIBL(
     zenith: THREE.Color,
     horizon: THREE.Color,
@@ -244,7 +251,8 @@ export function createWeatherClimateSystem(
     sunDir: THREE.Vector3,
     night: number
   ): void {
-    if (!pmremGenerator) return;
+    const gen = ensurePmremGenerator();
+    if (!gen) return;
     const bucket = `${Math.round(sunDir.y * 6)}_${Math.round(night * 3)}_${Math.round(zenith.r * 8)}_${Math.round(horizon.r * 8)}`;
     if (bucket === lastEnvBucket) return;
     lastEnvBucket = bucket;
@@ -261,10 +269,10 @@ export function createWeatherClimateSystem(
       envSkyMat.uniforms.uSunIntensity.value = night > 0.5 ? 0.35 : 1.25;
       envSkyMat.uniforms.uNightFactor.value = night;
       envSkyMat.uniforms.uCloudCover.value = weatherMode === 'clear' ? 0.36 : 0.72;
-      const envSphere = new THREE.Mesh(new THREE.SphereGeometry(10, 24, 16), envSkyMat);
+      const envSphere = new THREE.Mesh(new THREE.SphereGeometry(10, 20, 12), envSkyMat);
       envScene.add(envSphere);
 
-      const nextRT = pmremGenerator.fromScene(envScene, 0.035, 0.1, 30);
+      const nextRT = gen.fromScene(envScene, 0.035, 0.1, 30);
       envSkyMat.dispose();
       envSphere.geometry.dispose();
 
@@ -575,8 +583,33 @@ export function createWeatherClimateSystem(
       skyU.uCloudSpeed.value = weatherMode === 'storm' ? 0.055 : weatherMode === 'rain' ? 0.032 : 0.011;
       skyU.uSunIntensity.value = (nightFactor > 0.7 ? 0.35 : 1.15) + lightningFlash * 1.4;
       skyU.uFogHorizonBoost.value = isFoggy ? 1.0 : isCloudy ? 0.45 : 0.15;
+      // Cloud shader LOD: 0 octaves on Minimum/Low (pure fast Rayleigh sky), 2 on Balanced, 3-4 on High/Ultra
+      skyU.uCloudQuality.value = preset === 'minimum' || preset === 'low' ? 0.0 : preset === 'medium' ? 2.0 : preset === 'high' ? 3.0 : 4.0;
 
       skyDome.position.copy(cameraPos);
+
+      // Configure sun shadow map size & castShadow dynamically from preset (NEVER 2048x2048 on Minimum/Low!)
+      if (!shadowsConfigured) {
+        shadowsConfigured = true;
+        const shadowEnabled = preset !== 'minimum' && preset !== 'low';
+        sunLight.castShadow = shadowEnabled;
+        const sz = preset === 'medium' ? 1024 : preset === 'high' ? 1536 : 2048;
+        if (sunLight.shadow.mapSize.x !== sz) {
+          sunLight.shadow.map?.dispose();
+          sunLight.shadow.map = null;
+          sunLight.shadow.mapSize.set(sz, sz);
+        }
+      } else if (sunLight.castShadow && (preset === 'minimum' || preset === 'low')) {
+        sunLight.castShadow = false;
+        sunLight.shadow.map?.dispose();
+        sunLight.shadow.map = null;
+      } else if (!sunLight.castShadow && preset !== 'minimum' && preset !== 'low') {
+        sunLight.castShadow = true;
+        const sz = preset === 'medium' ? 1024 : preset === 'high' ? 1536 : 2048;
+        if (sunLight.shadow.mapSize.x !== sz) {
+          sunLight.shadow.mapSize.set(sz, sz);
+        }
+      }
 
       // Always sync scene.background to current atmospheric horizon color (IMPOSSIBLE to ever render black!)
       if (scene.background instanceof THREE.Color) {
@@ -632,8 +665,9 @@ export function createWeatherClimateSystem(
         fog.density = Math.max(fog.density, 0.0024);
       }
 
-      // 7. Update Dynamic Sky IBL Reflections (skipped when live CubeCamera DynamicReflectionSystem owns scene.environment)
-      if (!dynamicEnvManaged && (!iblInitialized || Math.floor(elapsed * 0.5) !== Math.floor((elapsed - dt) * 0.5))) {
+      // 7. Update Dynamic Sky IBL Reflections (only when enabled & not owned by live CubeCamera DynamicReflectionSystem)
+      const allowIbl = envIblEnabled && preset !== 'minimum' && preset !== 'low';
+      if (allowIbl && !dynamicEnvManaged && (!iblInitialized || Math.floor(elapsed * 0.5) !== Math.floor((elapsed - dt) * 0.5))) {
         if (nightFactor > 0.15 && nightFactor < 0.72 && loadedSunsetHdr && pmremGenerator) {
           const bucket = `hdr_sunset_${Math.round(nightFactor * 4)}`;
           if (bucket !== lastEnvBucket) {
@@ -666,8 +700,8 @@ export function createWeatherClimateSystem(
       shared.uFogDensity.value = fog.density;
       shared.uWindStrength.value = weatherMode === 'storm' ? 1.85 : weatherMode === 'rain' ? 1.25 : 0.55;
 
-      // 9. Update Rain / Snow Precipitation around Player
-      const showPrecip = (isRainy || isSnowy) && preset !== 'low';
+      // 9. Update Rain / Snow Precipitation around Player (disabled on minimum/low to protect laptop GPU!)
+      const showPrecip = (isRainy || isSnowy) && preset !== 'low' && preset !== 'minimum';
       precipPoints.visible = showPrecip;
       if (showPrecip) {
         const activeCount = preset === 'medium' ? 200 : preset === 'high' ? 320 : PRECIP_COUNT;
@@ -830,6 +864,34 @@ export function createWeatherClimateSystem(
 
     setDynamicEnvManaged(managed: boolean) {
       dynamicEnvManaged = managed;
+    },
+
+    setEnvIblEnabled(enabled: boolean) {
+      envIblEnabled = enabled;
+      if (!enabled) {
+        if (scene.environment && currentEnvRT && scene.environment === currentEnvRT.texture) {
+          scene.environment = null;
+          currentEnvRT.dispose();
+          currentEnvRT = null;
+          iblInitialized = false;
+        }
+      } else {
+        lastEnvBucket = '';
+      }
+    },
+
+    setShadowQuality(enabled: boolean, mapSize: number) {
+      shadowsConfigured = true;
+      sunLight.castShadow = enabled;
+      const clamped = Math.max(256, Math.min(2048, Math.round(mapSize)));
+      if (enabled && sunLight.shadow.mapSize.x !== clamped) {
+        sunLight.shadow.map?.dispose();
+        sunLight.shadow.map = null;
+        sunLight.shadow.mapSize.set(clamped, clamped);
+      } else if (!enabled && sunLight.shadow.map) {
+        sunLight.shadow.map.dispose();
+        sunLight.shadow.map = null;
+      }
     },
 
     setFestival(on: boolean) {

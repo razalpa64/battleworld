@@ -22,6 +22,8 @@ export interface RippleImpulse {
  * Simultaneously drives `shared.uWorldRipples[12]` so raindrops, speeding vehicle tire splashes,
  * footstep puddles, and ocean waves all exhibit live physically propagating concentric ripples!
  */
+export type RippleQualityLevel = 'off' | 'low' | 'medium' | 'high' | 'ultra';
+
 export class RippleSimulationSystem {
   private renderer: THREE.WebGLRenderer;
   private shared: SharedShaderUniforms;
@@ -37,6 +39,7 @@ export class RippleSimulationSystem {
   private simMaterial: THREE.ShaderMaterial;
   private simMesh: THREE.Mesh;
   private initialized = false;
+  private gpuPdeEnabled = true;
 
   // World-space concentric ripple ring queue (used on wet roads + ocean fallback)
   private activeRipples: Array<{
@@ -191,22 +194,58 @@ export class RippleSimulationSystem {
     this.shared.uRippleHalfSize.value = this.simHalfSize;
   }
 
-  public setQuality(quality: GraphicsQualityLevel): void {
-    if (quality === 'low') {
-      this.enabled = true;
+  private releaseTargets(): void {
+    if (this.rtA) {
+      this.rtA.dispose();
+      this.rtA = null;
+    }
+    if (this.rtB) {
+      this.rtB.dispose();
+      this.rtB = null;
+    }
+    this.currentRead = null;
+    this.initialized = false;
+    this.shared.uRippleTex.value = this.dummyTex;
+    this.shared.uHasRippleTex.value = 0.0;
+  }
+
+  public setEnabled(enabled: boolean): void {
+    this.enabled = enabled;
+    if (!enabled) {
+      this.gpuPdeEnabled = false;
+      this.releaseTargets();
+      this.shared.uPomQuality.value = 0.0;
+    }
+  }
+
+  public isEnabled(): boolean {
+    return this.enabled;
+  }
+
+  public setQuality(quality: GraphicsQualityLevel | RippleQualityLevel): void {
+    if (quality === 'off' || quality === 'low') {
+      // Low / Minimum presets: NO GPU PDE FBOs, POM completely bypassed (0.0) for smooth laptop FPS
+      this.enabled = false;
+      this.gpuPdeEnabled = false;
       this.simHalfSize = 65;
-      this.shared.uPomQuality.value = 1.0;
+      this.shared.uPomQuality.value = 0.0;
+      this.releaseTargets();
     } else if (quality === 'medium') {
+      // Balanced: lightweight CPU concentric ripples only when raining, zero GPU PDE FBO overhead
       this.enabled = true;
-      this.simHalfSize = 85;
-      this.shared.uPomQuality.value = 1.5;
+      this.gpuPdeEnabled = false;
+      this.simHalfSize = 80;
+      this.shared.uPomQuality.value = 0.0;
+      this.releaseTargets();
     } else if (quality === 'high') {
       this.enabled = true;
+      this.gpuPdeEnabled = true;
       this.simHalfSize = 105;
-      this.shared.uPomQuality.value = 2.0;
+      this.shared.uPomQuality.value = 1.8;
       this.ensureTargets(128);
     } else {
       this.enabled = true;
+      this.gpuPdeEnabled = true;
       this.simHalfSize = 125;
       this.shared.uPomQuality.value = 3.0;
       this.ensureTargets(192);
@@ -280,8 +319,8 @@ export class RippleSimulationSystem {
       }
     }
 
-    // Step GPU 2D wave-equation PDE (1-2 substeps per frame)
-    if (this.rtA && this.rtB) {
+    // Step GPU 2D wave-equation PDE only when explicitly enabled on High/Ultra (or rain on medium-high)
+    if (this.gpuPdeEnabled && this.rtA && this.rtB) {
       this.stepGPUWavePDE();
     }
 
@@ -374,8 +413,7 @@ export class RippleSimulationSystem {
   }
 
   public dispose(): void {
-    if (this.rtA) this.rtA.dispose();
-    if (this.rtB) this.rtB.dispose();
+    this.releaseTargets();
     this.dummyTex.dispose();
     this.simMaterial.dispose();
     this.simMesh.geometry.dispose();

@@ -1,5 +1,8 @@
 import * as THREE from 'three';
 
+export type AnimeVfxQualityTier = 'low' | 'medium' | 'high';
+const _UP_DIR = new THREE.Vector3(0, 1, 0);
+
 export type AnimeParticlePreset =
   | 'spark_burst'
   | 'heavy_impact'
@@ -63,6 +66,12 @@ interface ActiveGhost {
 export class EffekseerAnimeEmitter {
   public readonly root = new THREE.Group();
   private readonly maxSparks = 140;
+  private qualityTier: AnimeVfxQualityTier = 'high';
+  private sparkLimit = 140;
+  private ringLimit = 10;
+  private crescentLimit = 8;
+  private ghostLimit = 6;
+  private burstDensityScale = 1.0;
   private sparks: ActiveSpark[] = [];
   private sparkMesh: THREE.InstancedMesh;
   private rings: ActiveRing[] = [];
@@ -185,6 +194,46 @@ export class EffekseerAnimeEmitter {
     }
   }
 
+  public setQualityTier(tier: AnimeVfxQualityTier): void {
+    this.qualityTier = tier;
+    if (tier === 'low') {
+      this.sparkLimit = 48;
+      this.ringLimit = 4;
+      this.crescentLimit = 3;
+      this.ghostLimit = 2;
+      this.burstDensityScale = 0.45;
+    } else if (tier === 'medium') {
+      this.sparkLimit = 90;
+      this.ringLimit = 7;
+      this.crescentLimit = 5;
+      this.ghostLimit = 4;
+      this.burstDensityScale = 0.72;
+    } else {
+      this.sparkLimit = this.maxSparks;
+      this.ringLimit = 10;
+      this.crescentLimit = 8;
+      this.ghostLimit = 6;
+      this.burstDensityScale = 1.0;
+    }
+  }
+
+  public getQualityTier(): AnimeVfxQualityTier {
+    return this.qualityTier;
+  }
+
+  public getActiveCount(): number {
+    let count = 0;
+    for (let i = 0; i < this.sparks.length; i++) if (this.sparks[i].active) count++;
+    for (let i = 0; i < this.rings.length; i++) if (this.rings[i].active) count++;
+    for (let i = 0; i < this.crescents.length; i++) if (this.crescents[i].active) count++;
+    for (let i = 0; i < this.ghosts.length; i++) if (this.ghosts[i].active) count++;
+    return count;
+  }
+
+  public getPoolCapacity(): number {
+    return this.sparks.length + this.rings.length + this.crescents.length + this.ghosts.length;
+  }
+
   public emitBurst(
     preset: AnimeParticlePreset,
     origin: THREE.Vector3,
@@ -193,49 +242,49 @@ export class EffekseerAnimeEmitter {
     scale = 1.0,
     intensityMult = 1.0
   ): void {
-    const countScale = Math.max(0.25, Math.min(1.5, intensityMult));
+    const countScale = Math.max(0.25, Math.min(1.5, intensityMult)) * this.burstDensityScale;
     switch (preset) {
       case 'spark_burst':
-        this.spawnSparks(origin, dir, colorHex, Math.round(10 * countScale), 8.5 * scale, 0.24, 0.85);
+        this.spawnSparks(origin, dir, colorHex, Math.max(3, Math.round(10 * countScale)), 8.5 * scale, 0.24, 0.85);
         this.spawnRing(origin, colorHex, 0.35 * scale, 1.65 * scale, true, 0.22);
         break;
       case 'heavy_impact':
-        this.spawnSparks(origin, dir, colorHex, Math.round(20 * countScale), 12.5 * scale, 0.36, 1.25);
+        this.spawnSparks(origin, dir, colorHex, Math.max(5, Math.round(20 * countScale)), 12.5 * scale, 0.36, 1.25);
         this.spawnRing(origin, colorHex, 0.55 * scale, 3.2 * scale, true, 0.32);
         this.spawnGroundShock(origin, colorHex, 0.5 * scale, 4.4 * scale, 0.42);
         break;
       case 'parry_clash':
-        this.spawnSparks(origin, dir, 0xffffff, Math.round(22 * countScale), 15.0 * scale, 0.32, 1.35);
-        this.spawnSparks(origin, dir, colorHex, Math.round(12 * countScale), 10.0 * scale, 0.38, 1.1);
+        this.spawnSparks(origin, dir, 0xffffff, Math.max(6, Math.round(22 * countScale)), 15.0 * scale, 0.32, 1.35);
+        this.spawnSparks(origin, dir, colorHex, Math.max(3, Math.round(12 * countScale)), 10.0 * scale, 0.38, 1.1);
         this.spawnRing(origin, 0xfef08a, 0.4 * scale, 3.6 * scale, true, 0.28);
         this.spawnRing(origin, colorHex, 0.6 * scale, 4.5 * scale, false, 0.34);
         break;
       case 'slash_crescent':
-        this.spawnSparks(origin, dir, colorHex, Math.round(9 * countScale), 9.0 * scale, 0.22, 0.9);
+        this.spawnSparks(origin, dir, colorHex, Math.max(3, Math.round(9 * countScale)), 9.0 * scale, 0.22, 0.9);
         this.spawnCrescent(origin, dir, colorHex, 1.65 * scale, 0.22, 1.5);
         break;
       case 'shockwave_ring':
         this.spawnGroundShock(origin, colorHex, 0.5 * scale, 5.4 * scale, 0.45);
-        this.spawnSparks(origin, new THREE.Vector3(0, 1, 0), colorHex, Math.round(18 * countScale), 11.0 * scale, 0.4, 1.15);
+        this.spawnSparks(origin, _UP_DIR, colorHex, Math.max(5, Math.round(18 * countScale)), 11.0 * scale, 0.4, 1.15);
         break;
       case 'dodge_afterimage':
         this.spawnAfterimage(origin, colorHex, scale);
         break;
       case 'spirit_nova':
-        this.spawnSparks(origin, new THREE.Vector3(0, 1, 0), colorHex, Math.round(26 * countScale), 13.5 * scale, 0.48, 1.3);
+        this.spawnSparks(origin, _UP_DIR, colorHex, Math.max(6, Math.round(26 * countScale)), 13.5 * scale, 0.48, 1.3);
         this.spawnRing(origin, colorHex, 0.5 * scale, 5.2 * scale, false, 0.42);
         this.spawnGroundShock(origin, 0xffffff, 0.4 * scale, 6.2 * scale, 0.5);
         break;
       case 'rift_swirl':
-        this.spawnSparks(origin, new THREE.Vector3(0, 1, 0), colorHex, Math.round(14 * countScale), 5.5 * scale, 0.65, 1.1);
+        this.spawnSparks(origin, _UP_DIR, colorHex, Math.max(4, Math.round(14 * countScale)), 5.5 * scale, 0.65, 1.1);
         this.spawnGroundShock(origin, colorHex, 1.2 * scale, 3.6 * scale, 0.62);
         break;
       case 'muzzle_star':
-        this.spawnSparks(origin, dir, 0xfef08a, Math.round(6 * countScale), 10.5 * scale, 0.13, 0.72);
+        this.spawnSparks(origin, dir, 0xfef08a, Math.max(2, Math.round(6 * countScale)), 10.5 * scale, 0.13, 0.72);
         this.spawnRing(origin, 0xfb923c, 0.15 * scale, 0.78 * scale, true, 0.12);
         break;
       case 'level_pillar':
-        this.spawnSparks(origin, new THREE.Vector3(0, 1, 0), 0xfbbf24, Math.round(26 * countScale), 7.5 * scale, 0.72, 1.2, -4.0);
+        this.spawnSparks(origin, _UP_DIR, 0xfbbf24, Math.max(6, Math.round(26 * countScale)), 7.5 * scale, 0.72, 1.2, -4.0);
         this.spawnGroundShock(origin, 0x38bdf8, 0.8 * scale, 4.8 * scale, 0.65);
         break;
     }
@@ -253,7 +302,8 @@ export class EffekseerAnimeEmitter {
   ): void {
     let spawned = 0;
     const color = this.tmpColor.setHex(colorHex);
-    for (let i = 0; i < this.sparks.length && spawned < count; i++) {
+    const limit = Math.min(this.sparks.length, this.sparkLimit);
+    for (let i = 0; i < limit && spawned < count; i++) {
       const s = this.sparks[i];
       if (s.active) continue;
       s.active = true;
@@ -283,7 +333,8 @@ export class EffekseerAnimeEmitter {
     vertical: boolean,
     maxLife: number
   ): void {
-    for (let i = 0; i < this.rings.length; i++) {
+    const limit = Math.min(this.rings.length, this.ringLimit);
+    for (let i = 0; i < limit; i++) {
       const r = this.rings[i];
       if (r.active) continue;
       r.active = true;
@@ -310,7 +361,8 @@ export class EffekseerAnimeEmitter {
     endScale: number,
     maxLife: number
   ): void {
-    for (let i = 0; i < this.rings.length; i++) {
+    const limit = Math.min(this.rings.length, this.ringLimit);
+    for (let i = 0; i < limit; i++) {
       const r = this.rings[i];
       if (r.active) continue;
       r.active = true;
@@ -338,7 +390,8 @@ export class EffekseerAnimeEmitter {
     maxLife: number,
     arcAngle: number
   ): void {
-    for (let i = 0; i < this.crescents.length; i++) {
+    const limit = Math.min(this.crescents.length, this.crescentLimit);
+    for (let i = 0; i < limit; i++) {
       const c = this.crescents[i];
       if (c.active) continue;
       c.active = true;
@@ -358,7 +411,8 @@ export class EffekseerAnimeEmitter {
   }
 
   private spawnAfterimage(origin: THREE.Vector3, colorHex: number, scale: number): void {
-    for (let i = 0; i < this.ghosts.length; i++) {
+    const limit = Math.min(this.ghosts.length, this.ghostLimit);
+    for (let i = 0; i < limit; i++) {
       const g = this.ghosts[i];
       if (g.active) continue;
       g.active = true;
@@ -454,7 +508,13 @@ export class EffekseerAnimeEmitter {
   }
 
   public clear(): void {
-    for (const s of this.sparks) s.active = false;
+    this.tmpDummy.scale.set(0, 0, 0);
+    this.tmpDummy.updateMatrix();
+    for (let i = 0; i < this.sparks.length; i++) {
+      this.sparks[i].active = false;
+      this.sparkMesh.setMatrixAt(i, this.tmpDummy.matrix);
+    }
+    this.sparkMesh.instanceMatrix.needsUpdate = true;
     for (const r of this.rings) { r.active = false; r.mesh.visible = false; }
     for (const c of this.crescents) { c.active = false; c.mesh.visible = false; }
     for (const g of this.ghosts) { g.active = false; g.mesh.visible = false; }

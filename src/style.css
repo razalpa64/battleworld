@@ -3144,6 +3144,79 @@ body.layout-lefty .touch-zone-pedals {
   border: 1px solid rgba(148, 163, 184, 0.2);
 }
 
+.dbg-section-label {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #38bdf8;
+  margin: 6px 0 4px;
+  opacity: 0.9;
+}
+
+.hw-profile-banner {
+  background: rgba(14, 165, 233, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.hw-profile-banner .hw-title {
+  font-weight: 800;
+  font-size: 13px;
+  color: #e0f2fe;
+}
+
+.hw-profile-banner .hw-meta {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.benchmark-box {
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 10px;
+  padding: 12px;
+  margin: 10px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.benchmark-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.benchmark-bar-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 99px;
+  background: rgba(30, 41, 59, 0.9);
+  overflow: hidden;
+}
+
+.benchmark-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #38bdf8, #34d399);
+  transition: width 0.15s linear;
+}
+
+.benchmark-report {
+  font-size: 12px;
+  color: #cbd5e1;
+  line-height: 1.45;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 /* ==================== RESPONSIVE & SMART MOBILE UX ==================== */
 @media (max-width: 1024px) {
   .hud-top-center {

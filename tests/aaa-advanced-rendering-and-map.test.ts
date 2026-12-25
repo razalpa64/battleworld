@@ -327,8 +327,17 @@ describe('AAA Advanced Rendering Pipeline & Improved Solara Bay Map', () => {
     expect(PerObjectMotionBlurShader.fragmentShader).toContain('tVelocity');
 
     const pipeline = new AAAPostPipeline(renderer, scene, camera);
-    const resolved = resolveGraphicsConfig(DEFAULT_SETTINGS, false);
-    pipeline.configure(resolved, 1.0, false);
+    // Safe default boot on unknown hardware stays conservative (never auto-enables heavy AAA passes!)
+    const safeDefaultResolved = resolveGraphicsConfig(DEFAULT_SETTINGS, false);
+    expect(DEFAULT_SETTINGS.graphicsPreset).toBe('auto');
+    expect(safeDefaultResolved.activeConcretePreset).toBe('low');
+    pipeline.configure(safeDefaultResolved, 1.0, false);
+    expect(pipeline.isGodRaysActive()).toBe(false);
+    expect(pipeline.isHeatHazeActive()).toBe(false);
+    expect(pipeline.isPerObjectMotionBlurActive()).toBe(false);
+    // Explicit Ultra preset activates full AAA rendering passes cleanly
+    const ultraResolved = resolveGraphicsConfig(applyPresetToSettings('ultra', DEFAULT_SETTINGS), false);
+    pipeline.configure(ultraResolved, 1.0, false);
     expect(pipeline.isGodRaysActive()).toBe(true);
     expect(pipeline.isHeatHazeActive()).toBe(true);
     expect(pipeline.isPerObjectMotionBlurActive()).toBe(true);

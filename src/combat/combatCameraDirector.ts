@@ -41,7 +41,7 @@ export class CombatCameraDirector {
   private currentFov = 62;
 
   public applySettings(settings: GameSettings): void {
-    this.sensitivity = settings.cameraSensitivity;
+    this.sensitivity = settings.cameraSensitivity ?? settings.mouseSensitivity ?? 1.0;
     this.shakeScale = settings.cameraShakeScale;
     this.invertY = settings.invertY;
     this.reducedMotion = settings.reducedMotion;

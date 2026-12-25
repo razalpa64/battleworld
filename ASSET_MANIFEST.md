@@ -201,3 +201,13 @@ Local runtime assets live under `/home/user/public/assets/` (also symlinked at `
 - **Reproducible Blender Pipeline Script**: `scripts/blender_asset_pipeline.py` automates `.glb` decimation, origin grounding, PBR texture capping (512px hero / 256px traffic), and re-export when run in Blender 4.x CLI.
 
 
+
+---
+
+## 15. Non-Destructive Runtime Asset Optimization Pipeline (Laptop Stability & VRAM Reduction)
+
+All original asset files in `public/assets/` are preserved **100% untouched**. A reproducible, non-destructive runtime asset optimizer (`npm run optimize:runtime` -> `scripts/optimize-runtime-assets.mjs`) generates an optimized runtime mirror (`public/assets/optimized/`, gitignored) and writes a full machine-readable audit report (`docs/asset-optimization-report.json`):
+
+- **Standalone PBR / Foliage / Decal Images (76 files)**: Resizes oversized `1024x1024` maps down to `512x512` (runtime cap `256–512px` by quality tier) and strips unnecessary alpha channels where unused, saving **7.03 MB (24.3%)** on disk (`28.88 MB -> 21.85 MB` across audited assets) and reducing estimated standalone image GPU RGBA+mipmap memory from **137.33 MB to 109.33 MB (-20.4%)** (with per-1K map savings of `5.33 MB -> 1.33 MB`).
+- **GLB / glTF Models (43 files)**: Applies `@gltf-transform` `dedup`, `weld`, and `prune` passes, reduces total polycount from **515,500 -> 293,318 tris (-43.1%)** and draw primitives from **402 -> 147 (-63.4%)**, and preserves `.gltf` `.bin` sidecars cleanly.
+- **Runtime Loading Protection (`src/engine/assetLoader.ts`)**: Enforces strict startup & runtime GPU texture dimension caps (`256px` Low / `512px` Medium / `1024px` High), anisotropy clamping, lazy/staged loading, and voxel vertex-clustering decimation for heavy photoscanned props (`boulder_01`, `cheiridopsis_succulent`, `fern_02`) without touching original disk assets.

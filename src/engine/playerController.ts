@@ -36,6 +36,8 @@ export interface PlayerCharacter {
   triggerRecoil: () => void;
   setAiming: (aiming: boolean) => void;
   setVisible: (v: boolean) => void;
+  refreshActiveOutfit?: () => void;
+  dispose?: () => void;
   pos: THREE.Vector3;
   velY: number;
   heading: number;
@@ -220,15 +222,50 @@ export function createPlayerCharacter(
   let currentClipName = '';
   let forcedClipTimer = 0;
   let clipSpeedMult = 1.0;
+  let appliedTintHex = -1;
+  let ownedTintedMats: THREE.Material[] = [];
+  let originalMeshMats = new Map<THREE.Mesh, THREE.Material | THREE.Material[]>();
+  let ownedWeaponGroup: THREE.Group | null = null;
+  let ownedMeleeGroup: THREE.Group | null = null;
+
+  const disposeOwnedTintedMats = () => {
+    for (const m of ownedTintedMats) {
+      try {
+        m.dispose();
+      } catch {
+        // ignore
+      }
+    }
+    ownedTintedMats = [];
+    appliedTintHex = -1;
+  };
+
+  const disposeGroupOwned = (g: THREE.Group | null) => {
+    if (!g) return;
+    g.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      if (m.geometry && !m.geometry.userData?.sharedAsset) m.geometry.dispose();
+      const mats = Array.isArray(m.material) ? m.material : m.material ? [m.material] : [];
+      for (const mat of mats) {
+        if (mat && !mat.userData?.sharedAsset) mat.dispose();
+      }
+    });
+  };
 
   const attachVisualForOutfit = (outfit: ExtendedPlayerOutfitId) => {
+    disposeOwnedTintedMats();
+    originalMeshMats.clear();
     if (animatedGLBGroup) {
       group.remove(animatedGLBGroup);
       animatedGLBGroup = null;
+    } else if (rig?.root) {
+      group.remove(rig.root);
+      disposeGroupOwned(rig.root);
     }
-    group.remove(rig.root);
     if (animMixer) {
       animMixer.stopAllAction();
+      animMixer.uncacheRoot(animMixer.getRoot());
       animMixer = null;
     }
     animActions = new Map();
@@ -315,19 +352,31 @@ export function createPlayerCharacter(
   };
 
   const applyTintToMeshes = (root: THREE.Object3D, tintHex: number) => {
+    if (appliedTintHex === tintHex && originalMeshMats.size > 0) return;
+    disposeOwnedTintedMats();
+    appliedTintHex = tintHex;
     const col = new THREE.Color(tintHex);
     root.traverse((o) => {
       if ((o as THREE.Mesh).isMesh) {
         const m = o as THREE.Mesh;
-        const mats = Array.isArray(m.material) ? m.material : [m.material];
+        if (!originalMeshMats.has(m)) {
+          originalMeshMats.set(m, m.material);
+        }
+        const orig = originalMeshMats.get(m)!;
+        if (tintHex === 0xffffff) {
+          m.material = orig;
+          return;
+        }
+        const mats = Array.isArray(orig) ? orig : [orig];
         const next = mats.map((mat) => {
           if (!mat) return mat;
           const c = (mat as THREE.MeshStandardMaterial).clone();
-          if (c.color && tintHex !== 0xffffff) c.color.lerp(col, 0.28);
+          if (c.color) c.color.lerp(col, 0.28);
           c.needsUpdate = true;
+          ownedTintedMats.push(c);
           return c;
         });
-        m.material = Array.isArray(m.material) ? next : next[0];
+        m.material = Array.isArray(orig) ? next : next[0];
       }
     });
   };
@@ -344,6 +393,11 @@ export function createPlayerCharacter(
     usingAnimatedGLB: false,
     setWeapon(id: WeaponId) {
       playerObj.weaponId = id;
+      if (ownedWeaponGroup) {
+        weaponMount.remove(ownedWeaponGroup);
+        disposeGroupOwned(ownedWeaponGroup);
+        ownedWeaponGroup = null;
+      }
       for (let i = weaponMount.children.length - 1; i >= 0; i--) {
         if (weaponMount.children[i] !== muzzlePoint) {
           weaponMount.remove(weaponMount.children[i]);
@@ -357,6 +411,7 @@ export function createPlayerCharacter(
         } else {
           weaponMount.visible = playerObj.visible;
           meleeMount.visible = false;
+          ownedWeaponGroup = mesh;
           weaponMount.add(mesh);
           const muzzleZ =
             id === 'pistol'
@@ -383,18 +438,29 @@ export function createPlayerCharacter(
       playerObj.outfitLabel = EXTENDED_OUTFIT_LABELS[id] ?? 'Solara Vanguard';
       attachVisualForOutfit(id);
     },
+    refreshActiveOutfit() {
+      attachVisualForOutfit(currentOutfit);
+    },
     setSkinAura(tintHex: number, auraHex: number) {
       skinTintHex = tintHex;
       auraColorHex = auraHex;
       (auraRing.material as THREE.MeshBasicMaterial).color.setHex(auraHex);
-      if (animatedGLBGroup) applyTintToMeshes(animatedGLBGroup, tintHex);
+      if (animatedGLBGroup && appliedTintHex !== tintHex) applyTintToMeshes(animatedGLBGroup, tintHex);
     },
     setMeleeVisual(meleeWeapon: MeleeWeaponId, trailColorHex: number) {
       currentMeleeWeapon = meleeWeapon;
       currentMeleeColor = trailColorHex;
+      if (ownedMeleeGroup) {
+        meleeMount.remove(ownedMeleeGroup);
+        disposeGroupOwned(ownedMeleeGroup);
+        ownedMeleeGroup = null;
+      }
       while (meleeMount.children.length > 0) meleeMount.remove(meleeMount.children[0]);
       const v = buildMeleeWeaponVisual(meleeWeapon, trailColorHex);
-      if (v.children.length > 0) meleeMount.add(v);
+      if (v.children.length > 0) {
+        ownedMeleeGroup = v;
+        meleeMount.add(v);
+      }
       meleeMount.visible = playerObj.visible && playerObj.weaponId === 'fists' && meleeWeapon !== 'bare_fists';
     },
     playAnimeClip(clipHint: string, speedScale = 1.35) {
@@ -403,7 +469,7 @@ export function createPlayerCharacter(
       playClipCrossFade(clipHint, 0.08, speedScale, true);
     },
     stepAnimation(dt: number, isAirborne: boolean, stateClipHint?: string, speedScale = 1.0) {
-      if (!animMixer) return;
+      if (!animMixer || !playerObj.visible) return;
       if (forcedClipTimer > 0) forcedClipTimer = Math.max(0, forcedClipTimer - dt);
       if (forcedClipTimer <= 0) {
         if (stateClipHint && stateClipHint !== 'idle-a') {
@@ -448,6 +514,20 @@ export function createPlayerCharacter(
       playerObj.auraRing.visible = v;
       playerObj.weaponMount.visible = v && playerObj.weaponId !== 'fists';
       meleeMount.visible = v && playerObj.weaponId === 'fists' && currentMeleeWeapon !== 'bare_fists';
+    },
+    dispose() {
+      disposeOwnedTintedMats();
+      if (animMixer) {
+        animMixer.stopAllAction();
+        animMixer.uncacheRoot(animMixer.getRoot());
+        animMixer = null;
+      }
+      if (!playerObj.usingAnimatedGLB && rig?.root) disposeGroupOwned(rig.root);
+      disposeGroupOwned(auraRing as unknown as THREE.Group);
+      disposeGroupOwned(ownedWeaponGroup);
+      disposeGroupOwned(ownedMeleeGroup);
+      ownedWeaponGroup = null;
+      ownedMeleeGroup = null;
     },
     pos: new THREE.Vector3(startX, startY, startZ),
     velY: 0,

@@ -13,7 +13,10 @@ export interface CSMConfig {
   shadowMapSize?: number;
   lightMargin?: number;
   shadowBias?: number;
+  lazy?: boolean;
 }
+
+export type CSMQualityLevel = 'off' | 'low' | 'medium' | 'high' | 'ultra';
 
 /**
  * Real 3-Cascade Texel-Snapped Cascaded Shadow Maps (CSM) System.
@@ -45,6 +48,8 @@ export class CSMShadowSystem {
   // Save original ShaderChunk strings so clean teardown is always possible
   private origLightsFragBegin: string;
   private origLightsParsBegin: string;
+  private shadowBias = -0.00018;
+  private lightMargin = 140;
 
   constructor(
     scene: THREE.Scene,
@@ -64,11 +69,19 @@ export class CSMShadowSystem {
     this.cascadesCount = config?.cascades ?? 3;
     this.maxFar = config?.maxFar ?? 320;
     this.shadowMapSize = config?.shadowMapSize ?? 2048;
+    this.shadowBias = config?.shadowBias ?? -0.00018;
+    this.lightMargin = config?.lightMargin ?? 140;
 
     this.sunColor.copy(primarySun.color);
     this.sunIntensity = primarySun.intensity;
 
-    this.initCSM(this.cascadesCount, this.shadowMapSize, config?.shadowBias ?? -0.00018, config?.lightMargin ?? 140);
+    // Lazy allocation mode: do NOT allocate 3x2048 CSM shadow maps on startup until High/Ultra explicitly enables CSM!
+    if (config?.lazy) {
+      this.enabled = false;
+      this.quality = 'off';
+    } else {
+      this.initCSM(this.cascadesCount, this.shadowMapSize, this.shadowBias, this.lightMargin);
+    }
   }
 
   private initCSM(cascades: number, mapSize: number, shadowBias: number, lightMargin: number): void {
@@ -224,40 +237,56 @@ export class CSMShadowSystem {
     });
   }
 
-  public setQuality(quality: GraphicsQualityLevel): void {
-    if (this.quality === quality) return;
-    this.quality = quality;
-
-    if (quality === 'low') {
+  public setEnabled(enabled: boolean): void {
+    if (!enabled) {
       this.enabled = false;
+      this.quality = 'off';
       this.disposeCSMOnly();
       THREE.ShaderChunk.lights_fragment_begin = this.origLightsFragBegin;
       THREE.ShaderChunk.lights_pars_begin = this.origLightsParsBegin;
-      this.primarySun.castShadow = true;
       this.primarySun.intensity = this.sunIntensity;
       this.primarySun.color.copy(this.sunColor);
       for (const mat of this.registeredMaterials) {
         this.applyCSMToMaterial(mat);
       }
-    } else if (quality === 'medium') {
+    } else {
+      this.enabled = true;
+      THREE.ShaderChunk.lights_fragment_begin = CSMShaderRuntime.CSMShader.lights_fragment_begin;
+      THREE.ShaderChunk.lights_pars_begin = CSMShaderRuntime.CSMShader.lights_pars_begin;
+      this.initCSM(Math.min(2, this.cascadesCount || 2), Math.min(1024, this.shadowMapSize || 1024), this.shadowBias, this.lightMargin);
+    }
+  }
+
+  public setQuality(quality: CSMQualityLevel): void {
+    if (this.quality === quality) return;
+    this.quality = quality;
+
+    if (quality === 'off' || quality === 'low' || quality === 'medium') {
+      // On off/low/medium (Minimum, Low, Balanced): CSM is completely disabled and its shadow maps freed!
+      this.enabled = false;
+      this.disposeCSMOnly();
+      THREE.ShaderChunk.lights_fragment_begin = this.origLightsFragBegin;
+      THREE.ShaderChunk.lights_pars_begin = this.origLightsParsBegin;
+      this.primarySun.castShadow = this.originalSunCastShadow;
+      this.primarySun.intensity = this.sunIntensity;
+      this.primarySun.color.copy(this.sunColor);
+      for (const mat of this.registeredMaterials) {
+        this.applyCSMToMaterial(mat);
+      }
+    } else if (quality === 'high') {
+      // High preset: lightweight 2-cascade CSM @ 1024x1024 (4x less shadow VRAM than 3x2048!)
       this.enabled = true;
       this.maxFar = 210;
       THREE.ShaderChunk.lights_fragment_begin = CSMShaderRuntime.CSMShader.lights_fragment_begin;
       THREE.ShaderChunk.lights_pars_begin = CSMShaderRuntime.CSMShader.lights_pars_begin;
-      this.initCSM(2, 1024, -0.00025, 120);
-    } else if (quality === 'high') {
-      this.enabled = true;
-      this.maxFar = 310;
-      THREE.ShaderChunk.lights_fragment_begin = CSMShaderRuntime.CSMShader.lights_fragment_begin;
-      THREE.ShaderChunk.lights_pars_begin = CSMShaderRuntime.CSMShader.lights_pars_begin;
-      this.initCSM(3, 1536, -0.00018, 150);
+      this.initCSM(2, 1024, -0.00022, 105);
     } else {
-      // ultra
+      // Ultra preset: full 3-cascade CSM @ 1536x1536
       this.enabled = true;
-      this.maxFar = 380;
+      this.maxFar = 300;
       THREE.ShaderChunk.lights_fragment_begin = CSMShaderRuntime.CSMShader.lights_fragment_begin;
       THREE.ShaderChunk.lights_pars_begin = CSMShaderRuntime.CSMShader.lights_pars_begin;
-      this.initCSM(3, 2048, -0.00014, 170);
+      this.initCSM(3, 1536, -0.00016, 135);
     }
   }
 
@@ -307,6 +336,9 @@ export class CSMShadowSystem {
   private disposeCSMOnly(): void {
     if (this.csm) {
       try {
+        for (const l of this.csm.lights) {
+          if (l.shadow?.map) l.shadow.map.dispose();
+        }
         this.csm.remove();
       } catch {
         // ignore if already removed

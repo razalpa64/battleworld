@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { LoadedAssets } from './assetLoader';
 import { GraphicsPreset } from '../game/settings';
 import {
@@ -10,6 +11,7 @@ import {
   HumanOutfitId,
   triggerHumanAction,
 } from './characters';
+import { disposeObject3D } from './resourceTracker';
 import { SharedShaderUniforms } from './shaders';
 import {
   createInstancedParkedCarFleet,
@@ -30,11 +32,14 @@ import {
   queryRoadAt,
 } from './worldData';
 
+export type NpcAiTier = 'near' | 'mid' | 'far' | 'inactive';
+
 export interface PedestrianNPC {
   group: THREE.Group;
   visualPivot: THREE.Group;
-  rig: HumanCharacterRig;
+  rig: HumanCharacterRig | null;
   usingGLBModel: boolean;
+  ownedFallback: boolean;
   baseVisualY: number;
   pos: THREE.Vector3;
   dir: number;
@@ -53,34 +58,126 @@ export interface PedestrianNPC {
   isPolice: boolean;
   health: number;
   height: number;
+  aiTier: NpcAiTier;
+  aiTickPhase: number;
+  aiAccum: number;
 }
 
-/** Clones and grounds a real CC0 GLB humanoid model cleanly to targetHeight so feet rest on sidewalks. */
+// Shared lightweight materials & geometry for ultra-cheap distant citizen silhouettes
+const _lodPedBodyGeo = new THREE.CapsuleGeometry(0.26, 1.08, 4, 8);
+const _lodPedHeadGeo = new THREE.SphereGeometry(0.18, 8, 6);
+const _lodPedPoliceMat = new THREE.MeshStandardMaterial({ color: 0x1e3a8a, roughness: 0.65 });
+const _lodPedCivMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.75 });
+const _lodPedHeadMat = new THREE.MeshStandardMaterial({ color: 0xe2c4a4, roughness: 0.8 });
+_lodPedBodyGeo.userData = { sharedAsset: true };
+_lodPedHeadGeo.userData = { sharedAsset: true };
+_lodPedPoliceMat.userData = { sharedAsset: true };
+_lodPedCivMat.userData = { sharedAsset: true };
+_lodPedHeadMat.userData = { sharedAsset: true };
+
+function createFastLodPedestrianMesh(isPolice: boolean): THREE.Group {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(_lodPedBodyGeo, isPolice ? _lodPedPoliceMat : _lodPedCivMat);
+  body.position.y = 0.82;
+  const head = new THREE.Mesh(_lodPedHeadGeo, _lodPedHeadMat);
+  head.position.y = 1.56;
+  g.add(body, head);
+  return g;
+}
+
+// Cached merged single-mesh citizen templates (reduces 15-30 GLB primitives down to 1-2 draw calls per pedestrian!)
+const _mergedCitizenCache = new WeakMap<THREE.Group, THREE.Group>();
+
 function buildNormalizedGLBCitizen(source: THREE.Group | null, targetHeight: number): THREE.Group | null {
   if (!source) return null;
-  const clone = source.clone(true);
-  clone.position.set(0, 0, 0);
-  clone.rotation.set(0, 0, 0);
-  clone.scale.set(1, 1, 1);
-  clone.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(clone);
+  let template = _mergedCitizenCache.get(source);
+  if (!template) {
+    const clone = source.clone(true);
+    clone.position.set(0, 0, 0);
+    clone.rotation.set(0, 0, 0);
+    clone.scale.set(1, 1, 1);
+    clone.updateMatrixWorld(true);
+
+    const geos: THREE.BufferGeometry[] = [];
+    const mats: THREE.MeshStandardMaterial[] = [];
+    clone.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh || !m.visible || !m.geometry?.getAttribute('position')) return;
+      const mat = Array.isArray(m.material) ? m.material[0] : m.material;
+      if (!mat) return;
+      let g = m.geometry.clone();
+      if (g.index) {
+        const ni = g.toNonIndexed();
+        g.dispose();
+        g = ni;
+      }
+      for (const attr of Object.keys(g.attributes)) {
+        if (attr !== 'position' && attr !== 'normal' && attr !== 'uv') g.deleteAttribute(attr);
+      }
+      if (!g.getAttribute('normal')) g.computeVertexNormals();
+      const nonIndexedAttr = g.getAttribute('position');
+      if (!g.getAttribute('uv')) {
+        g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(nonIndexedAttr.count * 2), 2));
+      }
+      g.applyMatrix4(m.matrixWorld);
+      geos.push(g);
+      if (
+        (mat as THREE.MeshStandardMaterial).isMeshStandardMaterial ||
+        (mat as THREE.MeshBasicMaterial).isMeshBasicMaterial
+      ) {
+        mats.push(mat as THREE.MeshStandardMaterial);
+      }
+    });
+
+    const holder = new THREE.Group();
+    if (geos.length > 0) {
+      const merged = mergeGeometries(geos, false);
+      for (const g of geos) g.dispose();
+      if (merged) {
+        merged.userData = { sharedAsset: true };
+        const firstStd = mats.find((m) => m.color);
+        const mergedMat = new THREE.MeshStandardMaterial({
+          color: firstStd?.color ? firstStd.color.clone() : new THREE.Color(0xcbd5e1),
+          roughness: 0.72,
+          metalness: 0.08,
+        });
+        mergedMat.userData = { sharedAsset: true };
+        const mesh = new THREE.Mesh(merged, mergedMat);
+        mesh.castShadow = false;
+        mesh.receiveShadow = false;
+        holder.add(mesh);
+      }
+    }
+    if (holder.children.length === 0) {
+      holder.add(clone);
+    }
+    _mergedCitizenCache.set(source, holder);
+    template = holder;
+  }
+
+  const inst = template.clone(true);
+  inst.position.set(0, 0, 0);
+  inst.rotation.set(0, 0, 0);
+  inst.scale.set(1, 1, 1);
+  inst.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(inst);
   const size = new THREE.Vector3();
   const center = new THREE.Vector3();
   box.getSize(size);
   box.getCenter(center);
   const h = Math.max(0.001, size.y);
   const s = targetHeight / h;
-  clone.scale.setScalar(s);
-  clone.position.set(-center.x * s, -box.min.y * s, -center.z * s);
-  clone.traverse((o) => {
+  inst.scale.setScalar(s);
+  inst.position.set(-center.x * s, -box.min.y * s, -center.z * s);
+  inst.traverse((o) => {
     if ((o as THREE.Mesh).isMesh) {
       const m = o as THREE.Mesh;
       m.castShadow = false;
-      m.receiveShadow = true;
+      m.receiveShadow = false;
     }
   });
   const wrap = new THREE.Group();
-  wrap.add(clone);
+  wrap.add(inst);
   return wrap;
 }
 
@@ -94,6 +191,7 @@ export interface SailboatAmbient {
 
 export interface TrafficAgent {
   vehicle: VehicleInstance;
+  lodProxy: THREE.Group;
   segment: RoadPolyline['seg'];
   polyline: RoadPolyline;
   t: number;
@@ -105,10 +203,13 @@ export interface TrafficAgent {
   honkCooldown: number;
   lightWaitTimer: number;
   active: boolean;
+  aiTickPhase: number;
+  aiAccum: number;
 }
 
 export interface EnterableParkedCar {
   vehicle: VehicleInstance;
+  lodProxy: THREE.Group | null;
   anchorPos: THREE.Vector3;
   anchorHeading: number;
   specId: string;
@@ -120,6 +221,14 @@ export interface BatchSignalEntry {
   z: number;
   hasRed: boolean;
   hasGreen: boolean;
+}
+
+export interface CityAIUpdateOptions {
+  viewDistance?: number;
+  trafficMultiplier?: number;
+  pedestrianMultiplier?: number;
+  npcAiHz?: number;
+  npcDetail?: 'low' | 'medium' | 'high';
 }
 
 const TRAFFIC_COLORS = [
@@ -212,12 +321,16 @@ export class CityAISystem {
 
   private trafficGLBTemplates: THREE.Group[] = [];
   private parkedInstancedFleet: THREE.Group | null = null;
+  private parkedFleetBounds: Array<{ x: number; z: number }> = [];
   private signalRedMesh: THREE.InstancedMesh | null = null;
   private signalGreenMesh: THREE.InstancedMesh | null = null;
   private signalEntries: BatchSignalEntry[] = [];
+  private signalUpdateAccum = 0;
+  private aiTickCounter = 0;
   private dummyObj = new THREE.Object3D();
   private tmpPos = new THREE.Vector3();
   private tmpFwd = new THREE.Vector3();
+  private tmpHitCenter = new THREE.Vector3();
   private tmpRoadQ: RoadQueryResult = {
     onRoad: false,
     onBridge: false,
@@ -231,10 +344,10 @@ export class CityAISystem {
     distToRoad: 999,
   };
 
-  private maxActiveTraffic = 14;
-  private maxActivePeds = 20;
-  private targetTrafficCount = 10;
-  private targetPedCount = 12;
+  private maxActiveTraffic = 16;
+  private maxActivePeds = 18;
+  private targetTrafficCount = 8;
+  private targetPedCount = 10;
 
   constructor(scene: THREE.Scene, assets: LoadedAssets, sharedUniforms: SharedShaderUniforms) {
     this.scene = scene;
@@ -257,13 +370,12 @@ export class CityAISystem {
   public initAll(preset: GraphicsPreset): void {
     this.applyQualityPreset(preset);
     this.warmTrafficGLBTemplates();
-    this.buildTrafficAgents(this.maxActiveTraffic);
+    this.buildTrafficAgents(this.targetTrafficCount);
     this.buildParkedCarsAndPlaza();
-    this.buildPedestrians(this.maxActivePeds);
+    this.buildPedestrians(this.targetPedCount);
     this.buildAmbientMarinaBoats();
   }
 
-  /** Pre-builds shared, low-draw-call real GLB traffic car templates (luxury SUV, Focus sedan, delivery van, BMW) so ZERO Roblox cars appear on roads! */
   private warmTrafficGLBTemplates(): void {
     this.trafficGLBTemplates = [];
     const sources: (THREE.Group | null)[] = [
@@ -279,32 +391,49 @@ export class CityAISystem {
       cloned.position.set(0, 0, 0);
       cloned.rotation.set(0, 0, 0);
       cloned.scale.set(1, 1, 1);
-      cloned.traverse((o) => {
-        if ((o as THREE.Mesh).isMesh) {
-          const m = o as THREE.Mesh;
-          m.castShadow = false;
-          m.receiveShadow = true;
-        }
-      });
       const wrapper = new THREE.Group();
       wrapper.add(cloned);
       this.trafficGLBTemplates.push(wrapper);
     }
   }
 
-  public applyQualityPreset(preset: GraphicsPreset): void {
-    if (preset === 'low') {
-      this.targetTrafficCount = 6;
-      this.targetPedCount = 6;
+  /** Dynamically scales traffic and pedestrian counts up/down when graphics preset changes! */
+  public applyQualityPreset(preset: GraphicsPreset, trafficMult = 1.0, pedMult = 1.0): void {
+    let baseTraffic = 10;
+    let basePeds = 12;
+    if (preset === 'minimum') {
+      baseTraffic = 5;
+      basePeds = 4;
+    } else if (preset === 'low') {
+      baseTraffic = 7;
+      basePeds = 6;
     } else if (preset === 'medium') {
-      this.targetTrafficCount = 10;
-      this.targetPedCount = 12;
+      baseTraffic = 10;
+      basePeds = 10;
     } else if (preset === 'high') {
-      this.targetTrafficCount = 14;
-      this.targetPedCount = 18;
+      baseTraffic = 14;
+      basePeds = 15;
     } else {
-      this.targetTrafficCount = 18;
-      this.targetPedCount = 24;
+      baseTraffic = 16;
+      basePeds = 18;
+    }
+
+    this.targetTrafficCount = Math.max(4, Math.min(this.maxActiveTraffic, Math.round(baseTraffic * trafficMult)));
+    this.targetPedCount = Math.max(3, Math.min(this.maxActivePeds, Math.round(basePeds * pedMult)));
+
+    // Dynamically grow fleet up to target if initialized and player asks for higher preset
+    if (this.traffic.length > 0 && this.traffic.length < this.targetTrafficCount) {
+      this.buildTrafficAgents(this.targetTrafficCount, this.traffic.length);
+    }
+    if (this.pedestrians.length > 0 && this.pedestrians.length < this.targetPedCount) {
+      this.buildPedestrians(this.targetPedCount, this.pedestrians.length);
+    }
+    // Immediately hide excess entities when stepping down to Minimum/Low
+    for (let i = this.targetTrafficCount; i < this.traffic.length; i++) {
+      this.traffic[i].vehicle.group.visible = false;
+    }
+    for (let i = this.targetPedCount; i < this.pedestrians.length; i++) {
+      this.pedestrians[i].group.visible = false;
     }
   }
 
@@ -364,7 +493,7 @@ export class CityAISystem {
     avoidVisibleCone: boolean
   ): void {
     const candidates = this.getCandidateTrafficPolylines();
-    const minDistSq = 82 * 82;
+    const minDistSq = 72 * 72;
     const fx = Math.sin(playerHeading);
     const fz = Math.cos(playerHeading);
 
@@ -382,11 +511,11 @@ export class CityAISystem {
       const dx = this.tmpPos.x - playerPos.x;
       const dz = this.tmpPos.z - playerPos.z;
       const distSq = dx * dx + dz * dz;
-      if (distSq < minDistSq || distSq > 340 * 340) continue;
+      if (distSq < minDistSq || distSq > 280 * 280) continue;
       if (avoidVisibleCone) {
         const dist = Math.sqrt(distSq) || 1;
         const dot = (dx / dist) * fx + (dz / dist) * fz;
-        if (dot > 0.35 && dist < 145) continue;
+        if (dot > 0.35 && dist < 130) continue;
       }
       bestPoly = poly;
       bestT = t;
@@ -400,7 +529,7 @@ export class CityAISystem {
       bestT = 0.2 + Math.random() * 0.6;
       bestDir = Math.random() > 0.5 ? 1 : -1;
       const mid = bestPoly.points[Math.floor(bestPoly.points.length / 2)];
-      if (Math.hypot(mid.x - playerPos.x, mid.z - playerPos.z) < 70) {
+      if (Math.hypot(mid.x - playerPos.x, mid.z - playerPos.z) < 65) {
         agent.vehicle.group.visible = false;
         return;
       }
@@ -425,48 +554,39 @@ export class CityAISystem {
     agent.vehicle.group.visible = true;
   }
 
-  private buildTrafficAgents(count: number): void {
+  private buildTrafficAgents(targetTotal: number, startIndex = 0): void {
     const candidates = this.getCandidateTrafficPolylines();
     const startVec = new THREE.Vector3(PLAYER_START_SPAWN.x, 3, PLAYER_START_SPAWN.z);
-    for (let i = 0; i < count; i++) {
+    for (let i = startIndex; i < targetTotal; i++) {
       const specId = TRAFFIC_SPEC_IDS[i % TRAFFIC_SPEC_IDS.length];
       const baseSpec = VEHICLE_MAP[specId] ?? VEHICLE_MAP.metro_sedan;
+      const isSuv = baseSpec.vehicleClass === 'SUV';
       const spec = {
         ...baseSpec,
         id: `traffic_${i}_${specId}`,
         color: TRAFFIC_COLORS[i % TRAFFIC_COLORS.length],
+        glbKey: (isSuv ? 'fadeswatSuv' : 'fordFocus') as GLBModelKey,
       };
-      const glbKeys: GLBModelKey[] = ['fordFocus', 'bmwM4', 'fadeswatSuv', 'chevyVan', 'pickupTruck'];
-      const chosenGlbKey = glbKeys[i % glbKeys.length];
-      const loadedGlbMap: Record<GLBModelKey, THREE.Group | null> = {
-        ferrari: this.assets.vehicles.ferrari,
-        bmwM4: this.assets.vehicles.bmwM4,
-        nissanR35: this.assets.vehicles.nissanR35,
-        fordFocus: this.assets.vehicles.fordFocus,
-        fadeswatSuv: this.assets.vehicles.fadeswatSuv,
-        chevyVan: this.assets.vehicles.deliveryVan ?? this.assets.vehicles.chevyVan,
-        pickupTruck: this.assets.vehicles.luxurySuv ?? this.assets.vehicles.pickupTruck,
-      };
-      // Ensure traffic specs map directly to preloaded real GLB vehicles (ZERO Roblox boxes!)
-      const mappedSpec = {
-        ...spec,
-        glbKey: loadedGlbMap[chosenGlbKey] ? chosenGlbKey : 'fordFocus',
-      };
-      const vehicle = createVehicleMesh(mappedSpec, this.sharedUniforms, false);
+
+      // Ultra-low-draw-call sculpted vehicle proxy (4 draw calls instead of 45+!) as primary traffic body,
+      // with optional simplified GLB silhouette only for nearby hero realism!
+      const vehicle = createVehicleMesh(spec, this.sharedUniforms, false);
       vehicle.driverType = 'traffic';
       vehicle.sirenActive = false;
 
-      // Also attach real sculpted GLB traffic silhouette when available + sleek modern LOD proxy (NEVER Roblox cubes!)
-      const lodProxy = createLowDetailVehicleProxy(spec.color, spec.vehicleClass === 'SUV');
-      lodProxy.visible = false;
+      // Build 4-draw-call sculpted proxy used for mid/far traffic LOD (saves massive draw calls & tris!)
+      const lodProxy = createLowDetailVehicleProxy(spec.color, isSuv);
+      lodProxy.visible = true;
       vehicle.group.add(lodProxy);
-      (vehicle as unknown as { lodProxy: THREE.Group }).lodProxy = lodProxy;
+      const outer = vehicle.bodyGroup.getObjectByName('outerBody');
+      if (outer) outer.visible = false; // Start in crisp 4-draw-call LOD until close (<52m)!
 
       this.trafficGroup.add(vehicle.group);
 
       const poly = candidates[i % candidates.length];
       const agent: TrafficAgent = {
         vehicle,
+        lodProxy,
         segment: poly.seg,
         polyline: poly,
         t: 0.1 + ((i * 0.19) % 0.8),
@@ -478,6 +598,8 @@ export class CityAISystem {
         honkCooldown: 0,
         lightWaitTimer: 0,
         active: true,
+        aiTickPhase: i % 4,
+        aiAccum: 0,
       };
       this.spawnAgentOffCamera(agent, startVec, PLAYER_START_SPAWN.heading, true);
       this.traffic.push(agent);
@@ -485,7 +607,7 @@ export class CityAISystem {
   }
 
   private buildParkedCarsAndPlaza(): void {
-    // Parked Hero Cars placed right along real asphalt shoulders / plazas so player can ALWAYS hop in on foot!
+    // Parked enterable hero cars use simplifiedParked=true (NO cockpit, NO nitro, NO SpotLight, NO Clearcoat Flake!)
     const heroParkSpots: { specId: string; x: number; z: number; hdg: number; isTaxi?: boolean }[] = [
       { specId: 'veloce_gt', x: 10, z: -60.5, hdg: Math.PI / 2 },
       { specId: 'bavaria_m4', x: -22, z: -60.5, hdg: -Math.PI / 2 },
@@ -497,7 +619,11 @@ export class CityAISystem {
 
     for (const spot of heroParkSpots) {
       const baseSpec = VEHICLE_MAP[spot.specId] ?? VEHICLE_MAP.metro_sedan;
-      const v = createVehicleMesh(baseSpec, this.sharedUniforms, true);
+      const v = createVehicleMesh(baseSpec, this.sharedUniforms, true, { simplifiedParked: true });
+      const lodProxy = createLowDetailVehicleProxy(baseSpec.color, baseSpec.vehicleClass === 'SUV');
+      lodProxy.visible = false;
+      v.group.add(lodProxy);
+
       const y = getDriveHeight(spot.x, spot.z);
       v.pos.set(spot.x, y, spot.z);
       v.heading = spot.hdg;
@@ -508,6 +634,7 @@ export class CityAISystem {
       this.scene.add(v.group);
       this.parkedHeroCars.push({
         vehicle: v,
+        lodProxy,
         anchorPos: v.pos.clone(),
         anchorHeading: spot.hdg,
         specId: spot.specId,
@@ -538,7 +665,6 @@ export class CityAISystem {
       { x: 10, z: 128, hdg: 0, color: 0x64748b },
     ];
 
-    // Render ALL 20 curb-parked cars in ONLY 5 InstancedMesh draw calls total (ZERO Roblox blocks + huge FPS boost!)
     const instSpecs = curbSpots.map((s) => ({
       x: s.x,
       y: getDriveHeight(s.x, s.z),
@@ -547,13 +673,14 @@ export class CityAISystem {
       colorHex: s.color,
       suv: Boolean(s.suv),
     }));
+    this.parkedFleetBounds = curbSpots.map((s) => ({ x: s.x, z: s.z }));
     this.parkedInstancedFleet = createInstancedParkedCarFleet(instSpecs);
     this.parkedProxyGroup.add(this.parkedInstancedFleet);
   }
 
-  /** Creates a realistic GTA-like human citizen or police officer using real CC0 GLB character models (ZERO Roblox spheres + 15x fewer draw calls!) */
+  /** Creates a low-draw-call citizen: NEVER builds an unused 25-mesh procedural rig when GLB exists! */
   private createHumanPedestrian(idx: number): PedestrianNPC {
-    const isPolice = idx === 0 || idx === 5;
+    const isPolice = idx % 5 === 0;
     const outfitId: HumanOutfitId = isPolice
       ? 'police_officer'
       : CIVILIAN_OUTFIT_POOL[idx % CIVILIAN_OUTFIT_POOL.length];
@@ -572,20 +699,22 @@ export class CityAISystem {
     const chosenSrc = citizenSources[idx % citizenSources.length];
     const glbVisual = buildNormalizedGLBCitizen(chosenSrc, targetH);
 
-    // Keep lightweight rig reference for backward compatibility with callers/tests
-    const rig = createHumanCharacter(outfitId, {
-      detailed: false,
-      isFemale: !isPolice && idx % 2 === 1,
-      variantSeed: idx + 1,
-    });
-
     const g = new THREE.Group();
     const visualPivot = new THREE.Group();
     let usingGLBModel = false;
+    let ownedFallback = false;
+    let rig: HumanCharacterRig | null = null;
+
     if (glbVisual) {
       usingGLBModel = true;
       visualPivot.add(glbVisual);
     } else {
+      ownedFallback = true;
+      rig = createHumanCharacter(outfitId, {
+        detailed: false,
+        isFemale: !isPolice && idx % 2 === 1,
+        variantSeed: idx + 1,
+      });
       visualPivot.add(rig.root);
     }
     g.add(visualPivot);
@@ -595,6 +724,7 @@ export class CityAISystem {
       visualPivot,
       rig,
       usingGLBModel,
+      ownedFallback,
       baseVisualY: 0,
       pos: new THREE.Vector3(),
       dir: 0,
@@ -613,11 +743,13 @@ export class CityAISystem {
       isPolice,
       health: 100,
       height: targetH,
+      aiTier: 'inactive',
+      aiTickPhase: idx % 4,
+      aiAccum: 0,
     };
   }
 
   private assignPedWalkZone(ped: PedestrianNPC, idx: number): void {
-    // Realistic sidewalks & plazas aligned cleanly with Solara Bay roads & coastal promenade!
     const zones: {
       district: string;
       minX: number;
@@ -625,21 +757,15 @@ export class CityAISystem {
       minZ: number;
       maxZ: number;
     }[] = [
-      // Aurora Plaza pedestrian promenade (right near player spawn!)
       { district: 'downtown', minX: -28, maxX: 24, minZ: -52, maxZ: -46 },
       { district: 'downtown', minX: -28, maxX: 24, minZ: -76, maxZ: -71 },
-      // Pacific Boulevard north & south sidewalks
       { district: 'downtown', minX: -140, maxX: 180, minZ: -74, maxZ: -71 },
       { district: 'downtown', minX: -140, maxX: 180, minZ: 71, maxZ: 74 },
-      // Grand Ave east & west sidewalks
       { district: 'downtown', minX: 61, maxX: 64, minZ: -150, maxZ: 150 },
       { district: 'downtown', minX: 84, maxX: 87, minZ: -150, maxZ: 150 },
-      // Pacific Coast Oceanfront Boardwalk & Marina cafes
       { district: 'coast', minX: 294, maxX: 300, minZ: -135, maxZ: 110 },
       { district: 'coast', minX: 316, maxX: 348, minZ: -24, maxZ: 32 },
-      // Palm Heights residential sidewalks
       { district: 'suburbs', minX: -395, maxX: -225, minZ: 76, maxZ: 79 },
-      // Ironworks Docks promenade
       { district: 'harbor', minX: 285, maxX: 435, minZ: 222, maxZ: 226 },
     ];
 
@@ -657,8 +783,8 @@ export class CityAISystem {
     ped.group.position.copy(ped.pos);
   }
 
-  private buildPedestrians(count: number): void {
-    for (let i = 0; i < count; i++) {
+  private buildPedestrians(targetTotal: number, startIndex = 0): void {
+    for (let i = startIndex; i < targetTotal; i++) {
       const ped = this.createHumanPedestrian(i);
       this.assignPedWalkZone(ped, i);
       this.pedGroup.add(ped.group);
@@ -715,30 +841,60 @@ export class CityAISystem {
     playerHeading: number,
     isPlayerInCar: boolean,
     nightFactor: number,
-    onPlayerHonkNear?: () => void
+    onPlayerHonkNear?: () => void,
+    opts?: CityAIUpdateOptions
   ): void {
-    this.updateBatchedTrafficSignals(elapsed);
+    const safeDt = Math.min(0.06, Math.max(0.001, dt));
+    this.aiTickCounter++;
 
-    // 1. Lane-Following Traffic
+    // Throttle instanced traffic signal lens updates to ~6 Hz instead of every frame!
+    this.signalUpdateAccum += safeDt;
+    if (this.signalUpdateAccum >= 0.16) {
+      this.signalUpdateAccum = 0;
+      this.updateBatchedTrafficSignals(elapsed);
+    }
+
+    const viewDist = opts?.viewDistance ?? 320;
+    const trafficVisDist = Math.min(190, Math.max(115, viewDist * 0.52));
+    const pedVisDist = Math.min(115, Math.max(65, viewDist * 0.34));
+    const trafficLimit = Math.max(
+      4,
+      Math.min(this.traffic.length, Math.round(this.targetTrafficCount * (opts?.trafficMultiplier ?? 1.0)))
+    );
+    const pedLimit = Math.max(
+      3,
+      Math.min(this.pedestrians.length, Math.round(this.targetPedCount * (opts?.pedestrianMultiplier ?? 1.0)))
+    );
+
+    // 1. Distance-Tiered Lane-Following Traffic
     for (let i = 0; i < this.traffic.length; i++) {
       const agent = this.traffic[i];
       const distToPlayer = Math.hypot(agent.vehicle.pos.x - playerPos.x, agent.vehicle.pos.z - playerPos.z);
-      const shouldBeVisible = i < this.targetTrafficCount && distToPlayer < 230;
+      const shouldBeVisible = i < trafficLimit && distToPlayer < trafficVisDist;
       agent.vehicle.group.visible = shouldBeVisible;
+
       if (!shouldBeVisible) {
-        if (distToPlayer > 245 && i < this.targetTrafficCount) {
+        if (i < trafficLimit && distToPlayer > trafficVisDist + 25) {
           this.spawnAgentOffCamera(agent, playerPos, playerHeading, true);
         }
         continue;
       }
 
-      const lodProxy = (agent.vehicle as unknown as { lodProxy?: THREE.Group }).lodProxy;
-      if (lodProxy) {
-        const useProxy = distToPlayer > 105;
-        lodProxy.visible = useProxy;
-        const outer = agent.vehicle.bodyGroup.getObjectByName('outerBody');
-        if (outer) outer.visible = !useProxy;
+      // Traffic Visual LOD: full simplified GLB only very close (<48m), crisp 4-draw-call sculpted proxy beyond 48m!
+      const useProxy = distToPlayer > 48;
+      agent.lodProxy.visible = useProxy;
+      const outer = agent.vehicle.bodyGroup.getObjectByName('outerBody');
+      if (outer) outer.visible = !useProxy;
+      if (agent.vehicle.contactShadow) {
+        agent.vehicle.contactShadow.visible = distToPlayer < 90;
       }
+
+      // Stagger distant traffic updates (near <75m every frame, far >75m every 3rd frame)
+      agent.aiAccum += safeDt;
+      const shouldStep = distToPlayer < 75 || (this.aiTickCounter + agent.aiTickPhase) % 3 === 0;
+      if (!shouldStep) continue;
+      const stepDt = Math.min(0.12, agent.aiAccum);
+      agent.aiAccum = 0;
 
       let desiredSpeed = agent.targetSpeed;
       const vx = Math.sin(agent.vehicle.heading);
@@ -750,17 +906,17 @@ export class CityAISystem {
       const latP = Math.abs(toPx * -vz + toPz * vx);
       if (projP > 0 && projP < 11.5 && latP < 2.6) {
         desiredSpeed = 0;
-        agent.stuckTimer += dt;
+        agent.stuckTimer += stepDt;
         if (isPlayerInCar && agent.honkCooldown <= 0 && projP < 6.5 && latP < 2.2) {
           agent.honkCooldown = 3.2;
           onPlayerHonkNear?.();
         }
       } else {
-        agent.stuckTimer = Math.max(0, agent.stuckTimer - dt * 0.5);
+        agent.stuckTimer = Math.max(0, agent.stuckTimer - stepDt * 0.5);
       }
-      agent.honkCooldown = Math.max(0, agent.honkCooldown - dt);
+      agent.honkCooldown = Math.max(0, agent.honkCooldown - stepDt);
 
-      for (let j = 0; j < this.traffic.length; j++) {
+      for (let j = 0; j < trafficLimit; j++) {
         if (i === j) continue;
         const other = this.traffic[j];
         if (!other.active || !other.vehicle.group.visible) continue;
@@ -783,7 +939,7 @@ export class CityAISystem {
           const phase = getTrafficSignalPhase(elapsed, this.signalOffsets.get(seg.id) ?? 0);
           if (phase === 'red') {
             desiredSpeed = 0;
-            agent.lightWaitTimer += dt;
+            agent.lightWaitTimer += stepDt;
           }
         }
       }
@@ -794,13 +950,13 @@ export class CityAISystem {
       }
 
       if (agent.currentSpeed < desiredSpeed) {
-        agent.currentSpeed = Math.min(desiredSpeed, agent.currentSpeed + 6.2 * dt);
+        agent.currentSpeed = Math.min(desiredSpeed, agent.currentSpeed + 6.2 * stepDt);
       } else {
-        agent.currentSpeed = Math.max(desiredSpeed, agent.currentSpeed - 12.5 * dt);
+        agent.currentSpeed = Math.max(desiredSpeed, agent.currentSpeed - 12.5 * stepDt);
       }
 
       const polyLen = Math.max(10, agent.polyline.length);
-      agent.t += ((agent.currentSpeed * dt) / polyLen) * agent.dir;
+      agent.t += ((agent.currentSpeed * stepDt) / polyLen) * agent.dir;
 
       if (agent.t >= 0.99 || agent.t <= 0.01) {
         this.spawnAgentOffCamera(agent, playerPos, playerHeading, true);
@@ -819,31 +975,60 @@ export class CityAISystem {
       agent.vehicle.group.rotation.y = hdg;
     }
 
-    // 2. Parked Hero Cars
-    for (let i = 0; i < this.parkedHeroCars.length; i++) {
-      const pc = this.parkedHeroCars[i];
-      if (!pc.vehicle.occupiedByPlayer) {
-        pc.vehicle.group.visible = true;
-        pc.vehicle.headLightsMat.emissiveIntensity = nightFactor > 0.4 ? 1.2 : 0.2;
-      } else {
-        pc.vehicle.group.visible = false;
+    // 2. Distance-Culled Parked Hero Cars & Curb Fleet
+    const parkedVisDist = Math.min(135, Math.max(85, viewDist * 0.42));
+    let nearAnyCurbPark = false;
+    const curbVisSq = (parkedVisDist + 30) * (parkedVisDist + 30);
+    for (let i = 0; i < this.parkedFleetBounds.length; i++) {
+      const b = this.parkedFleetBounds[i];
+      const dx = b.x - playerPos.x;
+      const dz = b.z - playerPos.z;
+      if (dx * dx + dz * dz < curbVisSq) {
+        nearAnyCurbPark = true;
+        break;
       }
     }
+    this.parkedProxyGroup.visible = nearAnyCurbPark;
 
-    // 3. Realistic GTA-like Human Pedestrians & Police Officers (with panic, hit reaction, grounded sidewalk feet!)
+    for (let i = 0; i < this.parkedHeroCars.length; i++) {
+      const pc = this.parkedHeroCars[i];
+      const distToPlayer = Math.hypot(pc.vehicle.pos.x - playerPos.x, pc.vehicle.pos.z - playerPos.z);
+      const visible = !pc.vehicle.occupiedByPlayer && distToPlayer < parkedVisDist;
+      pc.vehicle.group.visible = visible;
+      if (!visible) continue;
+      const useProxy = distToPlayer > 46 && pc.lodProxy !== null;
+      if (pc.lodProxy) pc.lodProxy.visible = useProxy;
+      const outer = pc.vehicle.bodyGroup.getObjectByName('outerBody');
+      if (outer) outer.visible = !useProxy;
+      if (pc.vehicle.contactShadow) pc.vehicle.contactShadow.visible = distToPlayer < 85;
+      pc.vehicle.headLightsMat.emissiveIntensity = nightFactor > 0.4 ? 1.2 : 0.2;
+    }
+
+    // 3. Distance-Based Human Pedestrians & Police Officers (Near/Mid/Inactive AI tiers)
     for (let i = 0; i < this.pedestrians.length; i++) {
       const ped = this.pedestrians[i];
       const distToPlayer = Math.hypot(ped.pos.x - playerPos.x, ped.pos.z - playerPos.z);
-      const visible = i < this.targetPedCount && distToPlayer < 130;
+      const activeEncounter = ped.panicTimer > 0 || ped.downTimer > 0;
+      const visible = (i < pedLimit || activeEncounter) && distToPlayer < (activeEncounter ? pedVisDist + 35 : pedVisDist);
       ped.group.visible = visible;
-      if (!visible) continue;
+      if (!visible) {
+        ped.aiTier = 'inactive';
+        continue;
+      }
 
-      // Recover after brief knockdown / respawn off-camera if down
+      ped.aiTier = distToPlayer < 34 || activeEncounter ? 'near' : 'mid';
+      ped.aiAccum += safeDt;
+      const shouldUpdatePed =
+        ped.aiTier === 'near' || (this.aiTickCounter + ped.aiTickPhase) % 3 === 0;
+      if (!shouldUpdatePed) continue;
+      const stepDt = Math.min(0.12, ped.aiAccum);
+      ped.aiAccum = 0;
+
       const pivot = ped.visualPivot;
       if (ped.downTimer > 0) {
-        ped.downTimer -= dt;
-        pivot.rotation.z = THREE.MathUtils.lerp(pivot.rotation.z, Math.PI * 0.48, Math.min(1, dt * 10));
-        pivot.position.y = THREE.MathUtils.lerp(pivot.position.y, 0.16, Math.min(1, dt * 10));
+        ped.downTimer -= stepDt;
+        pivot.rotation.z = THREE.MathUtils.lerp(pivot.rotation.z, Math.PI * 0.48, Math.min(1, stepDt * 10));
+        pivot.position.y = THREE.MathUtils.lerp(pivot.position.y, 0.16, Math.min(1, stepDt * 10));
         if (ped.downTimer <= 0 && distToPlayer > 35) {
           ped.health = 100;
           pivot.rotation.z = 0;
@@ -855,12 +1040,12 @@ export class CityAISystem {
         pivot.position.y = 0.16;
         continue;
       } else if (Math.abs(pivot.rotation.z) > 0.01) {
-        pivot.rotation.z = THREE.MathUtils.lerp(pivot.rotation.z, 0, Math.min(1, dt * 8));
-        pivot.position.y = THREE.MathUtils.lerp(pivot.position.y, 0, Math.min(1, dt * 8));
+        pivot.rotation.z = THREE.MathUtils.lerp(pivot.rotation.z, 0, Math.min(1, stepDt * 8));
+        pivot.position.y = THREE.MathUtils.lerp(pivot.position.y, 0, Math.min(1, stepDt * 8));
       }
 
-      if (ped.panicTimer > 0) ped.panicTimer = Math.max(0, ped.panicTimer - dt);
-      if (ped.hitFlash > 0) ped.hitFlash = Math.max(0, ped.hitFlash - dt);
+      if (ped.panicTimer > 0) ped.panicTimer = Math.max(0, ped.panicTimer - stepDt);
+      if (ped.hitFlash > 0) ped.hitFlash = Math.max(0, ped.hitFlash - stepDt);
 
       const isPanicking = ped.panicTimer > 0 && !ped.isPolice;
       const curSpeed = isPanicking ? ped.speed * 2.55 : ped.speed;
@@ -873,25 +1058,24 @@ export class CityAISystem {
       }
 
       if (alongX) {
-        ped.pos.x += Math.cos(ped.dir) * curSpeed * dt;
-        ped.pos.z += ((ped.minZ + ped.maxZ) * 0.5 - ped.pos.z) * Math.min(1, dt * 3);
+        ped.pos.x += Math.cos(ped.dir) * curSpeed * stepDt;
+        ped.pos.z += ((ped.minZ + ped.maxZ) * 0.5 - ped.pos.z) * Math.min(1, stepDt * 3);
         if (ped.pos.x >= ped.maxX) ped.dir = Math.PI;
         if (ped.pos.x <= ped.minX) ped.dir = 0;
       } else {
-        ped.pos.z += Math.sin(ped.dir) * curSpeed * dt;
-        ped.pos.x += ((ped.minX + ped.maxX) * 0.5 - ped.pos.x) * Math.min(1, dt * 3);
+        ped.pos.z += Math.sin(ped.dir) * curSpeed * stepDt;
+        ped.pos.x += ((ped.minX + ped.maxX) * 0.5 - ped.pos.x) * Math.min(1, stepDt * 3);
         if (ped.pos.z >= ped.maxZ) ped.dir = -Math.PI / 2;
         if (ped.pos.z <= ped.minZ) ped.dir = Math.PI / 2;
       }
 
-      // Step politely aside when player walks close on foot, or sprint away when gunfire/panic occurs!
       if (distToPlayer < 4.5) {
         const awayX = ped.pos.x - playerPos.x;
         const awayZ = ped.pos.z - playerPos.z;
         const al = Math.hypot(awayX, awayZ) || 1;
         const pushMult = isPanicking ? 6.5 : 2.8;
-        ped.pos.x = THREE.MathUtils.clamp(ped.pos.x + (awayX / al) * pushMult * dt, ped.minX, ped.maxX);
-        ped.pos.z = THREE.MathUtils.clamp(ped.pos.z + (awayZ / al) * pushMult * dt, ped.minZ, ped.maxZ);
+        ped.pos.x = THREE.MathUtils.clamp(ped.pos.x + (awayX / al) * pushMult * stepDt, ped.minX, ped.maxX);
+        ped.pos.z = THREE.MathUtils.clamp(ped.pos.z + (awayZ / al) * pushMult * stepDt, ped.minZ, ped.maxZ);
         if (isPanicking) moveAngle = Math.atan2(awayX, awayZ);
       }
 
@@ -902,16 +1086,15 @@ export class CityAISystem {
       let hDiff = moveAngle - ped.heading;
       while (hDiff > Math.PI) hDiff -= Math.PI * 2;
       while (hDiff < -Math.PI) hDiff += Math.PI * 2;
-      ped.heading += hDiff * Math.min(1, dt * 10);
+      ped.heading += hDiff * Math.min(1, stepDt * 10);
       ped.group.rotation.y = ped.heading;
 
-      if (ped.usingGLBModel) {
-        // Smooth, lively locomotion stride & panic sprint lean for real GLB citizens (ultra low draw calls!)
+      if (ped.usingGLBModel || !ped.rig) {
         const phase = elapsed * (isPanicking ? 12.5 : 6.8) + ped.walkPhase;
         pivot.position.y = Math.abs(Math.sin(phase)) * (isPanicking ? 0.09 : 0.045);
         pivot.rotation.x = isPanicking ? 0.18 : Math.sin(phase) * 0.04;
         pivot.rotation.z = ped.hitFlash > 0 ? Math.sin(elapsed * 35) * 0.14 : Math.cos(phase) * 0.035;
-      } else {
+      } else if (ped.aiTier === 'near') {
         animateHumanRig(
           ped.rig,
           {
@@ -921,24 +1104,27 @@ export class CityAISystem {
             isSprinting: isPanicking,
             weaponPose: ped.isPolice ? 'holstered' : 'none',
           },
-          dt,
+          stepDt,
           elapsed + i
         );
       }
     }
 
-    // 4. Sailboats
-    for (let i = 0; i < this.ambientCoastalProps.length; i++) {
-      const b = this.ambientCoastalProps[i];
-      b.group.position.y = 0.12 + Math.sin(elapsed * 1.8 + b.phase) * 0.22;
-      b.group.rotation.z = Math.sin(elapsed * 1.3 + b.phase) * 0.05;
-      b.group.position.x = b.baseX + Math.sin(elapsed * 0.08 * b.speed + b.phase) * 8;
+    // 4. Coastal Sailboats (hidden when player is far inland to eliminate ocean draw calls!)
+    const boatsVisible = playerPos.x > 140;
+    this.boatGroup.visible = boatsVisible;
+    if (boatsVisible) {
+      for (let i = 0; i < this.ambientCoastalProps.length; i++) {
+        const b = this.ambientCoastalProps[i];
+        b.group.position.y = 0.12 + Math.sin(elapsed * 1.8 + b.phase) * 0.22;
+        b.group.rotation.z = Math.sin(elapsed * 1.3 + b.phase) * 0.05;
+        b.group.position.x = b.baseX + Math.sin(elapsed * 0.08 * b.speed + b.phase) * 8;
+      }
     }
 
     void queryRoadAt(playerPos.x, playerPos.z, this.tmpRoadQ);
   }
 
-  /** Alerts nearby civilians to flee when shots are fired or explosions occur */
   public panicPedestriansNear(origin: THREE.Vector3, radius = 34): number {
     let alarmed = 0;
     const rSq = radius * radius;
@@ -953,7 +1139,6 @@ export class CityAISystem {
     return alarmed;
   }
 
-  /** Ray / melee sphere hit check against visible human NPCs (GTA-style combat feedback!) */
   public applyWeaponHitToNPC(
     origin: THREE.Vector3,
     dir: THREE.Vector3,
@@ -963,15 +1148,14 @@ export class CityAISystem {
   ): { hit: boolean; hitPos: THREE.Vector3; isPolice: boolean; downed: boolean } | null {
     let bestPed: PedestrianNPC | null = null;
     let bestDist = maxRange;
-    const center = new THREE.Vector3();
 
     for (let i = 0; i < this.pedestrians.length; i++) {
       const ped = this.pedestrians[i];
       if (!ped.group.visible || ped.health <= 0) continue;
-      center.set(ped.pos.x, ped.pos.y + 1.02, ped.pos.z);
-      const toX = center.x - origin.x;
-      const toY = center.y - origin.y;
-      const toZ = center.z - origin.z;
+      this.tmpHitCenter.set(ped.pos.x, ped.pos.y + 1.02, ped.pos.z);
+      const toX = this.tmpHitCenter.x - origin.x;
+      const toY = this.tmpHitCenter.y - origin.y;
+      const toZ = this.tmpHitCenter.z - origin.z;
       const proj = toX * dir.x + toY * dir.y + toZ * dir.z;
       if (proj < -0.5 || proj > bestDist) continue;
       const perpSq = toX * toX + toY * toY + toZ * toZ - proj * proj;
@@ -986,7 +1170,7 @@ export class CityAISystem {
     bestPed.health = Math.max(0, bestPed.health - damage);
     bestPed.hitFlash = 0.6;
     bestPed.panicTimer = 10;
-    triggerHumanAction(bestPed.rig, 'recoil');
+    if (bestPed.rig) triggerHumanAction(bestPed.rig, 'recoil');
     if (bestPed.health <= 0) {
       bestPed.downTimer = 8.0;
     }
@@ -1018,6 +1202,19 @@ export class CityAISystem {
     return count;
   }
 
+  public getPedestrianTierCounts(): { near: number; mid: number; inactive: number } {
+    let near = 0;
+    let mid = 0;
+    let inactive = 0;
+    for (let i = 0; i < this.pedestrians.length; i++) {
+      const t = this.pedestrians[i].aiTier;
+      if (t === 'near') near++;
+      else if (t === 'mid') mid++;
+      else inactive++;
+    }
+    return { near, mid, inactive };
+  }
+
   public findNearestEnterableCar(pos: THREE.Vector3, maxDist: number): EnterableParkedCar | null {
     let best: EnterableParkedCar | null = null;
     let bestSq = maxDist * maxDist;
@@ -1033,21 +1230,62 @@ export class CityAISystem {
     return best;
   }
 
-  public dispose(): void {
-    for (const a of this.traffic) a.vehicle.dispose();
-    for (const pc of this.parkedHeroCars) pc.vehicle.dispose();
-    for (const p of this.pedestrians) {
-      if (!p.usingGLBModel) disposeHumanCharacter(p.rig);
-      this.scene.remove(p.group);
+  public applyQualityConfig(cfg: {
+    preset: 'auto' | 'minimum' | 'low' | 'medium' | 'high' | 'ultra';
+    viewDistance: number;
+    trafficDensity: number;
+    pedestrianDensity: number;
+    parkedCarDensity: number;
+    npcAiHz: number;
+  }): void {
+    this.applyQualityPreset(cfg.preset);
+    this.targetTrafficCount = Math.max(4, Math.round(this.targetTrafficCount * Math.max(0.25, Math.min(1.15, cfg.trafficDensity))));
+    for (let i = 0; i < this.traffic.length; i++) {
+      this.traffic[i].active = i < this.targetTrafficCount;
     }
+    const pedTarget = Math.max(4, Math.round(this.pedestrians.length * Math.max(0.25, Math.min(1.15, cfg.pedestrianDensity))));
+    for (let i = 0; i < this.pedestrians.length; i++) {
+      this.pedestrians[i].group.visible = i < pedTarget;
+    }
+  }
+
+  public dispose(): void {
+    for (const a of this.traffic) {
+      disposeObject3D(a.lodProxy, { disposeGeometries: false, disposeMaterials: true });
+      a.vehicle.dispose();
+    }
+    this.traffic = [];
+    for (const pc of this.parkedHeroCars) {
+      if (pc.lodProxy) disposeObject3D(pc.lodProxy, { disposeGeometries: false, disposeMaterials: true });
+      pc.vehicle.dispose();
+    }
+    this.parkedHeroCars = [];
+    for (const p of this.pedestrians) {
+      if (p.ownedFallback && p.rig) {
+        disposeHumanCharacter(p.rig);
+      } else {
+        disposeObject3D(p.group, { disposeGeometries: false, disposeMaterials: false });
+      }
+      this.pedGroup.remove(p.group);
+    }
+    this.pedestrians = [];
+    disposeObject3D(this.boatGroup, { disposeGeometries: true, disposeMaterials: true });
+    disposeObject3D(this.parkedProxyGroup, { disposeGeometries: false, disposeMaterials: true });
+    disposeObject3D(this.trafficGroup, { disposeGeometries: false, disposeMaterials: false });
     this.scene.remove(this.trafficGroup, this.parkedProxyGroup, this.pedGroup, this.boatGroup);
     if (this.signalRedMesh) {
       this.scene.remove(this.signalRedMesh);
+      this.signalRedMesh.geometry.dispose();
+      (this.signalRedMesh.material as THREE.Material).dispose();
       this.signalRedMesh.dispose();
+      this.signalRedMesh = null;
     }
     if (this.signalGreenMesh) {
       this.scene.remove(this.signalGreenMesh);
+      this.signalGreenMesh.geometry.dispose();
+      (this.signalGreenMesh.material as THREE.Material).dispose();
       this.signalGreenMesh.dispose();
+      this.signalGreenMesh = null;
     }
   }
 }

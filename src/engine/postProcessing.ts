@@ -40,23 +40,24 @@ export class AAAPostPipeline {
   private godRaysPass: ShaderPass | null = null;
   private outputPass: OutputPass | null = null;
 
-  // Occlusion-masked volumetric god rays offscreen half-res RTs
+  // Occlusion-masked volumetric god rays offscreen half-res RTs (allocated lazily ONLY when High/Ultra enables GodRays!)
   private occlusionRT: THREE.WebGLRenderTarget | null = null;
   private raysRT: THREE.WebGLRenderTarget | null = null;
-  private occlusionScene: THREE.Scene;
-  private radialBlurScene: THREE.Scene;
-  private orthoCam: THREE.OrthographicCamera;
-  private occlusionMat: THREE.ShaderMaterial;
-  private radialBlurMat: THREE.ShaderMaterial;
-  private fsQuadGeo: THREE.PlaneGeometry;
+  private occlusionScene: THREE.Scene | null = null;
+  private radialBlurScene: THREE.Scene | null = null;
+  private orthoCam: THREE.OrthographicCamera | null = null;
+  private occlusionMat: THREE.ShaderMaterial | null = null;
+  private radialBlurMat: THREE.ShaderMaterial | null = null;
+  private fsQuadGeo: THREE.PlaneGeometry | null = null;
 
-  // Per-object velocity-buffer motion blur
+  // Per-object velocity-buffer motion blur (lazy RT allocation inside PerObjectMotionBlurSystem)
   public readonly perObjectMotionBlur: PerObjectMotionBlurSystem;
   private useMotionBlur = false;
 
   private enabled = false;
   private useGodRays = false;
   private useHeatHaze = false;
+  private lazyMode = false;
   private width = 1280;
   private height = 720;
   private tmpSunPos = new THREE.Vector3();
@@ -64,47 +65,69 @@ export class AAAPostPipeline {
   private tmpViewDir = new THREE.Vector3();
   private timeSec = 0;
 
-  constructor(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
+  constructor(
+    renderer: THREE.WebGLRenderer,
+    scene: THREE.Scene,
+    camera: THREE.PerspectiveCamera,
+    opts?: { lazy?: boolean }
+  ) {
     this.renderer = renderer;
     this.scene = scene;
     this.camera = camera;
+    this.lazyMode = opts?.lazy ?? true;
 
-    // Configure ACES Filmic Tone Mapping + Soft PCF Directional Shadows globally
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.05;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     this.perObjectMotionBlur = new PerObjectMotionBlurSystem(renderer);
-    this.orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-    this.occlusionScene = new THREE.Scene();
-    this.radialBlurScene = new THREE.Scene();
-    this.fsQuadGeo = new THREE.PlaneGeometry(2, 2);
-
-    this.occlusionMat = new THREE.ShaderMaterial({
-      uniforms: THREE.UniformsUtils.clone(GodRaysOcclusionShader.uniforms),
-      vertexShader: GodRaysOcclusionShader.vertexShader,
-      fragmentShader: GodRaysOcclusionShader.fragmentShader,
-      depthTest: false,
-      depthWrite: false,
-    });
-    this.radialBlurMat = new THREE.ShaderMaterial({
-      uniforms: THREE.UniformsUtils.clone(GodRaysRadialBlurShader.uniforms),
-      vertexShader: GodRaysRadialBlurShader.vertexShader,
-      fragmentShader: GodRaysRadialBlurShader.fragmentShader,
-      depthTest: false,
-      depthWrite: false,
-    });
 
     try {
       const size = renderer.getSize(new THREE.Vector2());
       this.width = Math.max(64, size.x || 1280);
       this.height = Math.max(64, size.y || 720);
-      const pr = renderer.getPixelRatio();
+    } catch {
+      this.width = 1280;
+      this.height = 720;
+    }
+  }
 
-      const occW = Math.max(96, Math.floor(this.width * 0.32));
-      const occH = Math.max(54, Math.floor(this.height * 0.32));
+  private ensureComposerAllocated(): boolean {
+    if (this.composer && this.renderPass && this.bloomPass && this.outputPass) return true;
+    try {
+      const pr = this.renderer.getPixelRatio();
+      this.composer = new EffectComposer(this.renderer);
+      this.composer.setPixelRatio(Math.min(pr, 1.25));
+      this.composer.setSize(this.width, this.height);
+
+      this.renderPass = new RenderPass(this.scene, this.camera);
+      this.composer.addPass(this.renderPass);
+
+      this.bloomPass = new UnrealBloomPass(
+        new THREE.Vector2(Math.max(64, Math.floor(this.width * 0.45)), Math.max(64, Math.floor(this.height * 0.45))),
+        0.24,
+        0.44,
+        0.92
+      );
+      this.composer.addPass(this.bloomPass);
+
+      this.outputPass = new OutputPass();
+      this.composer.addPass(this.outputPass);
+      return true;
+    } catch {
+      this.disposeComposerResources();
+      return false;
+    }
+  }
+
+  private ensureGodRaysResources(): boolean {
+    if (this.occlusionRT && this.raysRT && this.godRaysPass && this.occlusionMat && this.radialBlurMat) {
+      return true;
+    }
+    if (!this.composer) return false;
+    try {
+      const occW = Math.max(96, Math.floor(this.width * 0.28));
+      const occH = Math.max(54, Math.floor(this.height * 0.28));
       this.occlusionRT = new THREE.WebGLRenderTarget(occW, occH, {
         minFilter: THREE.LinearFilter,
         magFilter: THREE.LinearFilter,
@@ -117,84 +140,152 @@ export class AAAPostPipeline {
         depthBuffer: false,
         stencilBuffer: false,
       });
-
+      this.orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+      this.occlusionScene = new THREE.Scene();
+      this.radialBlurScene = new THREE.Scene();
+      this.fsQuadGeo = new THREE.PlaneGeometry(2, 2);
+      this.occlusionMat = new THREE.ShaderMaterial({
+        uniforms: THREE.UniformsUtils.clone(GodRaysOcclusionShader.uniforms),
+        vertexShader: GodRaysOcclusionShader.vertexShader,
+        fragmentShader: GodRaysOcclusionShader.fragmentShader,
+        depthTest: false,
+        depthWrite: false,
+      });
+      this.radialBlurMat = new THREE.ShaderMaterial({
+        uniforms: THREE.UniformsUtils.clone(GodRaysRadialBlurShader.uniforms),
+        vertexShader: GodRaysRadialBlurShader.vertexShader,
+        fragmentShader: GodRaysRadialBlurShader.fragmentShader,
+        depthTest: false,
+        depthWrite: false,
+      });
       this.occlusionScene.add(new THREE.Mesh(this.fsQuadGeo, this.occlusionMat));
       this.radialBlurScene.add(new THREE.Mesh(this.fsQuadGeo, this.radialBlurMat));
 
-      this.composer = new EffectComposer(renderer);
-      this.composer.setPixelRatio(Math.min(pr, 1.35));
-      this.composer.setSize(this.width, this.height);
-
-      this.renderPass = new RenderPass(scene, this.camera);
-      this.composer.addPass(this.renderPass);
-
-      // 1. Emissive Bloom (subtle, high-threshold so daytime sky stays rich while headlights/neon/fire glow)
-      this.bloomPass = new UnrealBloomPass(
-        new THREE.Vector2(Math.max(64, Math.floor(this.width * 0.5)), Math.max(64, Math.floor(this.height * 0.5))),
-        0.28, // strength
-        0.48, // radius
-        0.92  // threshold
-      );
-      this.composer.addPass(this.bloomPass);
-
-      // 2. Heat Haze Distortion (thermal refraction from exhausts/nitro/fire + sunlit asphalt mirage)
-      this.heatHazePass = new ShaderPass(HeatHazeDistortionShader);
-      this.composer.addPass(this.heatHazePass);
-
-      // 3. Volumetric Fog & Occlusion-Masked Sun God Rays composite
       this.godRaysPass = new ShaderPass(VolumetricFogGodRaysShader);
       this.godRaysPass.uniforms.tGodRays.value = this.raysRT.texture;
-      this.composer.addPass(this.godRaysPass);
-
-      // 4. Filmic output transform (ACES Filmic Tone Mapping + sRGB conversion)
-      this.outputPass = new OutputPass();
-      this.composer.addPass(this.outputPass);
+      this.composer.insertPass(this.godRaysPass, Math.max(1, this.composer.passes.length - 1));
+      return true;
     } catch {
-      this.composer = null;
+      this.disposeGodRaysResources();
+      return false;
     }
   }
 
+  private ensureHeatHazePass(): boolean {
+    if (this.heatHazePass) return true;
+    if (!this.composer) return false;
+    try {
+      this.heatHazePass = new ShaderPass(HeatHazeDistortionShader);
+      this.composer.insertPass(this.heatHazePass, Math.max(1, this.composer.passes.length - 1));
+      return true;
+    } catch {
+      this.heatHazePass = null;
+      return false;
+    }
+  }
+
+  private disposeGodRaysResources(): void {
+    this.occlusionRT?.dispose();
+    this.occlusionRT = null;
+    this.raysRT?.dispose();
+    this.raysRT = null;
+    if (this.godRaysPass) {
+      this.composer?.removePass(this.godRaysPass);
+      this.godRaysPass.dispose();
+      this.godRaysPass = null;
+    }
+    this.occlusionMat?.dispose();
+    this.occlusionMat = null;
+    this.radialBlurMat?.dispose();
+    this.radialBlurMat = null;
+    this.fsQuadGeo?.dispose();
+    this.fsQuadGeo = null;
+    this.occlusionScene = null;
+    this.radialBlurScene = null;
+    this.orthoCam = null;
+  }
+
+  private disposeHeatHazeResources(): void {
+    if (this.heatHazePass) {
+      this.composer?.removePass(this.heatHazePass);
+      this.heatHazePass.dispose();
+      this.heatHazePass = null;
+    }
+  }
+
+  private disposeComposerResources(): void {
+    this.disposeGodRaysResources();
+    this.disposeHeatHazeResources();
+    this.bloomPass?.dispose();
+    this.bloomPass = null;
+    this.outputPass?.dispose();
+    this.outputPass = null;
+    this.renderPass = null;
+    this.composer?.dispose();
+    this.composer = null;
+  }
+
   public configure(cfg: ResolvedGraphicsConfig, adaptiveFactor: number, isMobile: boolean): void {
-    const canUseComposer =
-      Boolean(this.composer && this.bloomPass && this.renderPass) &&
-      cfg.preset !== 'low' &&
-      cfg.effectsQuality >= 0.45 &&
-      adaptiveFactor >= 0.70 &&
-      !isMobile;
+    const postMode = cfg.postProcessingMode ?? (cfg.bloomEnabled ? 'high' : 'off');
+    const wantsPost =
+      postMode !== 'off' &&
+      !isMobile &&
+      cfg.activeConcretePreset !== 'minimum' &&
+      cfg.activeConcretePreset !== 'low' &&
+      adaptiveFactor >= 0.72;
 
-    this.enabled = canUseComposer && (cfg.bloomEnabled || cfg.preset === 'high' || cfg.preset === 'ultra');
-    this.useGodRays =
-      Boolean(this.occlusionRT && this.raysRT) &&
-      canUseComposer &&
-      (cfg.godRaysEnabled ?? true) &&
-      (cfg.preset === 'ultra' || cfg.preset === 'high' || (cfg.preset === 'medium' && cfg.effectsQuality >= 0.65));
-    this.useHeatHaze =
-      canUseComposer &&
-      (cfg.heatHazeEnabled ?? true) &&
-      (cfg.preset === 'ultra' || cfg.preset === 'high' || (cfg.preset === 'medium' && cfg.effectsQuality >= 0.6));
-    this.useMotionBlur =
-      canUseComposer &&
-      (cfg.perObjectMotionBlurEnabled ?? true) &&
-      (cfg.preset === 'ultra' || cfg.preset === 'high' || (cfg.preset === 'medium' && cfg.effectsQuality >= 0.55));
+    if (!wantsPost) {
+      // Release ALL post-processing FBOs immediately on Minimum / Low / Balanced / Auto-Protection!
+      this.enabled = false;
+      this.useGodRays = false;
+      this.useHeatHaze = false;
+      this.useMotionBlur = false;
+      this.perObjectMotionBlur.setEnabled(false, 0);
+      this.disposeComposerResources();
+      return;
+    }
 
-    const mbStrength = cfg.perObjectMotionBlurStrength ?? 1.0;
-    this.perObjectMotionBlur.setEnabled(this.useMotionBlur, mbStrength);
+    const allocated = this.ensureComposerAllocated();
+    if (!allocated) {
+      this.enabled = false;
+      this.useGodRays = false;
+      this.useHeatHaze = false;
+      this.useMotionBlur = false;
+      this.perObjectMotionBlur.setEnabled(false, 0);
+      return;
+    }
+
+    const isHighOrUltra = cfg.activeConcretePreset === 'high' || cfg.activeConcretePreset === 'ultra';
+    this.enabled = allocated && (cfg.bloomEnabled || postMode === 'high' || postMode === 'low');
+
+    const wantsGodRays = isHighOrUltra && Boolean(cfg.godRays);
+    if (wantsGodRays && this.ensureGodRaysResources()) {
+      this.useGodRays = true;
+    } else {
+      this.useGodRays = false;
+      this.disposeGodRaysResources();
+    }
+
+    const wantsHeatHaze = cfg.activeConcretePreset === 'ultra' && Boolean(cfg.heatHaze);
+    if (wantsHeatHaze && this.ensureHeatHazePass()) {
+      this.useHeatHaze = true;
+    } else {
+      this.useHeatHaze = false;
+      this.disposeHeatHazeResources();
+    }
+
+    this.useMotionBlur = isHighOrUltra && Boolean(cfg.perObjectMotionBlur);
+    this.perObjectMotionBlur.setEnabled(this.useMotionBlur, cfg.perObjectMotionBlurStrength ?? 1.0);
 
     if (this.bloomPass) {
       const targetStrength =
-        cfg.preset === 'ultra' ? 0.36 : cfg.preset === 'high' ? 0.26 : 0.18;
-      this.bloomPass.strength = targetStrength * Math.max(0.5, cfg.effectsQuality);
+        cfg.activeConcretePreset === 'ultra' ? 0.34 : cfg.activeConcretePreset === 'high' ? 0.25 : 0.16;
+      this.bloomPass.strength = targetStrength;
       this.bloomPass.enabled = this.enabled;
     }
-    if (this.heatHazePass) {
-      this.heatHazePass.enabled = this.useHeatHaze;
-    }
-    if (this.godRaysPass) {
-      this.godRaysPass.enabled = this.useGodRays;
-    }
-    if (this.renderPass) {
-      this.renderPass.enabled = this.enabled;
-    }
+    if (this.heatHazePass) this.heatHazePass.enabled = this.useHeatHaze;
+    if (this.godRaysPass) this.godRaysPass.enabled = this.useGodRays;
+    if (this.renderPass) this.renderPass.enabled = this.enabled;
   }
 
   public setSize(width: number, height: number): void {
@@ -390,7 +481,7 @@ export class AAAPostPipeline {
     sunColor: THREE.Color,
     time: number
   ): void {
-    if (!this.occlusionRT || !this.raysRT) return;
+    if (!this.occlusionRT || !this.raysRT || !this.composer || !this.occlusionMat || !this.radialBlurMat || !this.occlusionScene || !this.radialBlurScene || !this.orthoCam) return;
 
     const prevShadowAuto = this.renderer.shadowMap.autoUpdate;
     const prevTone = this.renderer.toneMapping;
@@ -449,17 +540,7 @@ export class AAAPostPipeline {
   }
 
   public dispose(): void {
-    this.bloomPass?.dispose();
-    this.heatHazePass?.dispose();
-    this.godRaysPass?.dispose();
-    this.outputPass?.dispose();
-    this.occlusionRT?.dispose();
-    this.raysRT?.dispose();
-    this.occlusionMat.dispose();
-    this.radialBlurMat.dispose();
-    this.fsQuadGeo.dispose();
+    this.disposeComposerResources();
     this.perObjectMotionBlur.dispose();
-    this.composer?.dispose();
-    this.composer = null;
   }
 }

@@ -1,11 +1,24 @@
 import * as THREE from 'three';
+import { AutoPerformanceProtector } from '../engine/autoProtection';
 import { CityAISystem, getDistrictLabel } from '../engine/aiSystems';
-import { loadCoreAssetsWithProgress, LoadedAssets, loadCustomGLBFile } from '../engine/assetLoader';
+import {
+  hydrateSecondaryAssetsInIdle,
+  LoadedAssets,
+  loadCustomGLBFile,
+  loadStagedCoreAssetsForBoot,
+  setAssetTextureBudget,
+} from '../engine/assetLoader';
 import { SoundEngine } from '../engine/audio';
 import { CameraMode, CameraRig } from '../engine/cameraRig';
 import { HumanOutfitId } from '../engine/characters';
 import { CSMShadowSystem } from '../engine/csmShadows';
 import { DynamicReflectionSystem } from '../engine/dynamicReflection';
+import { DynamicResolutionController } from '../engine/dynamicResolution';
+import {
+  HardwareProfile,
+  planRenderContext,
+  probeHardwareProfile,
+} from '../engine/hardwareDetect';
 import {
   DEFAULT_WORLD_MAP_VIEW,
   renderSolaraMinimap,
@@ -18,8 +31,9 @@ import { MissionDef, MISSION_CATALOG, MissionCompletionSummary, MissionManager, 
 import { FIXED_DT, PhysicsWorld, VehicleControlsInput, VehicleTelemetry } from '../engine/physicsWorld';
 import { AAAPostPipeline } from '../engine/postProcessing';
 import { createPlayerCharacter, PlayerCharacter, stepPlayerOnFoot } from '../engine/playerController';
+import { inspectSceneResources, readJsHeapMB, SceneResourceCensus } from '../engine/resourceTracker';
 import { RippleSimulationSystem } from '../engine/rippleSimulation';
-import { createSharedUniforms, SharedShaderUniforms } from '../engine/shaders';
+import { createSharedUniforms, setShaderQualityTier, SharedShaderUniforms } from '../engine/shaders';
 import { ShowroomScene } from '../engine/showroomScene';
 import {
   applyVehicleDamage,
@@ -52,6 +66,11 @@ import {
   WATER_LEVEL,
   WORLD_HALF,
 } from '../engine/worldData';
+import {
+  BENCHMARK_STAGES,
+  BenchmarkReport,
+  PerformanceBenchmarkRunner,
+} from './performanceBenchmark';
 import { ActionCallback, DrivingInputState, InputManager } from './input';
 import { MobileContextState } from './mobileControls';
 import { PerformanceMonitor, PerfSnapshot } from './perfMonitor';
@@ -67,12 +86,14 @@ import {
 } from './saveSystem';
 import {
   applyPresetToSettings,
+  ConcreteGraphicsPreset,
   detectMobileLayoutInfo,
   GameSettings,
   GraphicsPreset,
   MobileLayoutInfo,
   ResolvedGraphicsConfig,
   resolveGraphicsConfig,
+  resolveConcretePreset,
   sanitizeSettings,
   shouldEnableTouchControls,
   SpeedUnit,
@@ -127,6 +148,25 @@ import { TrainingArenaController } from '../rpg/trainingArena';
 export type { GraphicsPreset };
 
 export type AppScreen = 'menu' | 'playing' | 'garage' | 'worldmap' | 'career' | 'progression' | 'settings' | 'paused';
+
+function toShaderTier(preset: string): 'low' | 'medium' | 'high' | 'ultra' {
+  return preset === 'ultra' ? 'ultra' : preset === 'high' ? 'high' : preset === 'medium' ? 'medium' : 'low';
+}
+function toCsmTier(preset: string): 'off' | 'low' | 'medium' | 'high' | 'ultra' {
+  return preset === 'ultra' ? 'ultra' : preset === 'high' ? 'high' : preset === 'medium' ? 'medium' : preset === 'minimum' ? 'off' : 'low';
+}
+function toReflTier(preset: string): 'low' | 'medium' | 'high' {
+  return preset === 'ultra' || preset === 'high' ? 'high' : preset === 'medium' ? 'medium' : 'low';
+}
+function toRippleTier(preset: string): 'off' | 'low' | 'medium' | 'high' | 'ultra' {
+  return preset === 'ultra' ? 'ultra' : preset === 'high' ? 'high' : preset === 'medium' ? 'medium' : preset === 'minimum' ? 'off' : 'low';
+}
+function toVfxTier(preset: string): 'low' | 'medium' | 'high' {
+  return preset === 'ultra' || preset === 'high' ? 'high' : preset === 'medium' ? 'medium' : 'low';
+}
+function toCloudTier(preset: string): 'off' | 'low' | 'medium' | 'high' | 'ultra' {
+  return preset === 'ultra' ? 'ultra' : preset === 'high' ? 'high' : preset === 'medium' ? 'medium' : preset === 'minimum' ? 'off' : 'low';
+}
 
 export interface HudSnapshot {
   screen: AppScreen;
@@ -232,6 +272,7 @@ export interface MissionCatalogSummary extends MissionDef {
 }
 
 export interface EventCallbacks {
+  renderer?: THREE.WebGLRenderer;
   onLoadProgress?: (stage: string, fraction: number, detail: string) => void;
   onReady?: () => void;
   onHudUpdate?: (hud: HudSnapshot) => void;
@@ -240,6 +281,14 @@ export interface EventCallbacks {
   onGarageStateChanged?: () => void;
   onSaveChanged?: (save: SaveData) => void;
   onScreenChanged?: (screen: AppScreen) => void;
+  onBenchmarkUpdate?: (state: {
+    running: boolean;
+    stageTitle: string;
+    stageIndex: number;
+    totalStages: number;
+    progress01: number;
+    lastReport: BenchmarkReport | null;
+  }) => void;
 }
 
 export class ApexGame {
@@ -250,12 +299,36 @@ export class ApexGame {
   public readonly saveSystem: SaveSystem;
   public readonly perfMonitor = new PerformanceMonitor();
   public readonly cameraRig = new CameraRig();
+  public readonly dynamicRes = new DynamicResolutionController();
+  public readonly autoProtector = new AutoPerformanceProtector();
+  public readonly benchmarkRunner = new PerformanceBenchmarkRunner();
+  public readonly hardwareProfile: HardwareProfile;
 
   public callbacks: EventCallbacks = {};
   public screen: AppScreen = 'menu';
   public ready = false;
   public activeGraphicsConfig: ResolvedGraphicsConfig;
   public adaptiveActive = false;
+  public startupLoadMs = 0;
+  public lastBenchmarkReport: BenchmarkReport | null = null;
+
+  private bootStartMs = typeof performance !== 'undefined' ? performance.now() : 0;
+  private contextLost = false;
+  private disposed = false;
+  private needsFullRender = true;
+  private lastSceneCensus: SceneResourceCensus | null = null;
+  private lastCensusSec = -10;
+  private lastRenderedScreen: AppScreen | null = null;
+  private benchmarkPreviousPreset: GraphicsPreset | null = null;
+  private benchmarkPreviousAutoProtect = true;
+  private gpuTimerExt: {
+    TIME_ELAPSED_EXT: number;
+    GPU_DISJOINT_EXT: number;
+  } | null = null;
+  private lastGpuMs: number | null = null;
+  private activeGpuQuery: unknown = null;
+  private overlayThrottleTimer = 0;
+  private menuRenderAccumSec = 0;
 
   private shared: SharedShaderUniforms = createSharedUniforms();
   private assets!: LoadedAssets;
@@ -386,13 +459,52 @@ export class ApexGame {
 
   constructor(canvasContainer: HTMLElement, callbacks: EventCallbacks = {}) {
     this.callbacks = callbacks;
+    this.bootStartMs = performance.now();
+    this.hardwareProfile = probeHardwareProfile();
+
     this.saveSystem = new SaveSystem(VEHICLE_SPECS.map((v) => v.id));
     this.mobileLayout = detectMobileLayoutInfo();
 
-    const initialSettings = this.saveSystem.state.settings;
+    // Bind hardware-detected safe concrete preset (never defaults unknown/integrated laptops to Ultra or heavy High!)
+    let initialSettings = this.saveSystem.state.settings;
+    const hwSafeAuto: ConcreteGraphicsPreset =
+      this.hardwareProfile.recommendedPreset === 'ultra'
+        ? 'high'
+        : this.hardwareProfile.recommendedPreset === 'high' && this.hardwareProfile.tier !== 'high'
+          ? 'medium'
+          : this.hardwareProfile.recommendedPreset;
+    if (initialSettings.autoHardwarePreset !== hwSafeAuto) {
+      initialSettings = sanitizeSettings({ ...initialSettings, autoHardwarePreset: hwSafeAuto });
+      this.saveSystem.updateSettings(initialSettings);
+    }
+
     this.touchEnabled = shouldEnableTouchControls(initialSettings.touchControlsMode, this.mobileLayout, false);
-    this.activeGraphicsConfig = resolveGraphicsConfig(initialSettings, 1.0);
+    this.autoProtector.configure({ enabled: initialSettings.autoPerformanceProtection });
+    this.activeGraphicsConfig = resolveGraphicsConfig(initialSettings, 1.0, this.autoProtector.getModifiers());
     this.lastAppliedScale = this.activeGraphicsConfig.effectiveResolutionScale;
+    this.adaptiveActive = initialSettings.adaptiveQuality;
+
+    this.dynamicRes.configure(
+      {
+        option: initialSettings.resolutionScaleOption,
+        minScale: Math.max(0.45, this.activeGraphicsConfig.minResolutionScale),
+        maxScale: this.activeGraphicsConfig.effectiveResolutionScale,
+        targetFrameMs: this.activeGraphicsConfig.targetFrameMs,
+        dprCap: this.activeGraphicsConfig.maxDpr,
+      },
+      true
+    );
+
+    // Apply shader & asset budgets BEFORE uploading any textures or compiling shaders!
+    setShaderQualityTier(this.activeGraphicsConfig.shaderQuality);
+    const texBudget =
+      this.activeGraphicsConfig.textureQuality === 'low'
+        ? { maxDim: 256, aniso: 1 }
+        : this.activeGraphicsConfig.textureQuality === 'medium'
+          ? { maxDim: 512, aniso: 2 }
+          : { maxDim: 1024, aniso: 4 };
+    setAssetTextureBudget(texBudget.maxDim, texBudget.aniso);
+
     this.cameraRig.sensitivity = initialSettings.cameraSensitivity;
     this.cameraRig.shakeScale = initialSettings.cameraShakeScale;
     this.cameraRig.invertY = initialSettings.invertY;
@@ -407,25 +519,52 @@ export class ApexGame {
 
     const w = canvasContainer.clientWidth || window.innerWidth;
     const h = canvasContainer.clientHeight || window.innerHeight;
-    this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.touchEnabled && this.activeGraphicsConfig.antialiasing,
-      powerPreference: 'high-performance',
-      stencil: false,
-    });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.activeGraphicsConfig.maxDpr));
-    this.renderer.setSize(w, h);
+    const ctxPlan = planRenderContext();
+    this.renderer =
+      callbacks.renderer ??
+      new THREE.WebGLRenderer({
+        antialias: ctxPlan.antialias && this.activeGraphicsConfig.antiAliasingMode === 'msaa',
+        powerPreference: ctxPlan.powerPreference,
+        stencil: false,
+        depth: true,
+        alpha: false,
+      });
+    this.renderer.setPixelRatio(
+      Math.max(0.5, Math.min(window.devicePixelRatio || 1, this.activeGraphicsConfig.maxDpr) * this.lastAppliedScale)
+    );
+    this.renderer.setSize(w, h, false);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
     this.renderer.shadowMap.enabled = this.activeGraphicsConfig.shadowsEnabled;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type =
+      this.activeGraphicsConfig.shadowQuality === 'ultra' || this.activeGraphicsConfig.shadowQuality === 'high'
+        ? THREE.PCFSoftShadowMap
+        : THREE.PCFShadowMap;
     this.renderer.domElement.id = 'battleworld-canvas';
     canvasContainer.appendChild(this.renderer.domElement);
+
+    // Probe optional WebGL2 timer query honestly (never faked if unsupported)
+    try {
+      const gl = this.renderer.getContext() as unknown as { getExtension?: (name: string) => unknown };
+      const ext = gl?.getExtension?.('EXT_disjoint_timer_query_webgl2') as {
+        TIME_ELAPSED_EXT: number;
+        GPU_DISJOINT_EXT: number;
+      } | null;
+      this.gpuTimerExt = ext && typeof ext.TIME_ELAPSED_EXT === 'number' ? ext : null;
+    } catch {
+      this.gpuTimerExt = null;
+    }
 
     this.scene = new THREE.Scene();
     this.scene.fog = new THREE.FogExp2(0x9bc7f2, 0.00085);
 
-    this.camera = new THREE.PerspectiveCamera(60, w / Math.max(1, h), 0.25, 1800);
+    this.camera = new THREE.PerspectiveCamera(
+      60,
+      w / Math.max(1, h),
+      0.3,
+      Math.max(450, this.activeGraphicsConfig.viewDistance + 120)
+    );
 
     this.hemiLight = new THREE.HemisphereLight(0xa8d4ff, 0x3b4a3f, 1.1);
     this.ambientLight = new THREE.AmbientLight(0xdbeafe, 0.28);
@@ -459,6 +598,8 @@ export class ApexGame {
       () => this.audio.unlock()
     );
     this.input.bindTouchButtons(document);
+    this.renderer.domElement.addEventListener('webglcontextlost', this.handleWebGLContextLost, false);
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.handleWebGLContextRestored, false);
     this.syncMobileState();
   }
 
@@ -466,7 +607,7 @@ export class ApexGame {
     this.mobileLayout = detectMobileLayoutInfo();
     const s = this.saveSystem.state.settings;
     this.touchEnabled = shouldEnableTouchControls(s.touchControlsMode, this.mobileLayout, this.touchSeenThisSession);
-    this.input.configureTouch({
+      this.input.configureTouch({
       enabled: this.screen === 'playing' && this.touchEnabled,
       inCar: this.inCar,
       steeringMode: s.touchSteeringMode,
@@ -482,14 +623,14 @@ export class ApexGame {
 
   public async init(): Promise<void> {
     try {
-      this.callbacks.onLoadProgress?.('Initializing renderer & WebGL pipeline', 0.04, 'Calibrating graphics quality');
+      this.callbacks.onLoadProgress?.('Detecting hardware & configuring safe pipeline', 0.04, this.hardwareProfile.summary);
 
-      this.assets = await loadCoreAssetsWithProgress((frac, label) => {
-        this.callbacks.onLoadProgress?.('Loading Solara Bay assets', 0.06 + frac * 0.44, label);
+      this.assets = await loadStagedCoreAssetsForBoot((frac, label) => {
+        this.callbacks.onLoadProgress?.('Loading essential Solara Bay assets', 0.06 + frac * 0.42, label);
       });
       setVehicleAssetsRef(this.assets);
 
-      this.callbacks.onLoadProgress?.('Initializing city systems & physics', 0.54, 'Preparing spatial hash & climate');
+      this.callbacks.onLoadProgress?.('Initializing city systems & physics', 0.52, 'Preparing spatial hash & climate');
       await new Promise((r) => setTimeout(r, 0));
 
       this.vfx = createVFXSystem(this.scene);
@@ -505,7 +646,7 @@ export class ApexGame {
         this.activeGraphicsConfig.preset,
         this.activeGraphicsConfig,
         (frac: number, label: string) => {
-          this.callbacks.onLoadProgress?.(label, 0.58 + frac * 0.36, 'Streaming Solara Bay districts');
+          this.callbacks.onLoadProgress?.(label, 0.56 + frac * 0.38, 'Streaming Solara Bay districts');
         }
       );
 
@@ -521,36 +662,52 @@ export class ApexGame {
 
       this.postPipeline = new AAAPostPipeline(this.renderer, this.scene, this.camera);
 
-      // Initialize AAA Rendering Modules: Cascaded Shadow Maps, Dynamic Reflections, GPU Ripple Simulation
+      // Initialize AAA Rendering Modules lazily with low VRAM footprints on Low/Minimum!
       try {
-        this.csmShadows = new CSMShadowSystem(this.scene, this.camera, this.weather.sunLight, {
-          cascades: 3,
-          maxFar: 320,
-          shadowMapSize: this.activeGraphicsConfig.preset === 'ultra' ? 2048 : 1536,
-          lightMargin: 140,
-        });
+        if (this.activeGraphicsConfig.csmShadowsEnabled && !this.touchEnabled) {
+          this.csmShadows = new CSMShadowSystem(this.scene, this.camera, this.weather.sunLight, {
+            cascades: this.activeGraphicsConfig.preset === 'ultra' ? 3 : 2,
+            maxFar: Math.min(240, this.activeGraphicsConfig.shadowDistance),
+            shadowMapSize: this.activeGraphicsConfig.shadowMapSize || 1024,
+            lightMargin: 120,
+          });
+          this.csmShadows.setQuality(toCsmTier(this.activeGraphicsConfig.preset));
+        } else {
+          this.csmShadows = null;
+        }
       } catch {
         this.csmShadows = null;
       }
 
       try {
-        this.dynamicReflection = new DynamicReflectionSystem(this.renderer, this.scene, {
-          cubeSize: 128,
-          updateIntervalMs: 420,
-        });
-        this.weather.setDynamicEnvManaged(this.activeGraphicsConfig.dynamicReflectionEnabled);
+        if (this.activeGraphicsConfig.reflectionsMode !== 'off' && !this.touchEnabled) {
+          this.dynamicReflection = new DynamicReflectionSystem(this.renderer, this.scene, {
+            cubeSize: this.activeGraphicsConfig.reflectionsMode === 'high' ? 128 : 64,
+            updateIntervalMs: this.activeGraphicsConfig.reflectionsMode === 'high' ? 360 : 850,
+          });
+          this.dynamicReflection.setQuality(toReflTier(this.activeGraphicsConfig.preset));
+          this.weather.setDynamicEnvManaged(this.activeGraphicsConfig.dynamicReflectionEnabled);
+        } else {
+          this.dynamicReflection = null;
+          this.shared.uDynamicReflStrength.value = 0;
+        }
       } catch {
         this.dynamicReflection = null;
       }
 
       try {
-        this.rippleSim = new RippleSimulationSystem(this.renderer, this.shared);
-        // Seed initial live coastal surf & waterfall ripple rings
-        this.rippleSim.triggerCoastalSplash(415, -25, 0.72);
-        this.rippleSim.triggerCoastalSplash(432, 55, 0.65);
-        if (this.world?.waterfallImpactPos) {
-          const wf = this.world.waterfallImpactPos;
-          this.rippleSim.addRipple(wf.x, wf.z, 0.85, 2.8, 8.5);
+        if (this.activeGraphicsConfig.rippleSimulationEnabled) {
+          this.rippleSim = new RippleSimulationSystem(this.renderer, this.shared);
+          this.rippleSim.setQuality(toRippleTier(this.activeGraphicsConfig.preset));
+          this.rippleSim.triggerCoastalSplash(415, -25, 0.72);
+          this.rippleSim.triggerCoastalSplash(432, 55, 0.65);
+          if (this.world?.waterfallImpactPos) {
+            const wf = this.world.waterfallImpactPos;
+            this.rippleSim.addRipple(wf.x, wf.z, 0.85, 2.8, 8.5);
+          }
+        } else {
+          this.rippleSim = null;
+          this.shared.uHasRippleTex.value = 0;
         }
       } catch {
         this.rippleSim = null;
@@ -617,8 +774,8 @@ export class ApexGame {
       // Build 4 luminous 3D Safe Resting Shrines across Solara Bay (Elden Ring-inspired sanctuaries!)
       this.buildShrineWorldVisuals();
 
-      // Register all scene PBR materials with 3-Cascade CSM Shadows (non-destructively preserving POM, Clearcoat Flake & Leaf Translucency!)
-      if (this.csmShadows) {
+      // Register all scene PBR materials with CSM Shadows ONLY when CSM is enabled!
+      if (this.csmShadows && this.csmShadows.isEnabled()) {
         this.csmShadows.registerObject(this.scene);
       }
 
@@ -636,10 +793,20 @@ export class ApexGame {
       window.addEventListener('beforeunload', this.handleBeforeUnload);
 
       this.ready = true;
+      this.needsFullRender = true;
+      this.startupLoadMs = Math.round(performance.now() - this.bootStartMs);
       this.input.setEnabled(false);
       this.callbacks.onLoadProgress?.('Ready', 1.0, 'Welcome to Solara Bay');
       this.callbacks.onReady?.();
       this.startLoop();
+
+      // Stage 2: Hydrate optional decorative rigs/props in background idle slices AFTER interactive boot!
+      void hydrateSecondaryAssetsInIdle(this.assets, (label) => {
+        if (this.disposed) return;
+        if (this.assets.characters.samuraiFighter || this.assets.characters.tacticalFighter || this.assets.characters.animeHero) {
+          this.playerChar?.refreshActiveOutfit?.();
+        }
+      });
     } catch (err) {
       console.error('[BATTLEWORLD] Initialization error:', err);
       this.callbacks.onToast?.('WebGL initialization failed — check browser WebGL support.', 'warn');
@@ -650,51 +817,149 @@ export class ApexGame {
   private applyTimeAndWeatherFromSettings(): void {
     if (!this.weather) return;
     const s = this.saveSystem.state.settings;
-    this.weather.setPresetLock(s.weatherMode, s.timeMode);
+    const wLock = (s.weatherMode === 'golden' ? 'sunset' : s.weatherMode === 'overcast' ? 'cloudy' : s.weatherMode) as
+      | 'auto'
+      | 'clear'
+      | 'cloudy'
+      | 'rain'
+      | 'fog'
+      | 'sunset';
+    const tLock = (s.timeMode === 'day' || s.timeMode === 'golden' ? 'cycle' : s.timeMode) as
+      | 'cycle'
+      | 'morning'
+      | 'noon'
+      | 'sunset'
+      | 'night';
+    this.weather.setPresetLock(wLock, tLock);
     this.applyPostPipelineConfig();
   }
 
   private applyPostPipelineConfig(): void {
     const cfg = this.activeGraphicsConfig;
+    const s = this.saveSystem.state.settings;
+    const prot = this.autoProtector.getModifiers();
+    const allowHeavy = prot.tier <= 1;
+
+    // Keep shader tier synchronized with actual active graphics config
+    setShaderQualityTier(toShaderTier(cfg.preset));
+
+    // Dynamic camera far-plane clipping based on viewDistance so distant geometry is cleanly frustum-culled!
+    if (this.camera) {
+      const desiredFar = Math.max(360, Math.min(1800, cfg.viewDistance + 140));
+      if (Math.abs(this.camera.far - desiredFar) > 16) {
+        this.camera.far = desiredFar;
+        this.camera.updateProjectionMatrix();
+      }
+    }
+
     if (this.postPipeline) {
       this.postPipeline.configure(cfg, this.adaptiveScaleFactor, this.touchEnabled);
       const w = this.renderer.domElement.clientWidth || window.innerWidth;
       const h = this.renderer.domElement.clientHeight || window.innerHeight;
       this.postPipeline.setSize(w, h);
     }
+
     if (this.csmShadows) {
-      const csmOn = cfg.csmShadowsEnabled && !this.touchEnabled && this.adaptiveScaleFactor >= 0.72;
-      this.csmShadows.setQuality(csmOn ? cfg.preset : 'low');
+      const csmOn =
+        cfg.csmShadowsEnabled &&
+        cfg.shadowsEnabled &&
+        !this.touchEnabled &&
+        allowHeavy &&
+        this.adaptiveScaleFactor >= 0.72;
+      this.csmShadows.setQuality(csmOn ? toCsmTier(cfg.preset) : 'low');
       if (!csmOn && this.weather) {
         this.weather.sunLight.castShadow = cfg.shadowsEnabled;
       }
     }
+
     if (this.dynamicReflection) {
-      const dynOn = cfg.dynamicReflectionEnabled && !this.touchEnabled && this.adaptiveScaleFactor >= 0.72;
-      this.dynamicReflection.setQuality(dynOn ? cfg.preset : 'low');
-      this.weather?.setDynamicEnvManaged(dynOn);
+      const dynOn =
+        cfg.dynamicReflectionEnabled &&
+        cfg.reflectionsMode !== 'off' &&
+        !this.touchEnabled &&
+        allowHeavy &&
+        this.adaptiveScaleFactor >= 0.72;
+      this.dynamicReflection.setQuality(dynOn ? toReflTier(cfg.preset) : 'low');
+      if (this.weather) this.weather.setDynamicEnvManaged(dynOn);
+      if (!dynOn) this.shared.uDynamicReflStrength.value = 0;
     }
+
     if (this.rippleSim) {
-      if (cfg.rippleSimulationEnabled) {
-        this.rippleSim.setQuality(cfg.preset);
+      if (cfg.rippleSimulationEnabled && allowHeavy) {
+        this.rippleSim.setQuality(toRippleTier(cfg.preset));
       } else {
         this.shared.uHasRippleTex.value = 0;
       }
     }
+
     // Live shader toggles for Parallax Occlusion Mapping & Leaf Translucency
-    this.shared.uPomQuality.value = cfg.parallaxOcclusionEnabled
+    this.shared.uPomQuality.value = cfg.parallaxOcclusionEnabled && allowHeavy
       ? cfg.preset === 'ultra'
         ? 3.0
         : cfg.preset === 'high'
           ? 2.0
           : 1.0
       : 0.0;
-    this.shared.uLeafTranslucencyScale.value = cfg.leafTranslucencyEnabled ? 1.0 : 0.0;
+    this.shared.uLeafTranslucencyScale.value = cfg.leafTranslucencyEnabled && allowHeavy ? 1.0 : 0.0;
+
     if (this.world) {
       const enablePlanar =
-        !this.touchEnabled && (cfg.preset === 'high' || cfg.preset === 'ultra' || (cfg.preset === 'medium' && this.adaptiveScaleFactor >= 0.82));
+        !this.touchEnabled &&
+        allowHeavy &&
+        (cfg.reflectionsMode === 'high' ||
+          ((cfg.preset === 'high' || cfg.preset === 'ultra') && cfg.reflectionsMode !== 'off'));
       this.world.setPlanarReflections(enablePlanar);
+      if (this.world.setGraphicsConfig) this.world.setGraphicsConfig(cfg);
     }
+
+    if (this.animeVfx) {
+      this.animeVfx.applySettings(s);
+      this.animeVfx.setQualityTier(toVfxTier(cfg.preset));
+    }
+    if (this.enemyAI) {
+      const npcScale = cfg.npcDensity;
+      this.enemyAI.setQualityConfig({
+        viewDistance: cfg.viewDistance,
+        aiTickHz: cfg.npcAiHz,
+        shadowEnabled: cfg.shadowsEnabled && prot.tier <= 1,
+        animationLodDistance: cfg.preset === 'minimum' ? 35 : cfg.preset === 'low' ? 55 : cfg.preset === 'medium' ? 90 : 150,
+        densityScale: npcScale,
+      });
+    }
+    if (this.ai) {
+      this.ai.applyQualityConfig({
+        preset: cfg.preset,
+        viewDistance: cfg.viewDistance,
+        trafficDensity: cfg.npcDensity * (cfg.preset === 'minimum' ? 0.35 : cfg.preset === 'low' ? 0.55 : 1.0),
+        pedestrianDensity: cfg.npcDensity * (cfg.preset === 'minimum' ? 0.3 : cfg.preset === 'low' ? 0.5 : 1.0),
+        parkedCarDensity: cfg.npcDensity * (cfg.preset === 'minimum' ? 0.35 : cfg.preset === 'low' ? 0.6 : 1.0),
+        npcAiHz: cfg.npcAiHz,
+      });
+    }
+    if (this.weather) {
+      const wc = this.weather as unknown as {
+        setQualityConfig?: (c: {
+          preset: string;
+          particleScale: number;
+          cloudQuality: string;
+          shadowsEnabled: boolean;
+        }) => void;
+      };
+      wc.setQualityConfig?.({
+        preset: cfg.preset,
+        particleScale: cfg.particleScale,
+        cloudQuality: cfg.cloudQuality,
+        shadowsEnabled: cfg.shadowsEnabled,
+      });
+    }
+    if (this.showroom) {
+      this.showroom.setQuality?.(toCloudTier(cfg.preset));
+    }
+    if (this.playerVehicle) {
+      const pv = this.playerVehicle as unknown as { setQuality?: (tier: string) => void };
+      pv.setQuality?.(cfg.preset);
+    }
+    this.needsFullRender = true;
   }
 
   private collectMotionBlurEntries(focusPos: THREE.Vector3): VelocityObjectEntry[] {
@@ -771,6 +1036,7 @@ export class ApexGame {
   }
 
   private renderWorldFrame(dt = 1 / 60): void {
+    if (this.contextLost || this.disposed) return;
     const focusPos =
       this.screen === 'menu' && this.menuShowcaseVehicle
         ? this.menuShowcaseVehicle.pos
@@ -780,17 +1046,20 @@ export class ApexGame {
             ? this.playerChar.pos
             : this.camera.position;
 
-    // 1. Update Cascaded Shadow Maps frustums at 30Hz cadence (keeps crisp shadows while doubling shadow-pass headroom!)
-    if (this.csmShadows && this.weather) {
+    const prot = this.autoProtector.getModifiers();
+
+    // 1. Update Cascaded Shadow Maps frustums at safe cadence (disabled on low/minimum/protection L3+)
+    if (this.csmShadows?.isEnabled() && this.weather && prot.tier <= 1) {
       this.csmShadowTick++;
-      if (this.csmShadowTick % 2 === 0 || this.csmShadowTick <= 2) {
+      const skipRate = this.activeGraphicsConfig.preset === 'ultra' ? 2 : 3;
+      if (this.csmShadowTick % skipRate === 0 || this.csmShadowTick <= 2) {
         this.csmShadows.setSunState(this.shared.uSunDir.value, this.weather.sunLight.color, this.weather.sunIntensity);
         this.csmShadows.update(this.camera.position);
       }
     }
 
-    // 2. Update Dynamic Environment Reflection Probe around active vehicle/player
-    if (this.dynamicReflection && this.weather) {
+    // 2. Update Dynamic Environment Reflection Probe ONLY when enabled & safe
+    if (this.dynamicReflection?.isEnabled() && this.weather && prot.tier <= 1) {
       this.dynamicReflection.setLightingState(this.weather.nightFactor, this.weather.wetness);
       this.shared.uDynamicReflStrength.value = this.dynamicReflection.getDynamicStrength();
       const hideList: THREE.Object3D[] = [];
@@ -800,7 +1069,7 @@ export class ApexGame {
     }
 
     const doFinalRender = () => {
-      if (this.postPipeline && this.weather) {
+      if (this.postPipeline && this.weather && this.activeGraphicsConfig.postProcessingMode !== 'off' && !prot.forceDisablePostProcessing) {
         this.tmpScratchA.copy(this.shared.uSunDir.value).normalize();
         this.sunColorScratch.copy(this.shared.uSunColor.value);
         const fogCol =
@@ -809,8 +1078,7 @@ export class ApexGame {
             : this.shared.uSkyHorizonColor.value;
         const heatSources = this.vfx?.getHeatSources() ?? [];
         const focusHeatSources: Array<{ worldPos: THREE.Vector3; radius: number; intensity: number }> = [...heatSources];
-        // Add live exhaust/nitro thermal shimmer source behind player vehicle when revving or boosting!
-        if (this.inCar && this.playerVehicle && this.screen === 'playing') {
+        if (this.inCar && this.playerVehicle && this.screen === 'playing' && this.activeGraphicsConfig.heatHazeEnabled) {
           const rpmFrac = (this.lastTelemetry?.rpm ?? 0) / Math.max(4000, this.playerVehicle.spec.physics.redlineRpm);
           const load = this.lastTelemetry?.isBoosting ? 1.65 : Math.max(0, rpmFrac - 0.45) * 1.25;
           if (load > 0.12) {
@@ -829,11 +1097,11 @@ export class ApexGame {
 
         const sunHeatFactor =
           this.weather.weather === 'clear' ? 0.72 : this.weather.weather === 'partly_cloudy' ? 0.35 : 0.05;
-        const heatIntensity = (0.0019 + sunHeatFactor * 0.0016) * (this.activeGraphicsConfig.heatHazeEnabled ? 1.0 : 0.0);
+        const heatIntensity = (0.0019 + sunHeatFactor * 0.0016) * (this.activeGraphicsConfig.heatHaze ? 1.0 : 0.0);
         this.shared.uHeatIntensity.value = heatIntensity;
 
         const velocityEntries =
-          this.screen === 'playing' || this.screen === 'menu'
+          this.screen === 'playing' && this.activeGraphicsConfig.perObjectMotionBlur
             ? this.collectMotionBlurEntries(focusPos)
             : [];
 
@@ -857,11 +1125,20 @@ export class ApexGame {
           }
         );
       } else {
+        // Direct lightweight single-pass forward render (Zero FBO/post overhead on Minimum/Low!)
+        this.shared.uHeatIntensity.value = 0;
         this.renderer.render(this.scene, this.camera);
       }
     };
 
-    if (this.world?.oceanSystem && this.weather) {
+    const usePlanarOcean =
+      this.world?.oceanSystem &&
+      this.weather &&
+      this.activeGraphicsConfig.reflectionQuality === 'high' &&
+      !prot.forceDisableReflections &&
+      !this.touchEnabled;
+
+    if (usePlanarOcean) {
       this.tmpScratchA.copy(this.shared.uSunDir.value).normalize();
       this.sunColorScratch.copy(this.shared.uSunColor.value);
       this.world.oceanSystem.renderWithReflection(
@@ -879,28 +1156,158 @@ export class ApexGame {
     doFinalRender();
   }
 
+  private isHeavyOverlayScreen(s: AppScreen): boolean {
+    return s === 'paused' || s === 'worldmap' || s === 'career' || s === 'progression' || s === 'settings';
+  }
+
+  private sampleSceneTelemetry(nowSec: number): {
+    textureCount: number;
+    geometryCount: number;
+    materialCount: number;
+    estimatedGpuMB: number;
+    estimatedTextureMB: number;
+    jsHeapMB: number | null;
+  } {
+    if (!this.lastSceneCensus || nowSec - this.lastCensusSec >= 1.5) {
+      this.lastCensusSec = nowSec;
+      try {
+        this.lastSceneCensus = inspectSceneResources(this.scene);
+      } catch {
+        this.lastSceneCensus = null;
+      }
+    }
+    const c = this.lastSceneCensus;
+    const bytesToMb = 1024 * 1024;
+    return {
+      textureCount: c?.textures ?? this.renderer.info.memory.textures,
+      geometryCount: c?.geometries ?? this.renderer.info.memory.geometries,
+      materialCount: c?.materials ?? 0,
+      estimatedGpuMB: c ? Number((c.estimatedTotalMeshVRAMBytes / bytesToMb).toFixed(1)) : 0,
+      estimatedTextureMB: c ? Number((c.estimatedTextureVRAMBytes / bytesToMb).toFixed(1)) : 0,
+      jsHeapMB: readJsHeapMB(),
+    };
+  }
+
+  private pollGpuTimerQuery(): number | null {
+    if (!this.gpuTimerExt || !this.activeGpuQuery) return this.lastGpuMs;
+    try {
+      const gl = this.renderer.getContext() as unknown as {
+        getQueryParameter: (q: unknown, pname: number) => unknown;
+        getParameter: (pname: number) => unknown;
+      };
+      const available = gl.getQueryParameter(this.activeGpuQuery, 0x8867 /* QUERY_RESULT_AVAILABLE */);
+      const disjoint = gl.getParameter(this.gpuTimerExt.GPU_DISJOINT_EXT);
+      if (available) {
+        if (!disjoint) {
+          const ns = Number(gl.getQueryParameter(this.activeGpuQuery, 0x8866 /* QUERY_RESULT */));
+          if (Number.isFinite(ns) && ns >= 0) {
+            this.lastGpuMs = Number((ns / 1e6).toFixed(2));
+          }
+        }
+        this.activeGpuQuery = null;
+      }
+    } catch {
+      this.activeGpuQuery = null;
+    }
+    return this.lastGpuMs;
+  }
+
+  private updateBenchmarkDuringFrame(dtSec: number, rawDtMs: number): void {
+    if (!this.benchmarkRunner.isRunning()) return;
+    const prog = this.benchmarkRunner.getProgress();
+    const res = this.benchmarkRunner.stepFrame(
+      dtSec,
+      rawDtMs,
+      this.renderer.info.render.calls,
+      this.renderer.info.render.triangles,
+      {
+        startupLoadMs: this.startupLoadMs,
+        activePreset: this.saveSystem.state.settings.graphicsPreset,
+        activeConcretePreset: resolveConcretePreset(
+          this.saveSystem.state.settings.graphicsPreset,
+          this.saveSystem.state.settings.autoHardwarePreset
+        ),
+        activeResolutionScale: this.lastAppliedScale,
+      }
+    );
+    if (res.context) {
+      this.callbacks.onBenchmarkUpdate?.({
+        running: true,
+        stageTitle: prog.stage.title,
+        stageIndex: prog.stageIndex,
+        totalStages: prog.totalStages,
+        progress01: prog.progress01,
+        lastReport: this.lastBenchmarkReport,
+      });
+    } else if (res.report) {
+      this.finishBenchmark(res.report);
+    }
+  }
+
   private startLoop(): void {
+    if (this.disposed || this.contextLost || this.isHidden) return;
+    if (this.rafId !== null) return; // Single authoritative RAF loop guard!
     this.lastFrameMs = performance.now();
+    this.lastRenderMs = this.lastFrameMs;
+
     const tick = (nowMs: number) => {
+      if (this.disposed || this.contextLost || this.isHidden) {
+        this.rafId = null;
+        return;
+      }
       this.rafId = requestAnimationFrame(tick);
-      if (this.isHidden) {
+
+      const rawDtMs = Math.max(0.1, nowMs - this.lastFrameMs);
+
+      // Skip 3D rendering completely behind heavy menus/overlays (Settings, Map, Career, Progression, Pause)
+      const isHeavyOverlay = this.isHeavyOverlayScreen(this.screen);
+      if (isHeavyOverlay) {
         this.lastFrameMs = nowMs;
+        this.overlayThrottleTimer += rawDtMs * 0.001;
+        if (this.debugVisible && this.overlayThrottleTimer >= 0.2) {
+          this.overlayThrottleTimer = 0;
+          this.updateDebugPanelDom();
+        }
         return;
       }
 
-      const rawDtMs = Math.max(0.1, nowMs - this.lastFrameMs);
-      const fpsCap = this.saveSystem.state.settings.frameRateLimit;
+      // Apply user frame rate cap & Low Power Mode (30 FPS) & menu backdrop 30 FPS throttle
+      const s = this.saveSystem.state.settings;
+      let fpsCap: number = s.lowPowerMode ? 30 : s.frameRateLimit;
+      if (this.screen === 'menu') {
+        const menuCap =
+          this.activeGraphicsConfig.preset === 'minimum'
+            ? 20
+            : this.activeGraphicsConfig.preset === 'low' || s.lowPowerMode
+              ? 30
+              : 45;
+        fpsCap = fpsCap > 0 ? Math.min(fpsCap, menuCap) : menuCap;
+      } else if (this.screen === 'garage' && fpsCap === 0 && this.activeGraphicsConfig.preset === 'minimum') {
+        fpsCap = 30;
+      }
+      void fpsCap;
+
       if (fpsCap > 0) {
         const minFrameMs = 1000 / fpsCap;
-        if (nowMs - this.lastRenderMs < minFrameMs - 1.2) return;
+        if (nowMs - this.lastRenderMs < minFrameMs - 1.1) return;
       }
+
       this.lastRenderMs = nowMs;
       this.lastFrameMs = nowMs;
+
+      // Clamp delta time tightly so tab-switch or GC spikes NEVER cause physics explosions or hangs
       const dtMs = Math.min(rawDtMs, 50);
       const dt = dtMs * 0.001;
       this.elapsedTime += dt;
 
-      this.stepAutoQuality(dt);
+      // Notify renderer when returning from a heavy overlay so frame draws immediately
+      if (this.lastRenderedScreen !== this.screen) {
+        this.lastRenderedScreen = this.screen;
+        this.needsFullRender = true;
+      }
+
+      // Step Dynamic Resolution Scaling + Silent Automatic Performance Protection
+      this.stepAutoQuality(dt, rawDtMs);
 
       if (this.screen === 'garage') {
         const r0 = performance.now();
@@ -910,6 +1317,7 @@ export class ApexGame {
           this.renderer.domElement.clientWidth / Math.max(1, this.renderer.domElement.clientHeight)
         );
         const rMs = performance.now() - r0;
+        const tel = this.sampleSceneTelemetry(this.elapsedTime);
         this.lastPerfSnap = this.perfMonitor.recordFrame(rawDtMs, 0, rMs, {
           drawCalls: this.renderer.info.render.calls,
           triangles: this.renderer.info.render.triangles,
@@ -917,12 +1325,19 @@ export class ApexGame {
           totalChunks: 0,
           activeVehicles: 1,
           activeNpcs: 0,
+          activeMonsters: 0,
+          activeParticles: 0,
           physicsMs: 0,
+          aiMs: 0,
           renderMs: rMs,
+          gpuMs: this.pollGpuTimerQuery(),
           preset: this.activeGraphicsConfig.preset,
           resolutionScale: this.lastAppliedScale,
           adaptiveActive: this.adaptiveActive,
+          ...tel,
+          autoProtectionLabel: this.autoProtector.getModifiers().statusLabel,
         });
+        this.stepUiTimers(dt);
         return;
       }
 
@@ -932,8 +1347,7 @@ export class ApexGame {
       }
 
       const isSimRunning = this.screen === 'playing';
-      const s = this.saveSystem.state.settings;
-      const frameIn = this.input.poll(s.transmission === 'manual', s.steeringSensitivity);
+      const frameIn = this.input.poll(s.transmission === 'manual', s.steeringSensitivity ?? s.touchSteeringSensitivity);
 
       const pStart = performance.now();
       const animeFrozen = Boolean(isSimRunning && this.animeVfx?.isFrozen());
@@ -991,7 +1405,7 @@ export class ApexGame {
 
       // CRITICAL AAA SKY FIX: Pass camera.position so Rayleigh+Mie sky dome ALWAYS stays centered inside camera.far!
       this.weather.update(
-        simDt || (this.screen === 'worldmap' ? 0 : dt * 0.25),
+        simDt || dt * 0.25,
         this.elapsedTime,
         focusPos,
         this.camera.position,
@@ -999,6 +1413,7 @@ export class ApexGame {
         1.0
       );
 
+      const aiStart = performance.now();
       this.ai.update(
         simDt,
         this.elapsedTime,
@@ -1008,23 +1423,23 @@ export class ApexGame {
         this.weather.nightFactor,
         () => this.audio.playHonk()
       );
+      const aiMs = performance.now() - aiStart;
 
-      // GPU 2D Wave-Equation Ripple Simulation (Ocean surf, Sierra Falls cascade & Rain ripples!)
-      if (this.rippleSim) {
+      // GPU 2D Wave-Equation Ripple Simulation (only when enabled & safe!)
+      if (this.rippleSim && this.activeGraphicsConfig.rippleSimulationEnabled && this.autoProtector.getTier() <= 1) {
         this.rippleSim.setRainIntensity(this.weather.getRainIntensity());
         const waterSurfX = 418 + Math.sin(this.elapsedTime * 0.4) * 18;
         const waterSurfZ = -35 + Math.cos(this.elapsedTime * 0.31) * 85;
         this.coastalRippleTimer += dt;
-        if (this.coastalRippleTimer >= 1.15) {
+        if (this.coastalRippleTimer >= 1.35) {
           this.coastalRippleTimer = 0;
           this.rippleSim.addRipple(waterSurfX, waterSurfZ, 0.55 + Math.random() * 0.25, 2.2, 9.5);
         }
-        // Sierra Falls waterfall plunge pool ripples when nearby
         if (this.world?.waterfallImpactPos) {
           const wf = this.world.waterfallImpactPos;
           if (Math.hypot(focusPos.x - wf.x, focusPos.z - wf.z) < 160) {
             this.waterfallRippleTimer += dt;
-            if (this.waterfallRippleTimer >= 0.45) {
+            if (this.waterfallRippleTimer >= 0.55) {
               this.waterfallRippleTimer = 0;
               this.rippleSim.addRipple(
                 wf.x + (Math.random() - 0.5) * 3.5,
@@ -1076,7 +1491,7 @@ export class ApexGame {
           this.lastTelemetry.forwardSpeedMps,
           this.lastTelemetry.longitudinalG,
           this.lastTelemetry.isBoosting,
-          this.screen === 'paused'
+          false
         );
       } else {
         const isMeleeActive = this.playerChar.weaponId === 'fists';
@@ -1093,6 +1508,7 @@ export class ApexGame {
 
       this.renderWorldFrame(dt);
       const renderMs = performance.now() - rStart;
+      this.needsFullRender = false;
 
       const distLabel = getDistrictLabel(focusPos.x, focusPos.z);
       this.audio.updateContinuousAudio(
@@ -1111,6 +1527,12 @@ export class ApexGame {
         this.elapsedTime
       );
 
+      const tel = this.sampleSceneTelemetry(this.elapsedTime);
+      const activeEnemies = this.enemyAI ? this.enemyAI.enemies.filter((e) => e.hp > 0).length : 0;
+      const activeParticles =
+        ((this.vfx as unknown as { getActiveCount?: () => number })?.getActiveCount?.() ?? 0) +
+        (this.animeVfx?.getActiveParticleCount?.() ?? 0);
+
       this.lastPerfSnap = this.perfMonitor.recordFrame(rawDtMs, physMs, renderMs, {
         drawCalls: this.renderer.info.render.calls,
         triangles: this.renderer.info.render.triangles,
@@ -1118,13 +1540,20 @@ export class ApexGame {
         totalChunks: this.world.getTotalChunkCount(),
         activeVehicles: this.ai.getActiveVehicleCount() + (this.inCar ? 1 : 0) + this.missions.getActiveRivalCount(),
         activeNpcs: this.ai.getActiveNPCCount(),
+        activeMonsters: activeEnemies,
+        activeParticles,
         physicsMs: physMs,
+        aiMs,
         renderMs,
+        gpuMs: this.pollGpuTimerQuery(),
         preset: this.activeGraphicsConfig.preset,
         resolutionScale: this.lastAppliedScale,
         adaptiveActive: this.adaptiveActive,
+        ...tel,
+        autoProtectionLabel: this.autoProtector.getModifiers().statusLabel,
       });
 
+      this.updateBenchmarkDuringFrame(dt, rawDtMs);
       this.stepUiTimers(dt);
     };
     this.rafId = requestAnimationFrame(tick);
@@ -1146,12 +1575,16 @@ export class ApexGame {
       this.activeGraphicsConfig.preset,
       1.0
     );
-    this.ai.update(dt, this.elapsedTime, this.menuShowcaseVehicle.pos, 0, false, this.weather.nightFactor);
+    if (this.activeGraphicsConfig.preset !== 'minimum') {
+      this.ai.update(dt, this.elapsedTime, this.menuShowcaseVehicle.pos, 0, false, this.weather.nightFactor);
+    }
     this.cameraRig.updateMenuCinematic(this.camera, this.elapsedTime);
 
     const r0 = performance.now();
     this.vfx?.update(dt, this.elapsedTime, this.shared.uSunDir.value, this.shared.uSunColor.value, this.weather.windDir);
-    this.rippleSim?.update(dt, this.menuShowcaseVehicle.pos.x, this.menuShowcaseVehicle.pos.z, 420);
+    if (this.rippleSim && this.activeGraphicsConfig.rippleSimulationEnabled && this.autoProtector.getTier() <= 1) {
+      this.rippleSim.update(dt, this.menuShowcaseVehicle.pos.x, this.menuShowcaseVehicle.pos.z, 420);
+    }
     this.renderWorldFrame(dt);
     const renderMs = performance.now() - r0;
 
@@ -1171,6 +1604,7 @@ export class ApexGame {
       this.elapsedTime
     );
 
+    const tel = this.sampleSceneTelemetry(this.elapsedTime);
     this.lastPerfSnap = this.perfMonitor.recordFrame(rawDtMs, 0, renderMs, {
       drawCalls: this.renderer.info.render.calls,
       triangles: this.renderer.info.render.triangles,
@@ -1178,11 +1612,17 @@ export class ApexGame {
       totalChunks: this.world.getTotalChunkCount(),
       activeVehicles: this.ai.getActiveVehicleCount(),
       activeNpcs: this.ai.getActiveNPCCount(),
+      activeMonsters: 0,
+      activeParticles: (this.vfx as unknown as { getActiveCount?: () => number })?.getActiveCount?.() ?? 0,
       physicsMs: 0,
+      aiMs: 0,
       renderMs,
+      gpuMs: this.pollGpuTimerQuery(),
       preset: this.activeGraphicsConfig.preset,
       resolutionScale: this.lastAppliedScale,
       adaptiveActive: this.adaptiveActive,
+      ...tel,
+      autoProtectionLabel: this.autoProtector.getModifiers().statusLabel,
     });
     this.stepUiTimers(dt);
   }
@@ -1270,7 +1710,7 @@ export class ApexGame {
       // Volumetric FBM Exhaust Smoke + Nitro Heat Distortion Plume
       this.exhaustSmokeTimer += dt;
       const loadFactor = tel.isBoosting ? 1.0 : Math.min(1, tel.rpm / Math.max(4200, this.playerVehicle.spec.physics.redlineRpm));
-      if (this.exhaustSmokeTimer >= (tel.isBoosting ? 0.035 : 0.085) && this.activeGraphicsConfig.volumetricSmokeEnabled) {
+      if (this.exhaustSmokeTimer >= (tel.isBoosting ? 0.035 : 0.085) && this.activeGraphicsConfig.volumetricSmoke) {
         this.exhaustSmokeTimer = 0;
         const backDir = this.tmpScratchB.set(-Math.sin(this.playerVehicle.heading), 0, -Math.cos(this.playerVehicle.heading));
         this.vfx.emitExhaustSmoke(this.tmpScratchA, backDir, loadFactor, tel.isBoosting);
@@ -1649,34 +2089,39 @@ export class ApexGame {
   }
 
   private stepUiTimers(dt: number): void {
+    // Throttle HUD DOM updates to ~12 Hz (zero DOM churn on heavy overlays)
+    const hudInterval = this.screen === 'playing' ? 1 / 12 : 1 / 4;
     this.hudTimer += dt;
-    if (this.hudTimer >= 1 / 15) {
+    if (this.hudTimer >= hudInterval) {
       this.hudTimer = 0;
       this.emitHudSnapshot();
     }
 
-    this.minimapTimer += dt;
-    if (this.minimapTimer >= 1 / 20) {
-      this.minimapTimer = 0;
-      const miniCanvas = document.getElementById('minimap-canvas') as HTMLCanvasElement | null;
-      if (miniCanvas && this.screen === 'playing') {
-        this.renderMinimap(miniCanvas);
+    // Throttle Minimap canvas to ~12 Hz ONLY while actively playing
+    if (this.screen === 'playing') {
+      this.minimapTimer += dt;
+      if (this.minimapTimer >= 1 / 12) {
+        this.minimapTimer = 0;
+        const miniCanvas = document.getElementById('minimap-canvas') as HTMLCanvasElement | null;
+        if (miniCanvas) {
+          this.renderMinimap(miniCanvas);
+        }
       }
+      this.autosaveTimer += dt;
+      if (this.autosaveTimer >= 6.0) {
+        this.autosaveTimer = 0;
+        this.persistSafePosition();
+      }
+    } else {
+      this.minimapTimer = 0;
     }
 
+    // Throttle F3 Developer Performance Dashboard to ~6 Hz when visible
     if (this.debugVisible) {
       this.debugTimer += dt;
       if (this.debugTimer >= 0.16) {
         this.debugTimer = 0;
         this.updateDebugPanelDom();
-      }
-    }
-
-    if (this.screen === 'playing') {
-      this.autosaveTimer += dt;
-      if (this.autosaveTimer >= 5.0) {
-        this.autosaveTimer = 0;
-        this.persistSafePosition();
       }
     }
   }
@@ -2182,8 +2627,12 @@ export class ApexGame {
     if (this.playerVehicle) {
       this.playerVehicle.group.visible = next !== 'menu';
     }
+    this.needsFullRender = true;
     this.callbacks.onScreenChanged?.(next);
     this.emitHudSnapshot();
+    if (this.ready && !this.isHidden && !this.contextLost && !this.isHeavyOverlayScreen(next)) {
+      this.startLoop();
+    }
   }
 
   public playNow(resumeSavedPos = false): void {
@@ -2565,8 +3014,18 @@ export class ApexGame {
     return this.saveSystem.state;
   }
 
+  public getHardwareProfile(): HardwareProfile {
+    return this.hardwareProfile;
+  }
+
   public applySettings(next: GameSettings): void {
+    const prev = this.saveSystem.state.settings;
     const clean = sanitizeSettings(next);
+    const presetChanged =
+      prev.graphicsPreset !== clean.graphicsPreset ||
+      prev.resolutionScaleOption !== clean.resolutionScaleOption ||
+      prev.resolutionScale !== clean.resolutionScale;
+
     this.saveSystem.updateSettings(clean);
     this.cameraRig.sensitivity = clean.cameraSensitivity;
     this.cameraRig.shakeScale = clean.cameraShakeScale;
@@ -2581,10 +3040,35 @@ export class ApexGame {
       muted: clean.muted,
     });
 
+    this.autoProtector.configure({ enabled: clean.autoPerformanceProtection });
+    if (presetChanged) {
+      this.autoProtector.reset?.();
+    }
+
     this.adaptiveScaleFactor = 1.0;
     this.adaptiveActive = clean.adaptiveQuality;
-    this.activeGraphicsConfig = resolveGraphicsConfig(clean, 1.0);
+    this.activeGraphicsConfig = resolveGraphicsConfig(clean, 1.0, this.autoProtector.getModifiers());
     this.lastAppliedScale = this.activeGraphicsConfig.effectiveResolutionScale;
+
+    this.dynamicRes.configure(
+      {
+        option: clean.resolutionScaleOption,
+        minScale: Math.max(0.45, this.activeGraphicsConfig.minResolutionScale),
+        maxScale: this.activeGraphicsConfig.effectiveResolutionScale,
+        targetFrameMs: this.activeGraphicsConfig.targetFrameMs,
+        dprCap: this.activeGraphicsConfig.maxDpr,
+      },
+      presetChanged
+    );
+
+    setShaderQualityTier(toShaderTier(this.activeGraphicsConfig.preset));
+    const texBudget =
+      this.activeGraphicsConfig.textureQuality === 'low'
+        ? { maxDim: 256, aniso: 1 }
+        : this.activeGraphicsConfig.textureQuality === 'medium'
+          ? { maxDim: 512, aniso: 2 }
+          : { maxDim: 1024, aniso: 4 };
+    setAssetTextureBudget(texBudget.maxDim, texBudget.aniso);
 
     this.renderer.shadowMap.enabled = this.activeGraphicsConfig.shadowsEnabled;
     const sRes = Math.max(512, this.activeGraphicsConfig.shadowMapSize || 512);
@@ -2598,6 +3082,7 @@ export class ApexGame {
 
     this.syncMobileState();
     this.applyResolutionAndSystems();
+    this.needsFullRender = true;
     this.emitHudSnapshot();
     this.callbacks.onSaveChanged?.(this.saveSystem.state);
   }
@@ -2611,7 +3096,9 @@ export class ApexGame {
 
   private applyResolutionAndSystems(): void {
     const baseDpr = Math.min(window.devicePixelRatio || 1, this.activeGraphicsConfig.maxDpr);
-    this.renderer.setPixelRatio(Math.max(0.55, baseDpr * this.lastAppliedScale));
+    const protMult = this.autoProtector.getModifiers().extraResolutionMultiplier;
+    const pixelRatio = Math.max(0.45, Math.min(baseDpr, this.activeGraphicsConfig.maxDpr) * this.lastAppliedScale * protMult);
+    this.renderer.setPixelRatio(Number(pixelRatio.toFixed(2)));
     const w = this.renderer.domElement.clientWidth || window.innerWidth;
     const h = this.renderer.domElement.clientHeight || window.innerHeight;
     this.renderer.setSize(w, h, false);
@@ -2621,69 +3108,128 @@ export class ApexGame {
     if (this.weather) {
       this.applyTimeAndWeatherFromSettings();
     }
-    if (this.ai) {
-      this.ai.applyQualityPreset(this.activeGraphicsConfig.preset);
-    }
+    this.applyPostPipelineConfig();
+    this.needsFullRender = true;
   }
 
-  private stepAutoQuality(dt: number): void {
+  private stepAutoQuality(dt: number, rawDtMs: number): void {
     const s = this.saveSystem.state.settings;
-    if (!s.adaptiveQuality) {
-      if (this.adaptiveActive || Math.abs(this.adaptiveScaleFactor - 1.0) > 0.01) {
-        this.adaptiveActive = false;
-        this.adaptiveScaleFactor = 1.0;
-        this.activeGraphicsConfig = resolveGraphicsConfig(s, 1.0);
-        this.lastAppliedScale = this.activeGraphicsConfig.effectiveResolutionScale;
-        this.applyResolutionAndSystems();
-      }
+    const isPlaying = this.screen === 'playing' && !this.benchmarkRunner.isRunning();
+
+    // 1. Dynamic Resolution Scaling (DRS) — smooth rolling resolution adjustment with hysteresis
+    let resChanged = false;
+    if (s.adaptiveQuality && s.resolutionScaleOption === 'auto') {
+      resChanged = this.dynamicRes.update(this.elapsedTime, rawDtMs, isPlaying);
+      this.adaptiveActive = this.dynamicRes.getState().lastDirection !== 'hold' || Math.abs(this.dynamicRes.getScale() - this.activeGraphicsConfig.effectiveResolutionScale) > 0.03;
+    } else {
+      this.adaptiveActive = false;
+    }
+
+    // 2. Silent Automatic Performance Protection (no annoying popups, hysteresis + automatic recovery!)
+    const prevTier = this.autoProtector.getTier();
+    const p95Ms = this.lastPerfSnap?.p95FrameTimeMs ?? rawDtMs;
+    const protChanged = this.autoProtector.update(this.elapsedTime, rawDtMs, p95Ms, isPlaying || this.screen === 'menu');
+    if (protChanged || prevTier !== this.autoProtector.getTier()) {
+      this.activeGraphicsConfig = resolveGraphicsConfig(s, this.dynamicRes.getScale(), this.autoProtector.getModifiers());
+      this.lastAppliedScale = this.activeGraphicsConfig.effectiveResolutionScale;
+      this.applyResolutionAndSystems();
       return;
     }
 
-    this.autoQualityTimer += dt;
-    if (this.autoQualityTimer < 1.0) return;
-    this.autoQualityTimer = 0;
-
-    const fps = this.perfMonitor.getCurrentFps();
-    const nowSec = this.elapsedTime;
-
-    if (fps < 44) {
-      this.autoQualityLowStreak++;
-      this.autoQualityHighStreak = 0;
-    } else if (fps > 57) {
-      this.autoQualityHighStreak++;
-      this.autoQualityLowStreak = 0;
-    } else {
-      this.autoQualityLowStreak = Math.max(0, this.autoQualityLowStreak - 1);
-      this.autoQualityHighStreak = Math.max(0, this.autoQualityHighStreak - 1);
+    if (resChanged) {
+      this.adaptiveScaleFactor = this.dynamicRes.getScale();
+      this.activeGraphicsConfig = resolveGraphicsConfig(s, this.adaptiveScaleFactor, this.autoProtector.getModifiers());
+      this.lastAppliedScale = this.activeGraphicsConfig.effectiveResolutionScale;
+      this.applyResolutionAndSystems();
     }
+  }
 
-    if (this.autoQualityLowStreak >= 3 && this.perfMonitor.canAdjustQuality(nowSec, 3.5)) {
-      this.autoQualityLowStreak = 0;
-      this.adaptiveActive = true;
-      if (this.adaptiveScaleFactor > 0.68) {
-        this.adaptiveScaleFactor = Math.max(0.65, Number((this.adaptiveScaleFactor - 0.1).toFixed(2)));
-        this.activeGraphicsConfig = resolveGraphicsConfig(s, this.adaptiveScaleFactor);
-        this.lastAppliedScale = this.activeGraphicsConfig.effectiveResolutionScale;
-        this.applyResolutionAndSystems();
-      } else {
-        const order: GraphicsPreset[] = ['low', 'medium', 'high', 'ultra'];
-        const idx = order.indexOf(s.graphicsPreset);
-        if (idx > 0) {
-          const stepped = applyPresetToSettings(order[idx - 1], s);
-          this.activeGraphicsConfig = resolveGraphicsConfig(stepped, 0.85);
-          this.lastAppliedScale = this.activeGraphicsConfig.effectiveResolutionScale;
-          this.applyResolutionAndSystems();
-        }
-      }
-    } else if (this.autoQualityHighStreak >= 6 && this.perfMonitor.canAdjustQuality(nowSec, 6.0)) {
-      this.autoQualityHighStreak = 0;
-      if (this.adaptiveScaleFactor < 0.99) {
-        this.adaptiveScaleFactor = Math.min(1.0, Number((this.adaptiveScaleFactor + 0.08).toFixed(2)));
-        this.activeGraphicsConfig = resolveGraphicsConfig(s, this.adaptiveScaleFactor);
-        this.lastAppliedScale = this.activeGraphicsConfig.effectiveResolutionScale;
-        this.applyResolutionAndSystems();
-      }
+  // =========================================================================
+  // BUILT-IN CANCELLABLE PERFORMANCE BENCHMARK API
+  // =========================================================================
+  public startPerformanceBenchmark(): boolean {
+    if (!this.ready || this.benchmarkRunner.isRunning()) return false;
+    this.benchmarkPreviousPreset = this.saveSystem.state.settings.graphicsPreset;
+    this.benchmarkPreviousAutoProtect = this.saveSystem.state.settings.autoPerformanceProtection;
+    this.benchmarkRunner.start();
+    this.callbacks.onBenchmarkUpdate?.({
+      running: true,
+      stageTitle: BENCHMARK_STAGES[0].label,
+      stageIndex: 0,
+      totalStages: BENCHMARK_STAGES.length,
+      progress01: 0,
+      lastReport: this.lastBenchmarkReport,
+    });
+    this.callbacks.onToast?.('Running local 4-scenario performance benchmark (cancellable)', 'info');
+    return true;
+  }
+
+  public cancelPerformanceBenchmark(): void {
+    if (!this.benchmarkRunner.isRunning()) return;
+    this.benchmarkRunner.cancel();
+    if (this.benchmarkPreviousPreset) {
+      this.selectGraphicsPreset(this.benchmarkPreviousPreset);
+      this.benchmarkPreviousPreset = null;
     }
+    this.callbacks.onBenchmarkUpdate?.({
+      running: false,
+      stageTitle: 'Cancelled',
+      stageIndex: 0,
+      totalStages: BENCHMARK_STAGES.length,
+      progress01: 0,
+      lastReport: this.lastBenchmarkReport,
+    });
+    this.callbacks.onToast?.('Performance benchmark cancelled', 'info');
+  }
+
+  private finishBenchmark(report: BenchmarkReport): void {
+    this.lastBenchmarkReport = report;
+    this.callbacks.onBenchmarkUpdate?.({
+      running: false,
+      stageTitle: 'Complete',
+      stageIndex: BENCHMARK_STAGES.length,
+      totalStages: BENCHMARK_STAGES.length,
+      progress01: 1,
+      lastReport: report,
+    });
+    this.callbacks.onToast?.(
+      `Benchmark complete: ${report.overallAvgFps} FPS avg · Recommended: ${report.recommendedPresetLabel}`,
+      'success'
+    );
+  }
+
+  public applyBenchmarkRecommendation(): void {
+    if (!this.lastBenchmarkReport) return;
+    this.selectGraphicsPreset(this.lastBenchmarkReport.recommendedPreset);
+  }
+
+  public getBenchmarkSummary(): {
+    running: boolean;
+    stageTitle: string;
+    stageIndex: number;
+    totalStages: number;
+    progress01: number;
+    lastReport: BenchmarkReport | null;
+  } {
+    if (this.benchmarkRunner.isRunning()) {
+      const p = this.benchmarkRunner.getProgress();
+      return {
+        running: true,
+        stageTitle: p.stage.title,
+        stageIndex: p.stageIndex,
+        totalStages: p.totalStages,
+        progress01: p.progress01,
+        lastReport: this.lastBenchmarkReport,
+      };
+    }
+    return {
+      running: false,
+      stageTitle: this.lastBenchmarkReport ? 'Complete' : 'Idle',
+      stageIndex: 0,
+      totalStages: BENCHMARK_STAGES.length,
+      progress01: this.lastBenchmarkReport ? 1 : 0,
+      lastReport: this.lastBenchmarkReport,
+    };
   }
 
   public renderMinimap(canvas: HTMLCanvasElement): void {
@@ -2827,11 +3373,14 @@ export class ApexGame {
     el.className = 'perf-debug-panel';
     el.innerHTML = `
       <div class="dbg-head">
-        <span>BATTLEWORLD TELEMETRY [F3]</span>
-        <span id="dbg-adaptive" class="dbg-badge">STATIC</span>
+        <span>BATTLEWORLD PERF TELEMETRY [F3]</span>
+        <span id="dbg-adaptive" class="dbg-badge">NOMINAL</span>
       </div>
+      <div class="dbg-section-label">REAL MEASURED BROWSER METRICS</div>
       <div class="dbg-grid" id="dbg-stats"></div>
-      <canvas id="dbg-graph" width="220" height="44"></canvas>
+      <div class="dbg-section-label">HARDWARE &amp; ESTIMATES (EST.)</div>
+      <div class="dbg-grid" id="dbg-est"></div>
+      <canvas id="dbg-graph" width="240" height="46"></canvas>
     `;
     document.body.appendChild(el);
     this.debugPanelEl = el;
@@ -2842,45 +3391,42 @@ export class ApexGame {
     if (!this.debugPanelEl || !this.lastPerfSnap) return;
     const snap: PerfSnapshot = this.lastPerfSnap;
     const statsEl = this.debugPanelEl.querySelector('#dbg-stats');
+    const estEl = this.debugPanelEl.querySelector('#dbg-est');
     const badgeEl = this.debugPanelEl.querySelector('#dbg-adaptive');
+    const protTier = this.autoProtector.getTier();
     if (badgeEl) {
-      badgeEl.textContent = snap.adaptiveActive ? 'ADAPTIVE ON' : 'LOCKED';
-      badgeEl.classList.toggle('adaptive-on', snap.adaptiveActive);
+      badgeEl.textContent = protTier > 0 ? `GUARD L${protTier}` : snap.adaptiveActive ? 'DRS ACTIVE' : 'NOMINAL';
+      badgeEl.classList.toggle('adaptive-on', snap.adaptiveActive || protTier > 0);
     }
     if (statsEl) {
-      const heapText =
-        snap.memoryUsedMb !== null
-          ? `${snap.memoryUsedMb.toFixed(1)} / ${(snap.memoryLimitMb ?? 0).toFixed(0)} MB`
-          : 'N/A';
+      const gpuTimeText =
+        snap.gpuTimingAvailable && snap.gpuMs !== null ? `${snap.gpuMs.toFixed(2)} ms (real)` : 'N/A (no ext)';
+      const simCpuTotal = (snap.physicsMs + snap.aiMs).toFixed(2);
       statsEl.innerHTML = `
-        <div><span>FPS / AVG</span><b>${snap.fps} / ${snap.avgFps}</b></div>
+        <div><span>FPS / AVG / MIN</span><b>${snap.fps} / ${snap.avgFps} / ${snap.minFps}</b></div>
         <div><span>FRAME / P95</span><b>${snap.frameTimeMs.toFixed(1)} / ${snap.p95FrameTimeMs.toFixed(1)} ms</b></div>
         <div><span>DRAW CALLS</span><b>${snap.drawCalls}</b></div>
         <div><span>TRIANGLES</span><b>${snap.triangles.toLocaleString()}</b></div>
+        <div><span>VEH / NPC / FOE</span><b>${snap.activeVehicles} / ${snap.activeNpcs} / ${snap.activeMonsters}</b></div>
+        <div><span>PARTICLES</span><b>${snap.activeParticles}</b></div>
+        <div><span>SIM(P+AI) / RND</span><b>${simCpuTotal} / ${snap.renderMs.toFixed(2)} ms</b></div>
+        <div><span>GPU TIMER</span><b>${gpuTimeText}</b></div>
         <div><span>CHUNKS</span><b>${snap.loadedChunks} / ${snap.totalChunks}</b></div>
-        <div><span>VEH / NPC</span><b>${snap.activeVehicles} / ${snap.activeNpcs}</b></div>
-        <div><span>PHYS / RND</span><b>${snap.physicsMs.toFixed(2)} / ${snap.renderMs.toFixed(2)} ms</b></div>
-        <div><span>JS HEAP</span><b>${heapText}</b></div>
-        <div><span>PRESET</span><b>${snap.preset.toUpperCase()}</b></div>
-        <div><span>RES SCALE</span><b>${Math.round(snap.resolutionScale * 100)}%</b></div>
-        <div><span>AAA SHADERS</span><b>${[
-          this.csmShadows?.isEnabled() ? 'CSM' : null,
-          this.dynamicReflection?.isEnabled() ? 'DynRefl' : null,
-          this.activeGraphicsConfig.parallaxOcclusionEnabled ? 'POM' : null,
-          this.activeGraphicsConfig.leafTranslucencyEnabled ? 'LeafSSS' : null,
-        ]
-          .filter(Boolean)
-          .join(' · ')}</b></div>
-        <div><span>AAA FX</span><b>${[
-          this.rippleSim ? 'Ripple' : null,
-          this.activeGraphicsConfig.volumetricSmokeEnabled ? 'VolSmoke' : null,
-          this.postPipeline?.isGodRaysActive() ? 'GodRays' : null,
-          this.postPipeline?.isHeatHazeActive() ? 'HeatHaze' : null,
-          this.postPipeline?.isPerObjectMotionBlurActive() ? 'ObjMB' : null,
-        ]
-          .filter(Boolean)
-          .join(' · ')}</b></div>
-        <div><span>PHOTO SCAN</span><b>${this.world?.getPhotoscannedPropCount() ?? 0} props</b></div>
+        <div><span>STARTUP</span><b>${this.startupLoadMs} ms (real)</b></div>
+      `;
+    }
+    if (estEl) {
+      const hw = this.hardwareProfile;
+      const heapText = snap.jsHeapMB !== null ? `${snap.jsHeapMB.toFixed(1)} MB (real)` : 'N/A (browser)';
+      const vramText = `${snap.estimatedGpuMB.toFixed(1)} MB (est.)`;
+      const texText = `${snap.estimatedTextureMB.toFixed(1)} MB · ${snap.textureCount} tex (est.)`;
+      estEl.innerHTML = `
+        <div><span>HW PROFILE</span><b>${hw.tier.toUpperCase()} (${hw.cores}c)</b></div>
+        <div><span>PRESET (SEL→ACT)</span><b>${this.saveSystem.state.settings.graphicsPreset.toUpperCase()}→${snap.preset.toUpperCase()}</b></div>
+        <div><span>RES SCALE</span><b>${Math.round(snap.resolutionScale * 100)}% (${this.dynamicRes.getState().lastDirection})</b></div>
+        <div><span>AUTO GUARD</span><b>${snap.autoProtectionLabel}</b></div>
+        <div><span>GPU VRAM (EST.)</span><b>${vramText}</b></div>
+        <div><span>TEX / JS HEAP</span><b>${texText} · ${heapText}</b></div>
       `;
     }
     if (this.debugGraphCanvas) {
@@ -2909,7 +3455,7 @@ export class ApexGame {
           ctx.beginPath();
           for (let i = 0; i < hist.length; i++) {
             const x = (i / (hist.length - 1)) * w;
-            const y = h - Math.min(h - 1, (hist[i] / 50) * h);
+            const y = h - Math.min(h - 1, (hist[i].frameTimeMs / 50) * h);
             if (i === 0) ctx.moveTo(x, y);
             else ctx.lineTo(x, y);
           }
@@ -3112,30 +3658,78 @@ export class ApexGame {
   }
 
   private handleResize = (): void => {
+    if (this.disposed) return;
     const w = window.innerWidth;
     const h = Math.max(1, window.innerHeight);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    this.renderer.setSize(w, h);
+    this.renderer.setSize(w, h, false);
     this.syncMobileState();
     this.applyResolutionAndSystems();
+    this.needsFullRender = true;
     this.emitHudSnapshot();
   };
 
   private handleVisibilityChange = (): void => {
+    if (this.disposed) return;
     this.isHidden = document.hidden;
     if (this.isHidden) {
+      // Zero-CPU / Zero-GPU hidden-tab sleep: cancel RAF completely & suspend WebAudio!
+      if (this.rafId !== null) {
+        cancelAnimationFrame(this.rafId);
+        this.rafId = null;
+      }
+      this.audio.suspendForBackground?.();
       this.persistSafePosition();
       this.saveSystem.flushPendingSave();
       this.input.clearAll();
+      if (this.benchmarkRunner.isRunning()) {
+        this.cancelPerformanceBenchmark();
+      }
       if (this.ready && this.screen === 'playing' && this.touchEnabled) {
         this.setScreen('paused');
       }
     } else {
       this.lastFrameMs = performance.now();
+      this.lastRenderMs = this.lastFrameMs;
+      this.needsFullRender = true;
       this.syncMobileState();
-      if (!this.saveSystem.state.settings.muted) this.audio.unlock();
+      if (!this.saveSystem.state.settings.muted) {
+        this.audio.resumeFromBackground?.();
+        this.audio.unlock();
+      }
+      if (this.ready && !this.contextLost) {
+        this.startLoop();
+      }
     }
+  };
+
+  private handleWebGLContextLost = (e: Event): void => {
+    e.preventDefault();
+    this.contextLost = true;
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    this.audio.suspendForBackground?.();
+    this.autoProtector.triggerEmergencyFallback(this.elapsedTime, 'WebGL context lost');
+    this.persistSafePosition();
+    this.saveSystem.flushPendingSave();
+    this.callbacks.onToast?.('Graphics context paused by browser — switching to safe low memory mode...', 'warn');
+  };
+
+  private handleWebGLContextRestored = (): void => {
+    if (this.disposed) return;
+    this.contextLost = false;
+    // Recover safely into conservative Minimum/Low mode so browser never crashes again!
+    const safeSettings = applyPresetToSettings('low', this.saveSystem.state.settings);
+    this.applySettings(safeSettings);
+    this.renderer.shadowMap.enabled = false;
+    this.needsFullRender = true;
+    if (!this.isHidden) {
+      this.startLoop();
+    }
+    this.callbacks.onToast?.('Graphics restored safely in Low Performance mode', 'info');
   };
 
   private handleBeforeUnload = (): void => {
@@ -3144,12 +3738,22 @@ export class ApexGame {
   };
 
   public dispose(): void {
-    if (this.rafId !== null) cancelAnimationFrame(this.rafId);
+    if (this.disposed) return;
+    this.disposed = true;
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    this.benchmarkRunner.cancel();
     window.removeEventListener('resize', this.handleResize);
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     window.removeEventListener('beforeunload', this.handleBeforeUnload);
+    this.renderer?.domElement?.removeEventListener('webglcontextlost', this.handleWebGLContextLost, false);
+    this.renderer?.domElement?.removeEventListener('webglcontextrestored', this.handleWebGLContextRestored, false);
+
     this.input.detach();
     this.saveSystem.flushPendingSave();
+    this.audio.dispose?.();
     this.world?.dispose();
     this.ai?.dispose();
     this.missions?.dispose();
@@ -3157,6 +3761,7 @@ export class ApexGame {
     this.showroom?.dispose();
     this.playerVehicle?.dispose();
     this.menuShowcaseVehicle?.dispose();
+    this.playerChar?.dispose?.();
     this.csmShadows?.dispose();
     this.dynamicReflection?.dispose();
     this.rippleSim?.dispose();
@@ -3164,7 +3769,26 @@ export class ApexGame {
     this.animeVfx?.emitter.dispose();
     this.weather?.dispose();
     this.postPipeline?.dispose();
-    this.renderer.dispose();
+    if (this.shrineVisualsGroup) {
+      this.shrineVisualsGroup.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (m.isMesh) {
+          m.geometry?.dispose();
+          if (Array.isArray(m.material)) m.material.forEach((mt) => mt.dispose());
+          else m.material?.dispose();
+        }
+      });
+    }
+    if (this.activeRouteWorldMarker) {
+      this.activeRouteWorldMarker.geometry.dispose();
+      (this.activeRouteWorldMarker.material as THREE.Material).dispose();
+    }
+    if (this.debugPanelEl && this.debugPanelEl.parentNode) {
+      this.debugPanelEl.parentNode.removeChild(this.debugPanelEl);
+      this.debugPanelEl = null;
+      this.debugGraphCanvas = null;
+    }
+    this.renderer?.dispose();
   }
 
   // =========================================================================

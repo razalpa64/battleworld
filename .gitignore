@@ -5,6 +5,9 @@ node_modules/
 dist/
 dist-ssr/
 
+# Non-destructive generated runtime-optimized asset mirror (recreate with `npm run optimize:runtime`)
+public/assets/optimized/
+
 # Local / editor files
 *.local
 .vscode/
