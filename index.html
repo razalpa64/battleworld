@@ -2,10 +2,11 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <link rel="icon" href="data:," />
-    <title>BATTLEWORLD — Open-World 3D Driving</title>
-    <!-- Critical inline styles prevent any CSS-less flash on first paint -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#060b14" />
+    <meta name="description" content="BATTLEWORLD — Solara Bay Open-World 3D Driving Experience" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23060b14'/%3E%3Cpath d='M12 18h22c9 0 15 4 15 12 0 5-3 8-7 10 5 1 8 5 8 11 0 9-7 14-17 14H12V18zm12 10v9h9c3 0 5-2 5-4.5S36 28 33 28h-9zm0 18v9h10c4 0 6-2 6-4.5S38 46 34 46H24z' fill='%2300e5ff'/%3E%3C/svg%3E" />
+    <title>BATTLEWORLD — Solara Bay Open-World Driving</title>
     <style>
       html, body {
         margin: 0;
@@ -13,293 +14,480 @@
         width: 100%;
         height: 100%;
         overflow: hidden;
-        background: #070a0f;
-        color: #f8fafc;
-        font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+        background: #060b14;
+        color: #f1f5f9;
+        font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+        -webkit-font-smoothing: antialiased;
       }
       .hidden { display: none !important; }
     </style>
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
+    <!-- WebGL Canvas Host -->
     <div id="game-root"></div>
 
-    <!-- AAA Motorsport Loading Screen -->
+    <!-- Staged Honest Loading Screen -->
     <div id="loading-screen" class="loading-screen">
-      <div class="loading-bg-grid"></div>
-      <div class="loading-glow"></div>
+      <div class="loading-grid-bg"></div>
+      <div class="loading-ambient"></div>
       <div class="loading-shell">
-        <div class="brand-lockup">
-          <div class="brand-stripe"></div>
+        <div class="bw-wordmark loading-wordmark">
+          <span class="bw-emblem" aria-hidden="true"></span>
           <div>
-            <div class="brand-kicker">OPEN-WORLD MOTORSPORT SIMULATOR</div>
-            <h1 class="brand-title">BATTLE<span>WORLD</span></h1>
+            <div class="bw-kicker">SOLARA BAY · OPEN-WORLD DRIVING</div>
+            <h1 class="bw-title">BATTLE<span>WORLD</span></h1>
           </div>
         </div>
-        <div class="loading-tip" id="loading-tip">
-          Tip: Hold <b>Space</b> in corners to kick the tail out and chain drift multipliers.
+
+        <div id="loading-tip" class="loading-tip">
+          Hold <b>Space</b> while turning to initiate controlled drifts and earn bonus credits.
         </div>
-        <div class="loading-bar-wrap">
+
+        <div class="loading-progress-box">
           <div class="loading-bar-track">
             <div id="loading-bar-fill" class="loading-bar-fill"></div>
           </div>
           <div class="loading-meta">
-            <span id="loading-status">Initializing WebGL2 renderer...</span>
-            <span id="loading-pct" class="pct-num">0%</span>
+            <span id="loading-stage" class="loading-stage">Initializing WebGL2 pipeline...</span>
+            <span id="loading-detail" class="loading-detail">Starting Solara Bay</span>
+            <span id="loading-pct" class="loading-pct">0%</span>
           </div>
+        </div>
+
+        <div id="loading-error" class="loading-error hidden">
+          <div class="loading-error-title">Unable to Initialize 3D Engine</div>
+          <p id="loading-error-msg">WebGL2 is required to run BATTLEWORLD. Please enable hardware acceleration in your browser.</p>
+          <button id="loading-retry" class="bw-btn primary">Retry Initialization</button>
         </div>
       </div>
     </div>
 
-    <!-- Full Title Lobby (shown over live 3D world after loading) -->
-    <div id="title-lobby" class="title-lobby hidden">
-      <div class="title-vignette"></div>
-      <div class="title-content">
-        <div class="title-header">
-          <div class="brand-lockup hero">
-            <div class="brand-stripe"></div>
+    <!-- Main Menu Overlay (over real-time 3D Solara Bay cinematic camera) -->
+    <div id="main-menu" class="main-menu hidden">
+      <div class="menu-vignette"></div>
+      <div class="menu-shell">
+        <header class="menu-topbar">
+          <div class="bw-wordmark hero">
+            <span class="bw-emblem" aria-hidden="true"></span>
             <div>
-              <div class="brand-kicker">OPEN-WORLD DRIVING EXPERIENCE</div>
-              <h1 class="brand-title hero-title">BATTLE<span>WORLD</span></h1>
+              <div class="bw-kicker">SOLARA BAY · COASTAL OPEN WORLD</div>
+              <h1 class="bw-title hero-title">BATTLE<span>WORLD</span></h1>
             </div>
           </div>
-          <div class="title-cr-badge">
-            <span class="cr-lbl">CREDITS</span>
-            <span id="title-cash" class="cr-val">$2,500</span>
-          </div>
-        </div>
 
-        <nav class="title-nav">
-          <button id="title-play" class="nav-cta">
-            <span class="cta-sub">ENTER OPEN WORLD</span>
-            <span class="cta-main">PLAY NOW</span>
-          </button>
-          <div class="nav-secondary-row">
-            <button id="title-garage" class="nav-card">
-              <span class="nc-tag">FLEET</span>
-              <span class="nc-title">GARAGE</span>
-              <span class="nc-sub">Paint &amp; Custom GLB</span>
+          <div class="menu-profile-card">
+            <div class="profile-row">
+              <span id="menu-level-badge" class="lvl-badge">LVL 1</span>
+              <div class="profile-meta">
+                <span id="menu-level-title" class="profile-title">Rookie Driver</span>
+                <span id="menu-equipped-car" class="profile-car">Veloce V8 Strada</span>
+              </div>
+            </div>
+            <div class="profile-credits">
+              <span class="cr-lbl">CREDITS</span>
+              <span id="menu-credits" class="cr-val">₵2,400</span>
+            </div>
+          </div>
+        </header>
+
+        <main class="menu-nav-panel">
+          <div class="menu-hero-copy">
+            <div class="hero-pill">4 CONNECTED DISTRICTS · DYNAMIC CLIMATE · 11 VEHICLES</div>
+            <p class="hero-desc">
+              Cruise Aurora Bay Downtown, cross Bayview Arch Bridge to Solaris Pier, drift through Palm Heights, and climb Sierra Crest Pass.
+            </p>
+          </div>
+
+          <div class="menu-primary-actions">
+            <button id="btn-play-now" class="cta-primary">
+              <span class="cta-glow"></span>
+              <span class="cta-text">
+                <span class="cta-kicker">ENTER OPEN WORLD</span>
+                <span class="cta-label">DRIVE SOLARA BAY</span>
+              </span>
+              <span class="cta-arrow" aria-hidden="true">→</span>
             </button>
-            <button id="title-store" class="nav-card">
-              <span class="nc-tag">DEALER</span>
-              <span class="nc-title">STORE</span>
-              <span class="nc-sub">Buy &amp; Unlock Cars</span>
-            </button>
-            <button id="title-missions" class="nav-card">
-              <span class="nc-tag">EVENTS</span>
-              <span class="nc-title">CAREER</span>
-              <span class="nc-sub">Races, Taxi &amp; Heist</span>
-            </button>
-            <button id="title-map" class="nav-card">
-              <span class="nc-tag">TRAVEL</span>
-              <span class="nc-title">WORLD MAP</span>
-              <span class="nc-sub">4 Open Districts</span>
-            </button>
-            <button id="title-settings" class="nav-card">
-              <span class="nc-tag">SYSTEM</span>
-              <span class="nc-title">SETTINGS</span>
-              <span class="nc-sub">Graphics &amp; Audio</span>
+            <button id="btn-continue-save" class="cta-secondary hidden">
+              <span class="cta-dot"></span>
+              <span>
+                <span class="cta-kicker">SAVED POSITION</span>
+                <span class="cta-label-sm">CONTINUE DRIVE</span>
+              </span>
             </button>
           </div>
-        </nav>
 
-        <div class="title-footer">
-          <span><b>WASD</b> Drive</span>
-          <span><b>SPACE</b> Drift</span>
-          <span><b>SHIFT</b> Nitro</span>
-          <span><b>C</b> Camera</span>
-          <span><b>F</b> Exit / Enter Car</span>
-          <span><b>ESC</b> Pause</span>
-        </div>
+          <nav class="menu-grid" aria-label="Main Navigation">
+            <button id="btn-menu-garage" class="menu-tile">
+              <span class="tile-tag">FLEET &amp; DEALER</span>
+              <span class="tile-title">GARAGE</span>
+              <span id="menu-garage-sub" class="tile-sub">3 Owned · Paint &amp; Upgrades</span>
+            </button>
+            <button id="btn-menu-career" class="menu-tile">
+              <span class="tile-tag">EVENTS &amp; REWARDS</span>
+              <span class="tile-title">CAREER</span>
+              <span id="menu-career-sub" class="tile-sub">8 Events · Races &amp; Drift</span>
+            </button>
+            <button id="btn-menu-map" class="menu-tile">
+              <span class="tile-tag">SOLARA BAY</span>
+              <span class="tile-title">WORLD MAP</span>
+              <span id="menu-map-sub" class="tile-sub">8 Landmarks · 4 Districts</span>
+            </button>
+            <button id="btn-menu-settings" class="menu-tile">
+              <span class="tile-tag">PREFERENCES</span>
+              <span class="tile-title">SETTINGS</span>
+              <span id="menu-settings-sub" class="tile-sub">Graphics · Audio · Controls</span>
+            </button>
+          </nav>
+        </main>
+
+        <footer class="menu-footer">
+          <div class="menu-keys">
+            <span><kbd>WASD</kbd> Drive</span>
+            <span><kbd>SPACE</kbd> Drift</span>
+            <span><kbd>SHIFT</kbd> Nitro</span>
+            <span><kbd>C</kbd> Camera</span>
+            <span><kbd>E</kbd> Enter/Exit</span>
+            <span><kbd>M</kbd> Map</span>
+            <span><kbd>F3</kbd> Telemetry</span>
+          </div>
+          <div id="menu-live-status" class="menu-live-status">
+            <span class="live-dot"></span>
+            <span id="menu-perf-label">LIVE 3D BACKDROP · SOLARA BAY</span>
+          </div>
+        </footer>
       </div>
     </div>
 
-    <!-- In-Game Minimal Motorsport HUD -->
-    <div id="hud" class="hidden">
-      <!-- Top Left: Minimap & District -->
-      <div class="hud-top-left hud-glass">
-        <div class="minimap-frame">
-          <canvas id="minimap" width="156" height="156"></canvas>
-          <div class="minimap-compass">N</div>
+    <!-- In-Game Driving HUD -->
+    <div id="hud" class="hud hidden">
+      <!-- Top Left: Minimap & District Info -->
+      <div class="hud-top-left hud-panel">
+        <div class="minimap-wrap">
+          <canvas id="minimap-canvas" width="160" height="160"></canvas>
+          <div class="minimap-north">N</div>
         </div>
-        <div class="region-meta">
-          <div id="hud-region" class="region-name">Neon Bayfront Downtown</div>
-          <div class="sub-row">
-            <span id="hud-weather-badge">CLEAR</span>
-            <span id="hud-cam">CHASE</span>
-            <span id="hud-fps" class="fps-pill">60 FPS</span>
+        <div class="district-meta">
+          <div id="hud-district" class="district-name">AURORA BAY DOWNTOWN</div>
+          <div class="district-sub">
+            <span id="hud-clock" class="meta-chip">10:30</span>
+            <span id="hud-weather" class="meta-chip">SUNNY</span>
+            <span id="hud-camera-mode" class="meta-chip">CHASE</span>
+            <span id="hud-fps" class="meta-chip fps-chip hidden">60 FPS</span>
           </div>
         </div>
       </div>
 
-      <!-- Top Center: Wanted / Mission / Toast -->
+      <!-- Top Center: Objective / Mission Tracker + Toasts -->
       <div class="hud-top-center">
-        <div id="wanted-bar" class="hud-glass wanted-pill hidden">
-          <span class="wanted-label">HEAT</span>
-          <span id="wanted-stars" class="stars">★☆☆☆☆</span>
-          <span id="wanted-cooldown" class="cooldown"></span>
-        </div>
-        <div class="hud-glass mission-pill">
-          <div class="mission-head">
-            <span id="mission-title">FREE ROAM</span>
-            <span id="mission-timer" class="mission-timer"></span>
+        <div id="hud-mission-card" class="hud-panel mission-card">
+          <div class="mission-header">
+            <span id="hud-mission-badge" class="mission-badge">FREE ROAM</span>
+            <span id="hud-mission-timer" class="mission-timer"></span>
+            <button id="btn-cancel-mission" class="mission-cancel hidden" title="Cancel Event">✕</button>
           </div>
-          <div id="mission-obj" class="mission-obj">Explore 4 districts. Gas stations refuel &amp; repair.</div>
-          <div id="mission-prog" class="mission-prog">OPEN WORLD</div>
+          <div id="hud-mission-title" class="mission-title">Explore Solara Bay</div>
+          <div id="hud-mission-detail" class="mission-detail">Press J for Events · G for Garage · M for Map</div>
+          <div id="hud-mission-progress" class="mission-progress"></div>
+          <div id="hud-mission-bar-wrap" class="mission-bar-wrap hidden">
+            <div id="hud-mission-bar" class="mission-bar"></div>
+          </div>
         </div>
-        <div id="toast-banner" class="toast hidden"></div>
+
+        <div id="drift-banner" class="drift-banner hidden">
+          <span class="drift-kicker">DRIFT COMBO</span>
+          <span id="drift-pts" class="drift-pts">0</span>
+        </div>
+
+        <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
       </div>
 
-      <!-- Top Right: Credits + Compact Actions -->
+      <!-- Top Right: Credits, Level & Quick Actions -->
       <div class="hud-top-right">
-        <div class="hud-glass stats-pill">
-          <div class="stat"><span class="lbl">CR</span><span id="hud-cash" class="val accent">$2,500</span></div>
-          <div class="stat"><span class="lbl">PTS</span><span id="hud-score" class="val">0</span></div>
-          <div class="stat"><span class="lbl">×</span><span id="hud-combo" class="val amber">1</span></div>
+        <div class="hud-panel wallet-bar">
+          <div class="wallet-credits">
+            <span class="cr-lbl">CR</span>
+            <span id="hud-credits" class="cr-val">₵2,400</span>
+          </div>
+          <div class="wallet-lvl">
+            <span id="hud-level" class="lvl-badge sm">LV 1</span>
+            <div class="xp-mini-track">
+              <div id="hud-xp-fill" class="xp-mini-fill"></div>
+            </div>
+          </div>
         </div>
-        <div class="action-bar">
-          <button id="btn-menu" class="chip-btn primary">Menu</button>
-          <button id="btn-garage" class="chip-btn">Garage</button>
-          <button id="btn-store" class="chip-btn">Store</button>
-          <button id="btn-missions" class="chip-btn">Career</button>
-          <button id="btn-map" class="chip-btn">Map</button>
-          <button id="btn-settings" class="chip-btn">Settings</button>
-          <button id="btn-cam" class="chip-btn">Cam</button>
-          <button id="btn-mute" class="chip-btn">Audio</button>
+        <div class="hud-quick-bar">
+          <button id="hud-btn-garage" class="hud-chip">Garage <kbd>G</kbd></button>
+          <button id="hud-btn-career" class="hud-chip">Events <kbd>J</kbd></button>
+          <button id="hud-btn-map" class="hud-chip">Map <kbd>M</kbd></button>
+          <button id="hud-btn-save" class="hud-chip">Save</button>
+          <button id="hud-btn-pause" class="hud-chip accent">Pause <kbd>ESC</kbd></button>
         </div>
       </div>
 
-      <!-- Center Mouse Aim Crosshair (shown on foot / ADS) -->
-      <div id="crosshair" class="crosshair hidden" aria-hidden="true"><span></span></div>
+      <!-- Context Interaction Prompt -->
+      <div id="hud-prompt" class="hud-panel hud-prompt hidden"></div>
 
-      <!-- Nearby Vehicle Board Prompt -->
-      <div id="board-prompt" class="hud-glass board-prompt hidden"></div>
-
-      <!-- Bottom Left: Discreet Keybind Strip -->
-      <div class="hud-bottom-left hud-glass">
-        <span><kbd>WASD</kbd> Drive</span>
-        <span><kbd>SPACE</kbd> Handbrake</span>
-        <span><kbd>SHIFT</kbd> Nitro</span>
-        <span><kbd>C</kbd> Cam</span>
-        <span><kbd>T</kbd> Auto/Man</span>
-        <span><kbd>Q/E</kbd> Shift</span>
-        <span><kbd>L</kbd> Lights</span>
-        <span><kbd>H</kbd> Horn</span>
-        <span><kbd>F</kbd> Foot</span>
-        <span><kbd>1-7</kbd> / Scroll Guns</span>
-        <span><kbd>LMB</kbd> Shoot/Punch</span>
-        <span><kbd>RMB</kbd> Aim</span>
-        <span><kbd>MMB/K</kbd> Kick</span>
+      <!-- Bottom Left: Controls & Quick Actions -->
+      <div id="hud-bottom-left" class="hud-bottom-left">
+        <div class="hud-quick-row">
+          <button id="hud-btn-cam" class="hud-chip">Cam <kbd>C</kbd></button>
+          <button id="hud-btn-exit" class="hud-chip">Exit Car <kbd>E</kbd></button>
+          <button id="hud-btn-recover" class="hud-chip">Recover <kbd>R</kbd></button>
+          <button id="hud-btn-mute" class="hud-chip">Sound</button>
+        </div>
+        <div id="hud-hints" class="hud-panel hud-hints">
+          <span><kbd>WASD</kbd> Drive</span>
+          <span><kbd>SPACE</kbd> Drift</span>
+          <span><kbd>SHIFT</kbd> Nitro</span>
+          <span><kbd>L</kbd> Lights</span>
+          <span><kbd>H</kbd> Horn</span>
+        </div>
       </div>
 
-      <!-- Bottom Right: SVG Arc Tachometer & Speedometer Cluster -->
-      <div class="hud-bottom-right speedo-cluster">
+      <!-- Bottom Right: Precision Tachometer & Speedometer Cluster -->
+      <div id="hud-speedo" class="speedo-cluster">
         <svg class="tacho-svg" viewBox="0 0 220 220" aria-hidden="true">
-          <circle class="tacho-bg-ring" cx="110" cy="110" r="94" />
-          <circle class="tacho-track" cx="110" cy="110" r="88" stroke-dasharray="415 553" stroke-dashoffset="0" />
-          <circle id="hud-rpm-arc" class="tacho-arc" cx="110" cy="110" r="88" stroke-dasharray="415 553" stroke-dashoffset="360" />
+          <circle class="tacho-outer" cx="110" cy="110" r="96" />
+          <circle class="tacho-track" cx="110" cy="110" r="86" stroke-dasharray="405 540" stroke-dashoffset="0" />
+          <circle id="hud-rpm-arc" class="tacho-arc" cx="110" cy="110" r="86" stroke-dasharray="405 540" stroke-dashoffset="405" />
         </svg>
         <div class="speedo-inner">
-          <div class="veh-indicators">
-            <span id="ind-left" class="ind-arrow">◀</span>
-            <span id="ind-beam" class="ind-beam">BEAM</span>
-            <span id="ind-right" class="ind-arrow">▶</span>
+          <div class="veh-telemetry-flags">
+            <span id="hud-gear" class="gear-pill">1</span>
+            <span id="hud-drift-flag" class="flag-pill drift hidden">DRIFT</span>
+            <span id="hud-boost-flag" class="flag-pill boost hidden">NITRO</span>
           </div>
-          <div id="hud-speed" class="speed-num">0</div>
-          <div class="speed-sub">
-            <span id="hud-unit">KM/H</span>
-            <span class="dot">·</span>
-            <span id="hud-trans" class="trans-badge">AUTO</span>
+          <div id="hud-speed" class="speed-value">0</div>
+          <div class="speed-unit-row">
+            <span id="hud-speed-unit">KM/H</span>
+            <span class="sep">·</span>
+            <span id="hud-trans-mode">AUTO</span>
           </div>
-          <div class="gear-row">
-            <span class="gear-lbl">GEAR</span>
-            <span id="hud-gear" class="gear-badge">1</span>
-          </div>
-          <div id="hud-vehicle" class="veh-name">Ferrari 458 Italia</div>
+          <div id="hud-veh-name" class="speedo-car">Veloce V8 Strada</div>
         </div>
-        <div class="telemetry-bars">
-          <div class="tbar">
-            <span>FUEL</span>
-            <div class="tbar-track"><div id="hud-fuel-fill" class="tbar-fill fuel"></div></div>
+        <div class="speedo-bars hud-panel">
+          <div class="mini-bar-row">
+            <span class="mb-lbl">BODY</span>
+            <div class="mb-track"><div id="hud-condition-fill" class="mb-fill cond"></div></div>
+            <span id="hud-condition-num" class="mb-val">100%</span>
           </div>
-          <div class="tbar">
-            <span>BODY</span>
-            <div class="tbar-track"><div id="hud-body-fill" class="tbar-fill body"></div></div>
-          </div>
-          <div class="tbar">
-            <span>NOS</span>
-            <div class="tbar-track"><div id="hud-nitro-fill" class="tbar-fill nos"></div></div>
+          <div class="mini-bar-row">
+            <span class="mb-lbl">NITRO</span>
+            <div class="mb-track"><div id="hud-nitro-fill" class="mb-fill nos"></div></div>
+            <span id="hud-nitro-num" class="mb-val">100%</span>
           </div>
         </div>
       </div>
 
-      <!-- Touch Controls (visible on touch devices) -->
-      <div id="touch-controls" class="touch-controls">
-        <div class="touch-left">
-          <button data-touch="left" class="t-btn">◀</button>
-          <button data-touch="right" class="t-btn">▶</button>
+      <!-- Touch Driving Controls (Mobile / Tablet) -->
+      <div id="touch-controls" class="touch-controls hidden">
+        <div class="touch-cluster-left">
+          <button id="touch-left" class="t-btn t-steer" aria-label="Steer Left">◀</button>
+          <button id="touch-right" class="t-btn t-steer" aria-label="Steer Right">▶</button>
         </div>
-        <div class="touch-right">
-          <button data-touch="boost" class="t-btn">NOS</button>
-          <button data-touch="drift" class="t-btn">HBK</button>
-          <button data-touch="brake" class="t-btn">BRK</button>
-          <button data-touch="gas" class="t-btn t-gas">GAS</button>
+        <div class="touch-cluster-center">
+          <button id="touch-interact" class="t-btn t-mini">USE</button>
+          <button id="touch-cam" class="t-btn t-mini">CAM</button>
+        </div>
+        <div class="touch-cluster-right">
+          <button id="touch-nitro" class="t-btn t-nitro">NOS</button>
+          <button id="touch-handbrake" class="t-btn t-hbk">DRIFT</button>
+          <button id="touch-brake" class="t-btn t-brk">BRAKE</button>
+          <button id="touch-gas" class="t-btn t-gas">GAS</button>
         </div>
       </div>
     </div>
 
-    <!-- Pause Menu Overlay -->
-    <div id="lobby-backdrop" class="modal-backdrop hidden">
-      <div class="pause-card">
-        <div class="pause-header">
+    <!-- Pause Overlay -->
+    <div id="pause-overlay" class="overlay-backdrop hidden">
+      <div class="overlay-card pause-card">
+        <div class="overlay-head">
           <div>
-            <div class="brand-kicker">PAUSED</div>
-            <h2>BATTLEWORLD</h2>
+            <div class="bw-kicker">DRIVE PAUSED</div>
+            <h2>SOLARA BAY</h2>
           </div>
-          <button id="lobby-resume" class="btn-ui primary big">Resume</button>
+          <button id="btn-pause-resume" class="bw-btn primary">Resume Drive</button>
         </div>
-        <div class="pause-list">
-          <button id="lobby-garage" class="pause-item">
-            <span class="pi-title">Garage &amp; Customization</span>
-            <span class="pi-sub">Owned vehicles · Paint · Import custom .GLB</span>
+        <div class="pause-grid">
+          <button id="pause-garage" class="pause-tile">
+            <span class="pt-title">Garage &amp; Dealership</span>
+            <span class="pt-sub">Tune, paint, upgrade &amp; buy vehicles</span>
           </button>
-          <button id="lobby-store" class="pause-item">
-            <span class="pi-title">Dealership Store</span>
-            <span class="pi-sub">Purchase new Sports, Sedans &amp; SUVs with CR</span>
+          <button id="pause-career" class="pause-tile">
+            <span class="pt-title">Career &amp; Events</span>
+            <span class="pt-sub">Races, time trials, drift &amp; cargo</span>
           </button>
-          <button id="lobby-missions" class="pause-item">
-            <span class="pi-title">Career &amp; Challenges</span>
-            <span class="pi-sub">Grand Prix · Canyon Time Attack · Taxi · Escape</span>
+          <button id="pause-map" class="pause-tile">
+            <span class="pt-title">World Map &amp; GPS</span>
+            <span class="pt-sub">Routes, landmarks &amp; fast travel</span>
           </button>
-          <button id="lobby-map" class="pause-item">
-            <span class="pi-title">World Map &amp; Fast Travel</span>
-            <span class="pi-sub">Downtown · Harbor · Alpine Pass · Sakura Valley</span>
+          <button id="pause-settings" class="pause-tile">
+            <span class="pt-title">Settings</span>
+            <span class="pt-sub">Graphics, audio, weather &amp; controls</span>
           </button>
-          <button id="lobby-settings" class="pause-item">
-            <span class="pi-title">Settings &amp; Environment</span>
-            <span class="pi-sub">Graphics · Transmission · Weather · Season · Audio</span>
+          <button id="pause-save" class="pause-tile">
+            <span class="pt-title">Save Progress</span>
+            <span class="pt-sub">Write validated save to local storage</span>
           </button>
-          <button id="lobby-home" class="pause-item subtle">
-            <span class="pi-title">Return to Title Lobby</span>
-            <span class="pi-sub">View showcase screen</span>
+          <button id="pause-menu" class="pause-tile danger">
+            <span class="pt-title">Main Menu</span>
+            <span class="pt-sub">Save &amp; return to title screen</span>
           </button>
         </div>
       </div>
     </div>
 
-    <!-- Detail Modal: Garage / Store / Career / Map / Settings -->
-    <div id="modal-backdrop" class="modal-backdrop hidden">
-      <div class="modal-card">
-        <div class="modal-header">
+    <!-- Live 3D Garage & Dealership Overlay -->
+    <div id="garage-overlay" class="garage-overlay hidden">
+      <div class="garage-topbar">
+        <div class="bw-wordmark compact">
+          <span class="bw-emblem sm" aria-hidden="true"></span>
           <div>
-            <div id="modal-kicker" class="brand-kicker">BATTLEWORLD</div>
-            <h2 id="modal-title">Garage</h2>
+            <div class="bw-kicker">HORIZON PRESTIGE · LIVE 3D SHOWROOM</div>
+            <h2 id="garage-heading" class="garage-title">GARAGE &amp; DEALERSHIP</h2>
           </div>
-          <button id="modal-close" class="btn-ui">Close</button>
         </div>
-        <div id="modal-body" class="modal-body"></div>
+        <div class="garage-top-actions">
+          <div class="hud-panel wallet-inline">
+            <span class="cr-lbl">CREDITS</span>
+            <span id="garage-credits" class="cr-val">₵2,400</span>
+          </div>
+          <span class="drag-hint">Drag background to orbit 3D vehicle</span>
+          <button id="btn-garage-close" class="bw-btn">Back</button>
+        </div>
+      </div>
+
+      <div class="garage-layout">
+        <!-- Left Drawer: Vehicle Roster -->
+        <aside class="garage-pane garage-left">
+          <div class="garage-filter-row">
+            <button class="seg-btn active" data-gfilter="all">All (11)</button>
+            <button class="seg-btn" data-gfilter="owned">Owned</button>
+            <button class="seg-btn" data-gfilter="dealer">Dealer</button>
+          </div>
+          <div id="garage-vehicle-list" class="garage-vehicle-list"></div>
+        </aside>
+
+        <!-- Right Drawer: Specs, Customization, Upgrades & Purchase -->
+        <aside class="garage-pane garage-right">
+          <div id="garage-selected-info" class="garage-selected-info"></div>
+          <div id="garage-stats-bars" class="garage-stats-bars"></div>
+          <div id="garage-custom-section" class="garage-section"></div>
+          <div id="garage-upgrade-section" class="garage-section"></div>
+          <div id="garage-action-footer" class="garage-action-footer"></div>
+        </aside>
+      </div>
+      <input id="custom-glb-input" type="file" accept=".glb,.gltf" class="hidden" />
+    </div>
+
+    <!-- World Map & GPS Overlay -->
+    <div id="worldmap-overlay" class="overlay-backdrop hidden">
+      <div class="overlay-card worldmap-card">
+        <div class="overlay-head">
+          <div>
+            <div class="bw-kicker">SOLARA BAY REGION</div>
+            <h2>WORLD MAP &amp; NAVIGATION</h2>
+          </div>
+          <div class="head-actions">
+            <button id="btn-map-clear-route" class="bw-btn subtle">Clear GPS</button>
+            <button id="btn-map-close" class="bw-btn primary">Close Map</button>
+          </div>
+        </div>
+        <div class="worldmap-layout">
+          <div class="worldmap-canvas-wrap">
+            <canvas id="worldmap-canvas" width="640" height="540"></canvas>
+            <div class="map-legend">
+              <span><i class="dot player"></i>You</span>
+              <span><i class="dot event"></i>Events</span>
+              <span><i class="dot service"></i>Service &amp; Dealer</span>
+              <span><i class="dot landmark"></i>Landmarks</span>
+              <span><i class="dot bridge"></i>Bridge</span>
+            </div>
+          </div>
+          <aside class="worldmap-sidebar">
+            <div class="map-tabs">
+              <button class="seg-btn active" data-mtab="events">Events</button>
+              <button class="seg-btn" data-mtab="stations">Stations &amp; Dealer</button>
+              <button class="seg-btn" data-mtab="landmarks">Landmarks</button>
+            </div>
+            <div id="worldmap-list" class="worldmap-list"></div>
+            <div id="worldmap-detail" class="worldmap-detail"></div>
+          </aside>
+        </div>
       </div>
     </div>
+
+    <!-- Career & Events Overlay -->
+    <div id="career-overlay" class="overlay-backdrop hidden">
+      <div class="overlay-card career-card">
+        <div class="overlay-head">
+          <div>
+            <div class="bw-kicker">SOLARA BAY PROGRESSION</div>
+            <h2>CAREER &amp; EVENTS</h2>
+          </div>
+          <button id="btn-career-close" class="bw-btn primary">Close</button>
+        </div>
+        <div id="career-summary-strip" class="career-summary-strip"></div>
+        <div class="career-body">
+          <div class="career-main">
+            <div class="section-title-row">
+              <h3>Open Events &amp; Jobs</h3>
+              <div class="career-filter-row">
+                <button class="seg-btn active" data-cfilter="all">All</button>
+                <button class="seg-btn" data-cfilter="street_race">Races</button>
+                <button class="seg-btn" data-cfilter="time_trial">Trials</button>
+                <button class="seg-btn" data-cfilter="drift_challenge">Drift</button>
+                <button class="seg-btn" data-cfilter="delivery">Delivery</button>
+              </div>
+            </div>
+            <div id="career-events-list" class="career-events-list"></div>
+          </div>
+          <aside class="career-side">
+            <h3>Landmarks Discovered</h3>
+            <div id="career-landmarks-list" class="career-landmarks-list"></div>
+          </aside>
+        </div>
+      </div>
+    </div>
+
+    <!-- Settings Overlay -->
+    <div id="settings-overlay" class="overlay-backdrop hidden">
+      <div class="overlay-card settings-card">
+        <div class="overlay-head">
+          <div>
+            <div class="bw-kicker">SYSTEM PREFERENCES</div>
+            <h2>SETTINGS</h2>
+          </div>
+          <button id="btn-settings-close" class="bw-btn primary">Done</button>
+        </div>
+        <div class="settings-tabs">
+          <button class="seg-btn active" data-stab="graphics">Graphics</button>
+          <button class="seg-btn" data-stab="driving">Driving &amp; Camera</button>
+          <button class="seg-btn" data-stab="world">World &amp; Climate</button>
+          <button class="seg-btn" data-stab="audio">Audio</button>
+          <button class="seg-btn" data-stab="save">Save Data</button>
+        </div>
+        <div id="settings-body" class="settings-body"></div>
+      </div>
+    </div>
+
+    <!-- Event Completion Result Banner -->
+    <div id="result-overlay" class="overlay-backdrop hidden">
+      <div class="overlay-card result-card">
+        <div id="result-kicker" class="bw-kicker accent">EVENT COMPLETE</div>
+        <h2 id="result-title">Aurora Grand Prix</h2>
+        <div id="result-grade" class="result-grade">S</div>
+        <p id="result-msg" class="result-msg">Clean victory across Aurora Boulevard!</p>
+        <div id="result-metrics" class="result-metrics"></div>
+        <div class="result-actions">
+          <button id="btn-result-drive" class="bw-btn primary">Continue Driving</button>
+          <button id="btn-result-garage" class="bw-btn amber">Upgrade Vehicle in Garage</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Unfaked F3 Telemetry Debug Panel is created dynamically by ApexGame -->
 
     <script type="module" src="/src/main.ts"></script>
   </body>

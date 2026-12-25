@@ -158,7 +158,13 @@ function loadTex(url: string, isColor: boolean, repeatX = 1, repeatY = 1): Promi
       const canvas = document.createElement('canvas');
       canvas.width = 4;
       canvas.height = 4;
-      const ctx = canvas.getContext('2d')!;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        const dt = new THREE.DataTexture(new Uint8Array([100, 116, 139, 255]), 1, 1);
+        dt.needsUpdate = true;
+        if (isColor) dt.colorSpace = THREE.SRGBColorSpace;
+        return dt;
+      }
       ctx.fillStyle = isColor ? '#64748b' : '#8080ff';
       ctx.fillRect(0, 0, 4, 4);
       const fallback = new THREE.CanvasTexture(canvas);
@@ -753,4 +759,12 @@ export async function loadCustomGLBFile(file: File): Promise<THREE.Group> {
   } finally {
     URL.revokeObjectURL(url);
   }
+}
+
+export async function loadCoreAssetsWithProgress(
+  onStage?: (fraction: number, label: string) => void
+): Promise<LoadedAssets> {
+  return preloadAllAssets((pct, label) => {
+    onStage?.(Math.max(0, Math.min(1, pct / 100)), label);
+  });
 }

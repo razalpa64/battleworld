@@ -211,8 +211,8 @@ export function createPlayerCharacter(
     onGround: true,
     visible: true,
   };
-  // Pre-equip 9mm Pistol so player immediately sees & holds a real 3D gun on foot!
-  playerObj.setWeapon('pistol');
+  // Start cleanly unarmed as a Solara Bay driver/explorer on foot
+  playerObj.setWeapon('fists');
   return playerObj;
 }
 
