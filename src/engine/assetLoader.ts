@@ -223,7 +223,7 @@ function loadGLTF(url: string): Promise<THREE.Group | null> {
     const timer = setTimeout(() => {
       console.warn('[AssetLoader] Timeout GLTF:', url);
       resolve(null);
-    }, 8000);
+    }, 30000);
     gltfLoader.load(
       url,
       (gltf) => {

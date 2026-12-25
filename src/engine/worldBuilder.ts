@@ -379,13 +379,20 @@ export function buildWorld(
 
   const curtainMat = new THREE.MeshStandardMaterial({
     map: assets.facades.curtainwall,
-    roughness: 0.24,
-    metalness: 0.62,
+    color: 0xdbeafe, // cool sapphire glass
+    roughness: 0.2,
+    metalness: 0.68,
     emissive: new THREE.Color(0xffe7b8),
     emissiveMap: assets.facades.curtainwall,
     emissiveIntensity: 0.28,
   });
-  buildingMats.push(curtainMat);
+  const curtainBronzeMat = curtainMat.clone();
+  curtainBronzeMat.color.setHex(0xe8d5c0); // warm architectural bronze glass
+  const curtainEmeraldMat = curtainMat.clone();
+  curtainEmeraldMat.color.setHex(0xc6e8de); // modern teal-emerald glass
+  const curtainCharcoalMat = curtainMat.clone();
+  curtainCharcoalMat.color.setHex(0x8899aa); // sleek dark graphite glass
+  buildingMats.push(curtainMat, curtainBronzeMat, curtainEmeraldMat, curtainCharcoalMat);
 
   const facadeSz = detectSwiftShader() ? 256 : 512;
   const facades: BuildingTextures[] = [
@@ -582,25 +589,51 @@ export function buildWorld(
           pz
         );
 
-        // Upper skyscraper tower (alternating Curtainwall photo facade & architectural PBR)
-        const towerMat = bIdx % 2 === 0 ? curtainMat : buildingMats[1 + (bIdx % 2)];
-        pushToBucket(
-          towerMat,
-          makeScaledTowerGeo(w, h - podiumH, d, 20, 28),
-          px,
-          3.2 + podiumH + (h - podiumH) * 0.5,
-          pz
-        );
+        // Upper skyscraper tower — 6 DISTINCT ARCHITECTURAL ARCHETYPES (zero repetitive boxes!)
+        const glassPalette = [curtainMat, curtainBronzeMat, curtainEmeraldMat, curtainCharcoalMat, buildingMats[4], buildingMats[5]];
+        const towerMat = glassPalette[bIdx % glassPalette.length];
+        const archType = bIdx % 6;
 
-        // Stepped mechanical crown & rooftop HVAC unit
-        const crownH = 4.5 + (bIdx % 3) * 2.5;
-        pushToBucket(
-          precastMat,
-          makeScaledTowerGeo(w * 0.68, crownH, d * 0.68),
-          px,
-          3.2 + h + crownH * 0.5,
-          pz
-        );
+        if (archType === 0) {
+          // 1. Tapered Supertall Glass Spire (3-tier setback + spire mast)
+          const t1H = (h - podiumH) * 0.55;
+          const t2H = (h - podiumH) * 0.3;
+          const t3H = (h - podiumH) * 0.15;
+          pushToBucket(towerMat, makeScaledTowerGeo(w, t1H, d, 20, 28), px, 3.2 + podiumH + t1H * 0.5, pz);
+          pushToBucket(towerMat, makeScaledTowerGeo(w * 0.78, t2H, d * 0.78, 18, 24), px, 3.2 + podiumH + t1H + t2H * 0.5, pz);
+          pushToBucket(precastMat, makeScaledTowerGeo(w * 0.52, t3H, d * 0.52, 16, 16), px, 3.2 + podiumH + t1H + t2H + t3H * 0.5, pz);
+          pushToBucket(precastMat, new THREE.CylinderGeometry(0.18, 0.45, 16, 6), px, 3.2 + h + 8, pz);
+        } else if (archType === 1) {
+          // 2. Twin Skybridge High-Rise Towers
+          const tw = w * 0.42;
+          const th = h - podiumH + 14;
+          pushToBucket(towerMat, makeScaledTowerGeo(tw, th, d * 0.86, 16, 26), px - w * 0.28, 3.2 + podiumH + th * 0.5, pz);
+          pushToBucket(towerMat, makeScaledTowerGeo(tw, th * 0.88, d * 0.86, 16, 26), px + w * 0.28, 3.2 + podiumH + th * 0.44, pz);
+          // Elevated glass skybridge connecting both towers!
+          pushToBucket(neonSignMats[0], new THREE.BoxGeometry(w * 0.6, 3.2, 5.2), px, 3.2 + podiumH + th * 0.62, pz);
+        } else if (archType === 2) {
+          // 3. Art Deco Masonry / Red Brick Ziggurat Tower
+          const mh = h - podiumH;
+          pushToBucket(brickMat, makeScaledTowerGeo(w, mh * 0.7, d, 12, 14), px, 3.2 + podiumH + mh * 0.35, pz);
+          pushToBucket(brickMat, makeScaledTowerGeo(w * 0.72, mh * 0.22, d * 0.72, 10, 12), px, 3.2 + podiumH + mh * 0.81, pz);
+          pushToBucket(precastMat, makeScaledTowerGeo(w * 0.46, mh * 0.14, d * 0.46, 8, 8), px, 3.2 + podiumH + mh * 0.99, pz);
+        } else if (archType === 3) {
+          // 4. Sleek Cylindrical Glass Corporate Tower
+          const ch = h - podiumH + 8;
+          const cylGeo = new THREE.CylinderGeometry(w * 0.44, w * 0.47, ch, 20);
+          pushToBucket(towerMat, cylGeo, px, 3.2 + podiumH + ch * 0.5, pz);
+          pushToBucket(precastMat, new THREE.CylinderGeometry(w * 0.36, w * 0.36, 3.0, 20), px, 3.2 + podiumH + ch + 1.5, pz);
+        } else if (archType === 4) {
+          // 5. Modern Cantilevered Brutalist Concrete + Glass Office
+          const mh = h - podiumH;
+          pushToBucket(precastMat, makeScaledTowerGeo(w * 0.72, mh * 0.55, d * 0.78, 18, 22), px - w * 0.08, 3.2 + podiumH + mh * 0.275, pz);
+          pushToBucket(towerMat, makeScaledTowerGeo(w * 1.06, mh * 0.48, d * 0.96, 20, 22), px + w * 0.08, 3.2 + podiumH + mh * 0.79, pz);
+        } else {
+          // 6. Boutique Retail Mid-Rise with Sloped Mechanical Penthouse
+          const mh = Math.min(34, h - podiumH);
+          pushToBucket(towerMat, makeScaledTowerGeo(w, mh, d, 18, 20), px, 3.2 + podiumH + mh * 0.5, pz);
+          pushToBucket(precastMat, makeScaledTowerGeo(w * 0.62, 4.2, d * 0.62), px, 3.2 + podiumH + mh + 2.1, pz);
+        }
 
         // Storefront canopy awning + rooftop neon marquee for architectural realism
         pushToBucket(
@@ -615,10 +648,10 @@ export function buildWorld(
           const signMat = neonSignMats[bIdx % neonSignMats.length];
           pushToBucket(
             signMat,
-            new THREE.BoxGeometry(w * 0.55, 1.3, 0.35),
+            new THREE.BoxGeometry(w * 0.52, 1.35, 0.35),
             px,
-            3.2 + h + crownH + 0.8,
-            pz + d * 0.35
+            3.2 + h + 2.2,
+            pz + d * 0.38
           );
         }
 
@@ -867,25 +900,26 @@ export function buildWorld(
     }
   };
 
-  // Highway & bridge concrete road barriers
+  // Highway shoulder concrete barriers — STRICTLY outside asphalt road lanes!
   const barrierSpots: [number, number, number][] = [
-    [295, -172, 0],
-    [310, -172, 0],
-    [295, -188, 0],
-    [-280, -172, 0.35],
-    [-310, -182, 0.35],
-    [-440, -230, 0.85],
-    [-460, -255, 0.85],
+    [295, -162, 0],
+    [325, -162, 0],
+    [295, -198, 0],
+    [-290, -164, 0.35],
+    [-325, -196, 0.35],
+    [-465, -242, 0.85],
+    [-495, -280, 0.85],
   ];
   const barrierInstSpots: { x: number; y: number; z: number; rot: number; scale: number }[] = [];
   barrierSpots.forEach(([bx, bz, brot]) => {
+    if (queryRoadAt(bx, bz).distToRoad < 12.2) return; // safety guard: NEVER block road lanes!
     const by = getDriveHeight(bx, bz);
     barrierInstSpots.push({ x: bx, y: by, z: bz, rot: brot, scale: 1.15 });
     physics?.addStaticBox(bx, by + 0.55, bz, 1.35, 0.55, 0.45, brot);
   });
   spawnInstancedProp(assets.models.barrier01, barrierInstSpots);
 
-  // Sidewalk Hydrants & Trash Cans + Road Signs (STOP / 60)
+  // Sidewalk Hydrants & Trash Cans + Road Signs (STOP / 60) — strictly on sidewalks, clear of asphalt!
   const stopTex = makeRoadSignTexture('STOP', '#b91c1c', '#ffffff', '#ffffff');
   const speedTex = makeRoadSignTexture('60', '#f8fafc', '#0f172a', '#dc2626');
   const signPostMat = new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.7, roughness: 0.35 });
@@ -900,14 +934,26 @@ export function buildWorld(
   const stopSignCoords: [number, number, number][] = [];
   const speedSignCoords: [number, number, number][] = [];
 
-  for (let gx = -180; gx <= 170; gx += 120) {
-    for (let gz = -180; gz <= 170; gz += 120) {
-      const y = getDriveHeight(gx, gz);
-      hydrantSpots.push({ x: gx + 10.5, y, z: gz - 10.5, rot: 0, scale: 1.25 });
-      trashSpots.push({ x: gx - 10.5, y, z: gz + 10.5, rot: 0.4, scale: 1.1 });
-      signPostCoords.push([gx - 9.5, y + 1.6, gz - 9.5]);
-      if ((gx + gz) % 240 === 0) stopSignCoords.push([gx - 9.5, y + 3.0, gz - 9.5]);
-      else speedSignCoords.push([gx - 9.5, y + 3.0, gz - 9.5]);
+  for (let gx = -180; gx <= 180; gx += 120) {
+    for (let gz = -180; gz <= 180; gz += 120) {
+      const hx = gx + 12.6;
+      const hz = gz - 12.6;
+      if (queryRoadAt(hx, hz).distToRoad >= 11.2) {
+        hydrantSpots.push({ x: hx, y: getDriveHeight(hx, hz), z: hz, rot: 0, scale: 1.25 });
+      }
+      const tx = gx - 12.6;
+      const tz = gz + 12.6;
+      if (queryRoadAt(tx, tz).distToRoad >= 11.2) {
+        trashSpots.push({ x: tx, y: getDriveHeight(tx, tz), z: tz, rot: 0.4, scale: 1.1 });
+      }
+      const sx = gx - 11.8;
+      const sz = gz - 11.8;
+      if (queryRoadAt(sx, sz).distToRoad >= 10.6) {
+        const y = getDriveHeight(sx, sz);
+        signPostCoords.push([sx, y + 1.6, sz]);
+        if ((gx + gz) % 240 === 0) stopSignCoords.push([sx, y + 3.0, sz]);
+        else speedSignCoords.push([sx, y + 3.0, sz]);
+      }
     }
   }
   spawnInstancedProp(assets.models.hydrant, hydrantSpots);
@@ -949,11 +995,14 @@ export function buildWorld(
 
   const lampSpots1: { x: number; y: number; z: number; scale: number }[] = [];
   const lampSpots2: { x: number; y: number; z: number; scale: number }[] = [];
-  for (let gx = -120; gx <= 120; gx += 120) {
-    for (let gz = -120; gz <= 120; gz += 120) {
-      const y = getDriveHeight(gx, gz) + 0.12;
-      if ((gx + gz) % 240 === 0) lampSpots1.push({ x: gx + 9.4, y, z: gz - 9.4, scale: 1.25 });
-      else lampSpots2.push({ x: gx + 9.4, y, z: gz - 9.4, scale: 1.25 });
+  for (let gx = -180; gx <= 180; gx += 120) {
+    for (let gz = -180; gz <= 180; gz += 120) {
+      const lx = gx + 12.2;
+      const lz = gz - 12.2;
+      if (queryRoadAt(lx, lz).distToRoad < 11.2) continue;
+      const y = getDriveHeight(lx, lz) + 0.12;
+      if ((gx + gz) % 240 === 0) lampSpots1.push({ x: lx, y, z: lz, scale: 1.25 });
+      else lampSpots2.push({ x: lx, y, z: lz, scale: 1.25 });
     }
   }
   spawnInstancedProp(assets.models.streetLamp01, lampSpots1);
@@ -980,9 +1029,11 @@ export function buildWorld(
   const poleGeo = new THREE.CylinderGeometry(0.14, 0.2, 7.5, 6);
   const bulbGeo = new THREE.BoxGeometry(1.1, 0.28, 0.55);
   const lampPositions: [number, number][] = [];
-  for (let gx = -180; gx <= 170; gx += 60) {
-    for (let gz = -180; gz <= 170; gz += 60) {
-      lampPositions.push([gx + 9.2, gz + 9.2]);
+  for (let gx = -180; gx <= 180; gx += 60) {
+    for (let gz = -180; gz <= 180; gz += 60) {
+      const lx = gx + 11.8;
+      const lz = gz + 11.8;
+      if (queryRoadAt(lx, lz).distToRoad >= 10.6) lampPositions.push([lx, lz]);
     }
   }
   const poleInst = new THREE.InstancedMesh(poleGeo, poleMat, lampPositions.length);
@@ -1011,15 +1062,15 @@ export function buildWorld(
     });
   const phaseRigs: Record<number, TrafficSignalRig> = {};
   const lensGeo = new THREE.SphereGeometry(0.11, 8, 8);
-  const mastGeo = new THREE.CylinderGeometry(0.11, 0.14, 5.6, 6);
-  const armNSGeo = new THREE.BoxGeometry(0.14, 0.14, 5.0);
+  const mastGeo = new THREE.CylinderGeometry(0.11, 0.14, 5.8, 6);
+  const armNSGeo = new THREE.BoxGeometry(0.14, 0.14, 7.6);
   const housingNSGeo = new THREE.BoxGeometry(0.38, 1.05, 0.35);
-  const armEWGeo = new THREE.BoxGeometry(5.0, 0.14, 0.14);
+  const armEWGeo = new THREE.BoxGeometry(7.6, 0.14, 0.14);
   const housingEWGeo = new THREE.BoxGeometry(0.35, 1.05, 0.38);
 
   for (const nid of TRAFFIC_SIGNAL_NODES) {
     const node = ROAD_NODES[nid];
-    const y = node.y ?? 2.6;
+    const y = node.y ?? 3.0;
     const hash = (nid.charCodeAt(1) + nid.charCodeAt(2)) % 2;
     if (!phaseRigs[hash]) {
       phaseRigs[hash] = {
@@ -1035,35 +1086,35 @@ export function buildWorld(
     }
     const rig = phaseRigs[hash];
 
-    // Pole + overhanging gantry arm at SW corner of intersection
+    // Pole stands safely on the sidewalk (-11.6m clear of asphalt!) while long arms hang lights over the lanes!
     const sg = new THREE.Group();
-    sg.position.set(node.x - 8.6, y, node.z - 8.6);
+    sg.position.set(node.x - 11.6, y, node.z - 11.6);
     const mast = new THREE.Mesh(mastGeo, poleMat);
-    mast.position.y = 2.8;
+    mast.position.y = 2.9;
     const armNS = new THREE.Mesh(armNSGeo, poleMat);
-    armNS.position.set(0, 5.5, 2.5);
+    armNS.position.set(0, 5.7, 3.8);
     const housingNS = new THREE.Mesh(housingNSGeo, sigBoxMat);
-    housingNS.position.set(0, 5.1, 4.4);
+    housingNS.position.set(0, 5.3, 6.8);
     sg.add(mast, armNS, housingNS);
 
     const lR1 = new THREE.Mesh(lensGeo, rig.nsRedMat);
-    lR1.position.set(0, 5.4, 4.58);
+    lR1.position.set(0, 5.6, 6.98);
     const lY1 = new THREE.Mesh(lensGeo, rig.nsYellowMat);
-    lY1.position.set(0, 5.1, 4.58);
+    lY1.position.set(0, 5.3, 6.98);
     const lG1 = new THREE.Mesh(lensGeo, rig.nsGreenMat);
-    lG1.position.set(0, 4.8, 4.58);
+    lG1.position.set(0, 5.0, 6.98);
     sg.add(lR1, lY1, lG1);
 
     const armEW = new THREE.Mesh(armEWGeo, poleMat);
-    armEW.position.set(2.5, 5.5, 0);
+    armEW.position.set(3.8, 5.7, 0);
     const housingEW = new THREE.Mesh(housingEWGeo, sigBoxMat);
-    housingEW.position.set(4.4, 5.1, 0);
+    housingEW.position.set(6.8, 5.3, 0);
     const lR2 = new THREE.Mesh(lensGeo, rig.ewRedMat);
-    lR2.position.set(4.58, 5.4, 0);
+    lR2.position.set(6.98, 5.6, 0);
     const lY2 = new THREE.Mesh(lensGeo, rig.ewYellowMat);
-    lY2.position.set(4.58, 5.1, 0);
+    lY2.position.set(6.98, 5.3, 0);
     const lG2 = new THREE.Mesh(lensGeo, rig.ewGreenMat);
-    lG2.position.set(4.58, 4.8, 0);
+    lG2.position.set(6.98, 5.0, 0);
     sg.add(armEW, housingEW, lR2, lY2, lG2);
 
     scene.add(sg);
@@ -1343,7 +1394,8 @@ export function buildWorld(
   const lPostGeo = new THREE.CylinderGeometry(0.12, 0.14, 4.2, 6);
   const lanternCoords: [number, number][] = [];
   for (let lx = -220; lx <= 240; lx += 38) {
-    lanternCoords.push([lx, 832], [lx, 888]);
+    if (queryRoadAt(lx, 832).distToRoad >= 13.0) lanternCoords.push([lx, 832]);
+    if (queryRoadAt(lx, 888).distToRoad >= 13.0) lanternCoords.push([lx, 888]);
   }
   const lInst = new THREE.InstancedMesh(lanternGeo, lanternMat, lanternCoords.length);
   const lpInst = new THREE.InstancedMesh(lPostGeo, poleMat, lanternCoords.length);

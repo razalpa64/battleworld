@@ -409,6 +409,7 @@ export interface VehicleInstance {
   wheelSpin: number;
   pitchTilt: number;
   rollTilt: number;
+  smoothSusp: number;
   isDrifting: boolean;
   isBoosting: boolean;
   braking: boolean;
@@ -1077,6 +1078,7 @@ export function createVehicleMesh(
     wheelSpin: 0,
     pitchTilt: 0,
     rollTilt: 0,
+    smoothSusp: spec.physics.suspensionRest,
     isDrifting: false,
     isBoosting: false,
     braking: false,
@@ -1148,23 +1150,21 @@ export function syncVehicleToRapier(
   v.group.position.copy(chassisPos);
   v.group.quaternion.copy(chassisQuat);
 
-  // Exact Rapier wheel-bottom alignment:
-  // Physics wheel bottom in chassis-local space = connY (0.44) - avgSusp - wheelRadius.
-  // Visual road mesh sits +0.08m above the physics heightfield, so +0.09m places tires FLUSH ON TOP
-  // of asphalt for EVERY vehicle class (sports cars, sedans, pickups, vans, SUVs).
-  const avgSusp =
+  // Smooth Rapier wheel-bottom alignment (eliminates heightfield-seam vibration!)
+  const rawAvgSusp =
     (tel.wheelSuspensionLen[0] +
       tel.wheelSuspensionLen[1] +
       tel.wheelSuspensionLen[2] +
       tel.wheelSuspensionLen[3]) *
     0.25;
-  v.bodyGroup.position.y = (0.44 - avgSusp - v.spec.physics.wheelRadius) + 0.09;
+  v.smoothSusp = THREE.MathUtils.lerp(v.smoothSusp, rawAvgSusp, 0.22);
+  v.bodyGroup.position.y = (0.44 - v.smoothSusp - v.spec.physics.wheelRadius) + 0.09;
 
-  // Dynamic weight transfer (pitch under accel/braking, roll under cornering)
-  const targetPitch = THREE.MathUtils.clamp(-tel.longitudinalG * 0.022, -0.055, 0.055);
-  const targetRoll = THREE.MathUtils.clamp(tel.lateralG * 0.032, -0.065, 0.065);
-  v.pitchTilt = THREE.MathUtils.lerp(v.pitchTilt, targetPitch, 0.14);
-  v.rollTilt = THREE.MathUtils.lerp(v.rollTilt, targetRoll, 0.14);
+  // Subtle, smooth weight transfer (pitch under accel/braking, roll under cornering — zero wobble!)
+  const targetPitch = THREE.MathUtils.clamp(-tel.longitudinalG * 0.015, -0.03, 0.03);
+  const targetRoll = THREE.MathUtils.clamp(tel.lateralG * 0.02, -0.035, 0.035);
+  v.pitchTilt = THREE.MathUtils.lerp(v.pitchTilt, targetPitch, 0.12);
+  v.rollTilt = THREE.MathUtils.lerp(v.rollTilt, targetRoll, 0.12);
   v.bodyGroup.rotation.x = v.pitchTilt;
   v.bodyGroup.rotation.z = v.rollTilt;
 

@@ -536,6 +536,7 @@ export class ApexGame {
     const spec = VEHICLE_SPECS.find((s) => s.id === specId);
     if (!spec) return;
     if (this.assets && !this.assets.vehicles[spec.glbKey]) {
+      this.showToast(`Loading ${spec.name} 3D model...`);
       await ensureVehicleGLB(this.assets, spec.glbKey);
     }
     const pos = this.getPlayerWorldPos();

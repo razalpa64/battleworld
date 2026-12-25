@@ -92,6 +92,9 @@ export class PhysicsWorld {
   private steerSmoothed = 0;
   private prevVel = new THREE.Vector3();
   private prevForwardSpeed = 0;
+  private smoothLongG = 0;
+  private smoothLatG = 0;
+  private physicsAccum = 0;
   private shiftCooldown = 0;
 
   // Accumulated wheel spin angles in radians for smooth visual rotation (even when Rapier resets)
@@ -272,6 +275,9 @@ export class PhysicsWorld {
     this.controller = vc;
     this.prevVel.set(0, 0, 0);
     this.prevForwardSpeed = 0;
+    this.smoothLongG = 0;
+    this.smoothLatG = 0;
+    this.physicsAccum = 0;
     this.wheelSpinAngles = [0, 0, 0, 0];
     this.steerSmoothed = 0;
     if (!keepState) {
@@ -321,9 +327,68 @@ export class PhysicsWorld {
     outVel: THREE.Vector3
   ): VehicleTelemetry | null {
     if (!this.initialized || dt <= 0) return null;
-    const clampedDt = Math.min(dt, 0.05);
-    const subSteps = Math.max(1, Math.min(3, Math.ceil(clampedDt / (1 / 60))));
-    const subDt = clampedDt / subSteps;
+    // Fixed 1/60s physics accumulator eliminates suspension spring jitter & shaking at ALL frame rates!
+    const FIXED_DT = 1 / 60;
+    this.physicsAccum = Math.min(this.physicsAccum + Math.min(dt, 0.05), FIXED_DT * 3);
+    const subSteps = Math.floor(this.physicsAccum / FIXED_DT);
+    if (subSteps <= 0) {
+      // Return last clean chassis state between fixed steps
+      if (!this.chassisBody || !this.controller) return null;
+      const t = this.chassisBody.translation();
+      const r = this.chassisBody.rotation();
+      const lv = this.chassisBody.linvel();
+      outPos.set(t.x, t.y, t.z);
+      outQuat.set(r.x, r.y, r.z, r.w);
+      outVel.set(lv.x, lv.y, lv.z);
+      const fwdV = new THREE.Vector3(0, 0, 1).applyQuaternion(outQuat);
+      const fwdSpd = outVel.dot(fwdV);
+      const vc = this.controller;
+      return {
+        speedMps: outVel.length(),
+        speedKmh: outVel.length() * 3.6,
+        forwardSpeedMps: fwdSpd,
+        lateralSpeedMps: 0,
+        longitudinalG: this.smoothLongG,
+        lateralG: this.smoothLatG,
+        rpm: this.rpm,
+        gear: this.currentGear,
+        gearLabel: this.currentGear === -1 ? 'R' : this.currentGear === 0 ? 'N' : `${this.currentGear}`,
+        fuel: this.fuel,
+        damage: this.damage,
+        nitro: this.nitro,
+        isDrifting: false,
+        isBoosting: false,
+        brakingLights: Boolean(input && input.brake > 0.05 && fwdSpd > 1.0),
+        reverseLights: this.currentGear === -1,
+        lastImpactForce: 0,
+        wheelSuspensionLen: [
+          vc.wheelSuspensionLength(0) ?? this.cfg.suspensionRest,
+          vc.wheelSuspensionLength(1) ?? this.cfg.suspensionRest,
+          vc.wheelSuspensionLength(2) ?? this.cfg.suspensionRest,
+          vc.wheelSuspensionLength(3) ?? this.cfg.suspensionRest,
+        ],
+        wheelSteer: [
+          vc.wheelSteering(0) ?? 0,
+          vc.wheelSteering(1) ?? 0,
+          vc.wheelSteering(2) ?? 0,
+          vc.wheelSteering(3) ?? 0,
+        ],
+        wheelRotation: [
+          this.wheelSpinAngles[0],
+          this.wheelSpinAngles[1],
+          this.wheelSpinAngles[2],
+          this.wheelSpinAngles[3],
+        ],
+        wheelInContact: [
+          vc.wheelIsInContact(0),
+          vc.wheelIsInContact(1),
+          vc.wheelIsInContact(2),
+          vc.wheelIsInContact(3),
+        ],
+      };
+    }
+    this.physicsAccum -= subSteps * FIXED_DT;
+    const subDt = FIXED_DT;
 
     let impactForce = 0;
     let isDrifting = false;
@@ -353,12 +418,12 @@ export class PhysicsWorld {
           outQuat.set(0, 0, 0, 1);
           outVel.set(0, 0, 0);
         } else {
-          // Hard anti-sink guard: never let the chassis sink inside the terrain heightfield
-          const minY = getDriveHeight(t.x, t.z) + 0.08;
+          // Soft anti-sink guard: only intervene if truly below terrain surface (prevents vertical bounce/shake!)
+          const minY = getDriveHeight(t.x, t.z) - 0.04;
           if (t.y < minY) {
-            rb.setTranslation({ x: t.x, y: minY + 0.08, z: t.z }, true);
+            rb.setTranslation({ x: t.x, y: minY + 0.14, z: t.z }, true);
             rb.setLinvel({ x: lv.x, y: Math.max(0, lv.y), z: lv.z }, true);
-            outPos.set(t.x, minY + 0.08, t.z);
+            outPos.set(t.x, minY + 0.14, t.z);
           } else {
             outPos.set(t.x, t.y, t.z);
           }
@@ -385,9 +450,14 @@ export class PhysicsWorld {
         const speedMps = outVel.length();
         const speedKmh = speedMps * 3.6;
 
-        longitudinalG = THREE.MathUtils.clamp((forwardSpeed - this.prevForwardSpeed) / (subDt * 9.81), -2.5, 2.5);
+        const rawLongG = THREE.MathUtils.clamp((forwardSpeed - this.prevForwardSpeed) / (subDt * 9.81), -1.8, 1.8);
         this.prevForwardSpeed = forwardSpeed;
-        lateralG = THREE.MathUtils.clamp((lateralSpeed * Math.min(1, speedMps / 10)) / 9.81, -2.5, 2.5);
+        const rawLatG = THREE.MathUtils.clamp((lateralSpeed * Math.min(1, speedMps / 10)) / 9.81, -1.8, 1.8);
+        // Low-pass filter G-forces so chassis pitch/roll is silky smooth (zero shaking!)
+        this.smoothLongG = THREE.MathUtils.lerp(this.smoothLongG, rawLongG, 0.12);
+        this.smoothLatG = THREE.MathUtils.lerp(this.smoothLatG, rawLatG, 0.12);
+        longitudinalG = this.smoothLongG;
+        lateralG = this.smoothLatG;
 
         // --- Jolt-inspired Ackermann Steering Geometry ---
         // +1 steer = LEFT (+X in +Z forward, +Y up coords)
@@ -582,14 +652,14 @@ export class PhysicsWorld {
         vc.setWheelBrake(2, brakeForce);
         vc.setWheelBrake(3, brakeForce);
 
-        // --- Jolt-inspired Anti-Roll Sway Bar Force (reduces body roll during hard turns) ---
+        // --- Gentle Damped Anti-Roll Sway Bar (stabilizes cornering WITHOUT oscillating/shaking!) ---
         const sFL = vc.wheelSuspensionLength(0) ?? this.cfg.suspensionRest;
         const sFR = vc.wheelSuspensionLength(1) ?? this.cfg.suspensionRest;
         const sRL = vc.wheelSuspensionLength(2) ?? this.cfg.suspensionRest;
         const sRR = vc.wheelSuspensionLength(3) ?? this.cfg.suspensionRest;
-        const antiRollStiffness = this.cfg.massKg * 1.4;
-        const frontRollDiff = (sFL - sFR) * antiRollStiffness;
-        const rearRollDiff = (sRL - sRR) * antiRollStiffness;
+        const antiRollStiffness = this.cfg.massKg * 0.28;
+        const frontRollDiff = THREE.MathUtils.clamp((sFL - sFR) * antiRollStiffness, -450, 450);
+        const rearRollDiff = THREE.MathUtils.clamp((sRL - sRR) * antiRollStiffness, -450, 450);
         if (vc.wheelIsInContact(0) && vc.wheelIsInContact(1)) {
           rb.applyTorqueImpulse({ x: 0, y: 0, z: -frontRollDiff * subDt }, true);
         }
