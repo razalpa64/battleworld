@@ -100,9 +100,9 @@
 
         <main class="menu-nav-panel">
           <div class="menu-hero-copy">
-            <div class="hero-pill">4 DISTRICTS · AAA PBR WORLD · DRIVING &amp; ON-FOOT COMBAT</div>
+            <div class="hero-pill">OPEN WORLD · ANIME ACTION RPG · HAND-TO-HAND &amp; DRIVING</div>
             <p class="hero-desc">
-              Cruise Aurora Bay Downtown, cross Bayview Arch Bridge to Solaris Pier, exit your car anywhere with E, explore on foot, and wield 7 tactical weapons.
+              Cruise Solara Bay, master Anime hand-to-hand combat &amp; tactical shooting, face 8 supernatural monster families, repel city invasions, rest at sanctuaries, and spar in the Training Arena.
             </p>
           </div>
 
@@ -111,7 +111,7 @@
               <span class="cta-glow"></span>
               <span class="cta-text">
                 <span class="cta-kicker">ENTER OPEN WORLD</span>
-                <span class="cta-label">DRIVE SOLARA BAY</span>
+                <span class="cta-label">EXPLORE SOLARA BAY</span>
               </span>
               <span class="cta-arrow" aria-hidden="true">→</span>
             </button>
@@ -125,6 +125,14 @@
           </div>
 
           <nav class="menu-grid" aria-label="Main Navigation">
+            <button id="btn-menu-rpg" class="menu-tile accent-rpg">
+              <span class="tile-head">
+                <span class="tile-ico" aria-hidden="true">⚔️</span>
+                <span class="tile-tag">ANIME RPG &amp; COMBAT</span>
+              </span>
+              <span class="tile-title">RPG &amp; ARENA</span>
+              <span id="menu-rpg-sub" class="tile-sub">Skills · Weapons · Journal · Dojo</span>
+            </button>
             <button id="btn-menu-garage" class="menu-tile">
               <span class="tile-head">
                 <span class="tile-ico" aria-hidden="true">🏎️</span>
@@ -147,7 +155,7 @@
                 <span class="tile-tag">SOLARA BAY</span>
               </span>
               <span class="tile-title">WORLD MAP</span>
-              <span id="menu-map-sub" class="tile-sub">8 Landmarks · 4 Districts</span>
+              <span id="menu-map-sub" class="tile-sub">Shrines · Invasions · Landmarks</span>
             </button>
             <button id="btn-menu-settings" class="menu-tile">
               <span class="tile-head">
@@ -155,7 +163,7 @@
                 <span class="tile-tag">PREFERENCES</span>
               </span>
               <span class="tile-title">SETTINGS</span>
-              <span id="menu-settings-sub" class="tile-sub">Graphics · Audio · Controls</span>
+              <span id="menu-settings-sub" class="tile-sub">Graphics · Controls · Anime VFX</span>
             </button>
           </nav>
         </main>
@@ -262,11 +270,61 @@
           </div>
         </div>
         <div class="hud-quick-bar">
+          <button id="hud-btn-rpg" class="hud-chip accent-rpg"><span class="chip-ico mobile-only">⚔️</span><span>RPG</span><kbd class="desktop-only">U</kbd><span id="hud-rpg-dot" class="rpg-dot hidden"></span></button>
           <button id="hud-btn-map" class="hud-chip"><span class="chip-ico mobile-only">🗺️</span><span>Map</span><kbd class="desktop-only">M</kbd></button>
           <button id="hud-btn-career" class="hud-chip"><span class="chip-ico mobile-only">🏁</span><span>Events</span><kbd class="desktop-only">J</kbd></button>
           <button id="hud-btn-garage" class="hud-chip"><span class="chip-ico mobile-only">🔧</span><span>Garage</span><kbd class="desktop-only">G</kbd></button>
           <button id="hud-btn-save" class="hud-chip desktop-only"><span>Save</span></button>
           <button id="hud-btn-pause" class="hud-chip accent"><span class="chip-ico mobile-only">⏸</span><span>Pause</span><kbd class="desktop-only">ESC</kbd></button>
+        </div>
+      </div>
+
+      <!-- Anime Action RPG Vitals & Combat Status Panel -->
+      <div id="hud-rpg-vitals" class="hud-panel hud-rpg-vitals hidden">
+        <div class="rpg-vitals-head">
+          <span id="hud-rpg-lvl" class="lvl-badge sm">RPG LV 1</span>
+          <span id="hud-melee-name" class="rpg-weapon-tag">Solara Martial Fists</span>
+          <span id="hud-rpg-cores" class="rpg-cores-tag">◆ 2</span>
+        </div>
+        <div class="rpg-bar-row"><span class="rb-lbl hp">HP</span><div class="rb-track"><div id="hud-hp-fill" class="rb-fill hp"></div></div><span id="hud-hp-num" class="rb-num">175/175</span></div>
+        <div class="rpg-bar-row"><span class="rb-lbl sta">STA</span><div class="rb-track"><div id="hud-sta-fill" class="rb-fill sta"></div></div><span id="hud-sta-num" class="rb-num">140/140</span></div>
+        <div class="rpg-bar-row"><span class="rb-lbl spi">SPI</span><div class="rb-track"><div id="hud-spi-fill" class="rb-fill spi"></div></div><span id="hud-spi-num" class="rb-num">115/115</span></div>
+        <div class="rpg-bar-row poise-row"><span class="rb-lbl poi">POI</span><div class="rb-track"><div id="hud-poi-fill" class="rb-fill poi"></div></div><span id="hud-rpg-xp-txt" class="rb-num xp-sub">0 / 200 XP</span></div>
+        <div id="hud-melee-hint" class="melee-mode-strip hidden">MELEE · LMB/F Combo · K Heavy · X Art · RMB Parry · Alt Dodge · T Lock-On</div>
+      </div>
+
+      <!-- Center Top: Boss Health Bar, Invasion Alert & Lock-On Target -->
+      <div id="hud-combat-banner-wrap" class="hud-combat-banner-wrap hidden">
+        <div id="hud-invasion-banner" class="hud-panel invasion-banner hidden"></div>
+        <div id="hud-boss-bar" class="hud-panel boss-bar hidden">
+          <div class="boss-head">
+            <span id="hud-boss-name" class="boss-name">BOSS</span>
+            <span id="hud-boss-phase" class="boss-phase">PHASE 1 / 3</span>
+          </div>
+          <div class="boss-track"><div id="hud-boss-fill" class="boss-fill"></div></div>
+        </div>
+        <div id="hud-lockon-bar" class="hud-panel lockon-bar hidden"></div>
+      </div>
+
+      <!-- Top Right Combat Combo Rank & Move Badge -->
+      <div id="hud-combo-gauge" class="hud-combo-gauge hidden">
+        <div class="combo-rank-box"><span id="hud-combo-rank" class="combo-rank">D</span></div>
+        <div class="combo-meta">
+          <span id="hud-combo-count" class="combo-count">2 HITS</span>
+          <span id="hud-combo-move" class="combo-move">BLAZING STRIKE</span>
+        </div>
+      </div>
+
+      <!-- Training Arena Active Session HUD Strip -->
+      <div id="hud-training-strip" class="hud-panel hud-training-strip hidden">
+        <div class="tr-info">
+          <span class="tr-kicker">COMBAT TRAINING ARENA</span>
+          <span id="hud-training-name" class="tr-title">Sparring</span>
+          <span id="hud-training-stats" class="tr-stats">Combo 0 · 0 DMG</span>
+        </div>
+        <div class="tr-actions">
+          <button id="hud-btn-training-switch" class="hud-chip" type="button">Switch</button>
+          <button id="hud-btn-training-stop" class="hud-chip accent" type="button">Stop</button>
         </div>
       </div>
 
@@ -295,9 +353,11 @@
           <button class="wslot-btn" data-wslot="7" type="button" title="RPG-7 Launcher"><kbd>7</kbd><span>🚀</span><small>RPG</small></button>
         </div>
         <div class="foot-combat-actions">
-          <button id="hud-btn-fire" class="hud-chip fire-chip" type="button"><span>Fire / Attack</span><kbd class="desktop-only\">F / Click</kbd></button>
-          <button id="hud-btn-reload" class="hud-chip" type="button"><span>Reload</span><kbd class="desktop-only\">R</kbd></button>
-          <button id="hud-btn-outfit" class="hud-chip" type="button"><span>Outfit</span><kbd class="desktop-only\">O</kbd></button>
+          <button id="hud-btn-fire" class="hud-chip fire-chip" type="button"><span>Fire / Attack</span><kbd class="desktop-only">F / Click</kbd></button>
+          <button id="hud-btn-reload" class="hud-chip" type="button"><span>Reload</span><kbd class="desktop-only">R</kbd></button>
+          <button id="hud-btn-lockon" class="hud-chip" type="button"><span>Lock-On</span><kbd class="desktop-only">T</kbd></button>
+          <button id="hud-btn-pointerlock" class="hud-chip desktop-only" type="button"><span id="hud-pl-label">Lock Mouse</span><kbd>V</kbd></button>
+          <button id="hud-btn-outfit" class="hud-chip" type="button"><span>Outfit</span><kbd class="desktop-only">O</kbd></button>
         </div>
       </div>
 
@@ -486,6 +546,10 @@
           <button id="btn-pause-resume" class="bw-btn primary">Resume Drive</button>
         </div>
         <div class="pause-grid">
+          <button id="pause-rpg" class="pause-tile accent-rpg">
+            <span class="pt-title">⚔️ RPG Progression &amp; Arena</span>
+            <span class="pt-sub">Attributes, skill tree, melee gear, journal &amp; dojo</span>
+          </button>
           <button id="pause-garage" class="pause-tile">
             <span class="pt-title">🔧 Garage &amp; Dealership</span>
             <span class="pt-sub">Tune, paint, upgrade &amp; buy vehicles</span>
@@ -595,12 +659,16 @@
               <span><i class="dot event"></i>Events</span>
               <span><i class="dot service"></i>Service &amp; Dealer</span>
               <span><i class="dot landmark"></i>Landmarks</span>
+              <span><i class="dot shrine"></i>Sanctuaries</span>
+              <span><i class="dot invasion"></i>Rift Invasions</span>
+              <span><i class="dot arena"></i>Training Arena</span>
               <span><i class="dot bridge"></i>Bridge &amp; Cliffs</span>
             </div>
           </div>
           <aside class="worldmap-sidebar">
             <div class="map-tabs">
               <button class="seg-btn active" data-mtab="events">Events</button>
+              <button class="seg-btn" data-mtab="combat">Combat</button>
               <button class="seg-btn" data-mtab="stations">Stations</button>
               <button class="seg-btn" data-mtab="landmarks">Landmarks</button>
             </div>
@@ -644,6 +712,31 @@
       </div>
     </div>
 
+    <!-- Anime Action RPG, Skill Tree, Equipment, Monster Journal & Combat Training Arena Overlay -->
+    <div id="progression-overlay" class="overlay-backdrop hidden">
+      <div class="overlay-card progression-card">
+        <div class="overlay-head">
+          <div>
+            <div class="bw-kicker accent">SOLARA ANIME ACTION RPG &amp; COMBAT SYSTEM</div>
+            <h2>PROGRESSION &amp; COMBAT HUB</h2>
+          </div>
+          <div class="head-actions">
+            <button id="btn-prog-melee-quick" class="bw-btn amber" type="button">👊 Equip Melee Combat</button>
+            <button id="btn-prog-close" class="bw-btn primary">Close</button>
+          </div>
+        </div>
+        <div id="prog-header-strip" class="prog-header-strip"></div>
+        <div class="settings-tabs prog-tabs">
+          <button class="seg-btn active" data-ptab="stats">Stats &amp; Attributes</button>
+          <button class="seg-btn" data-ptab="skills">Skill Tree (4 Branches)</button>
+          <button class="seg-btn" data-ptab="equipment">Weapons, Skins &amp; Relics</button>
+          <button class="seg-btn" data-ptab="journal">Monster Journal &amp; World</button>
+          <button class="seg-btn" data-ptab="arena">Combat Training Arena</button>
+        </div>
+        <div id="progression-body" class="progression-body"></div>
+      </div>
+    </div>
+
     <!-- Settings Overlay -->
     <div id="settings-overlay" class="overlay-backdrop hidden">
       <div class="overlay-card settings-card">
@@ -656,7 +749,8 @@
         </div>
         <div class="settings-tabs">
           <button class="seg-btn active" data-stab="graphics">Graphics</button>
-          <button class="seg-btn" data-stab="driving">Controls</button>
+          <button class="seg-btn" data-stab="driving">Controls &amp; Aim</button>
+          <button class="seg-btn" data-stab="animevfx">Anime VFX &amp; Access</button>
           <button class="seg-btn" data-stab="world">World</button>
           <button class="seg-btn" data-stab="audio">Audio</button>
           <button class="seg-btn" data-stab="save">Save</button>

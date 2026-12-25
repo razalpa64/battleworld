@@ -195,6 +195,23 @@ export interface GameSettings {
   touchButtonScale: TouchButtonScale;
   touchOpacity: TouchOpacity;
   hapticFeedback: boolean;
+  // Controls & Aiming Overhaul
+  invertY: boolean;
+  pointerLockAim: boolean;
+  combatAimAssist: boolean;
+  // 12 Persistent Anime VFX & Accessibility Settings
+  animeVfxEnabled: boolean;
+  freezeFramesEnabled: boolean;
+  silhouetteFlashEnabled: boolean;
+  colorInvertFlashEnabled: boolean;
+  mangaSpeedLinesEnabled: boolean;
+  impactSparksEnabled: boolean;
+  weaponTrailsEnabled: boolean;
+  impactRingsEnabled: boolean;
+  cameraPunchInEnabled: boolean;
+  mangaImpactTextEnabled: boolean;
+  reducedMotion: boolean;
+  reducedFlashing: boolean;
 }
 
 export const DEFAULT_SETTINGS: GameSettings = {
@@ -240,6 +257,21 @@ export const DEFAULT_SETTINGS: GameSettings = {
   touchButtonScale: 'standard',
   touchOpacity: 'standard',
   hapticFeedback: true,
+  invertY: false,
+  pointerLockAim: false,
+  combatAimAssist: true,
+  animeVfxEnabled: true,
+  freezeFramesEnabled: true,
+  silhouetteFlashEnabled: true,
+  colorInvertFlashEnabled: true,
+  mangaSpeedLinesEnabled: true,
+  impactSparksEnabled: true,
+  weaponTrailsEnabled: true,
+  impactRingsEnabled: true,
+  cameraPunchInEnabled: true,
+  mangaImpactTextEnabled: true,
+  reducedMotion: false,
+  reducedFlashing: false,
 };
 
 export interface MobileLayoutInfo {
@@ -497,5 +529,20 @@ export function sanitizeSettings(raw: unknown): GameSettings {
     touchButtonScale: oneOf(r.touchButtonScale, ['compact', 'standard', 'large'] as const, base.touchButtonScale),
     touchOpacity: oneOf(r.touchOpacity, ['subtle', 'standard', 'solid'] as const, base.touchOpacity),
     hapticFeedback: typeof r.hapticFeedback === 'boolean' ? r.hapticFeedback : base.hapticFeedback,
+    invertY: typeof r.invertY === 'boolean' ? r.invertY : base.invertY,
+    pointerLockAim: typeof r.pointerLockAim === 'boolean' ? r.pointerLockAim : base.pointerLockAim,
+    combatAimAssist: typeof r.combatAimAssist === 'boolean' ? r.combatAimAssist : base.combatAimAssist,
+    animeVfxEnabled: typeof r.animeVfxEnabled === 'boolean' ? r.animeVfxEnabled : base.animeVfxEnabled,
+    freezeFramesEnabled: typeof r.freezeFramesEnabled === 'boolean' ? r.freezeFramesEnabled : base.freezeFramesEnabled,
+    silhouetteFlashEnabled: typeof r.silhouetteFlashEnabled === 'boolean' ? r.silhouetteFlashEnabled : base.silhouetteFlashEnabled,
+    colorInvertFlashEnabled: typeof r.colorInvertFlashEnabled === 'boolean' ? r.colorInvertFlashEnabled : base.colorInvertFlashEnabled,
+    mangaSpeedLinesEnabled: typeof r.mangaSpeedLinesEnabled === 'boolean' ? r.mangaSpeedLinesEnabled : base.mangaSpeedLinesEnabled,
+    impactSparksEnabled: typeof r.impactSparksEnabled === 'boolean' ? r.impactSparksEnabled : base.impactSparksEnabled,
+    weaponTrailsEnabled: typeof r.weaponTrailsEnabled === 'boolean' ? r.weaponTrailsEnabled : base.weaponTrailsEnabled,
+    impactRingsEnabled: typeof r.impactRingsEnabled === 'boolean' ? r.impactRingsEnabled : base.impactRingsEnabled,
+    cameraPunchInEnabled: typeof r.cameraPunchInEnabled === 'boolean' ? r.cameraPunchInEnabled : base.cameraPunchInEnabled,
+    mangaImpactTextEnabled: typeof r.mangaImpactTextEnabled === 'boolean' ? r.mangaImpactTextEnabled : base.mangaImpactTextEnabled,
+    reducedMotion: typeof r.reducedMotion === 'boolean' ? r.reducedMotion : base.reducedMotion,
+    reducedFlashing: typeof r.reducedFlashing === 'boolean' ? r.reducedFlashing : base.reducedFlashing,
   };
 }

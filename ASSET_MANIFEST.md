@@ -174,3 +174,30 @@ Local runtime assets live under `/home/user/public/assets/` (also symlinked at `
 - **Active Simplified Poly Haven CC0 Props (instanced, ≤512px textures)**: `fire_hydrant_1k.gltf` (~3,410 tris), `concrete_road_barrier_1k.gltf` (~1,216 tris), `rock_moss_set_01_1k.gltf` (~1,888 tris), `street_lamp_01_1k.gltf` (~2,615 tris), `metal_trash_can_1k.gltf` (~1,778 tris), `fern_02_1k.gltf` (~1,558 tris).
 - **Local Decoders (`/public/draco/`, `meshoptimizer`)**: Local `draco_decoder.js`/`.wasm` + `MeshoptDecoder` ensure 100% offline/local GLB decoding with zero external CDN dependencies.
 
+---
+
+## 14. Anime Action RPG, Rigged Character Pack & Traffic Fleet Upgrade (CC0-1.0)
+
+### Rigged Skeletal Player & Combat Opponent GLBs (`/assets/characters/`)
+| Asset | Local Path | License / Source | Polycount & Rig | Usage |
+|---|---|---|---|---|
+| **Samurai Fighter** | `/assets/characters/samurai_fighter.glb` | CC0-1.0 (`mintdotgg/free-animated-3d-characters`) | 19,434 tris · 1 skinned mesh · 20 clips | Default protagonist (`Solara Vanguard`, `Shadow Ronin`) |
+| **Anime Hero** | `/assets/characters/anime_hero.glb` | CC0-1.0 (`mintdotgg/free-animated-3d-characters`) | 18,872 tris · 1 skinned mesh · 20 clips | Protagonist outfit (`Solaris Anime Striker`, `Harbor Hoodie`) |
+| **Tactical Fighter** | `/assets/characters/tactical_fighter.glb` | CC0-1.0 (`mintdotgg/free-animated-3d-characters`) | 19,280 tris · 1 skinned mesh · 20 clips | Protagonist outfit (`Coastal Tactical`, `Downtown Street`) & elite fighters |
+| **Automaton Sparring** | `/assets/characters/automaton_sparring.glb` | CC0-1.0 (`mintdotgg/free-animated-3d-characters`) | 19,662 tris · 1 skinned mesh · 20 clips | Training Arena sparring dummies & combat automata |
+| **Automaton Sentinel** | `/assets/characters/automaton_sentinel.glb` | CC0-1.0 (`mintdotgg/free-low-poly-models`) | 870 tris · 2 meshes | City invasion Alloy/Neon constructs & boss chassis |
+| **Guardian Knight** | `/assets/characters/guardian_knight.glb` | CC0-1.0 (`mintdotgg/free-low-poly-models`) | 780 tris · 2 meshes | Thornbound Guardian & Skybreaker Titan base visuals |
+| **Phantom Spirit** | `/assets/characters/phantom_spirit.glb` | CC0-1.0 (`mintdotgg/free-low-poly-models`) | 413 tris · 3 meshes | Lumen Wisp & Moonveil Phantom supernatural spirits |
+| **Citizen Businessman / Hoodie / Beach / Adventurer** | `/assets/characters/citizen_{businessman,hoodie,beach,adventurer}.glb` | CC0-1.0 (`mintdotgg/free-animated-3d-characters`) | ~6,200–6,600 tris each | Replaces primitive sidewalk NPCs with articulated 3D citizens |
+
+### Additional Realistic Traffic Vehicle GLBs (`/assets/vehicles/`)
+| Asset | Local Path | License / Source | Polycount | Usage |
+|---|---|---|---|---|
+| **Luxury SUV** | `/assets/vehicles/luxury_suv.glb` | CC0-1.0 (`mintdotgg/free-low-poly-models`) | 2,086 tris · 5 meshes (4 steer/spin wheels) | Replaces blocky street traffic SUVs |
+| **Delivery Van** | `/assets/vehicles/delivery_van.glb` | CC0-1.0 (`mintdotgg/free-low-poly-models`) | 2,574 tris · 5 meshes (4 steer/spin wheels) | Replaces blocky commercial/van street traffic |
+
+### Combat Animation Packs & Blender Pipeline (`/assets/animations/`, `/scripts/`)
+- **Ranged & Melee Animation Packs**: `/assets/animations/Rig_Medium_CombatMelee.glb` and `/assets/animations/Rig_Medium_CombatRanged.glb` (CC0-1.0 via `NoLimitNexus/game-models`).
+- **Reproducible Blender Pipeline Script**: `scripts/blender_asset_pipeline.py` automates `.glb` decimation, origin grounding, PBR texture capping (512px hero / 256px traffic), and re-export when run in Blender 4.x CLI.
+
+

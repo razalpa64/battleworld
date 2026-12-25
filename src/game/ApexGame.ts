@@ -79,9 +79,54 @@ import {
   TouchLayoutMode,
   TouchSteeringMode,
 } from './settings';
+import { NavMeshGridSystem } from '../engine/navMeshSystem';
+import { AnimeVfxManager } from '../combat/animeVfxManager';
+import { CombatCameraDirector } from '../combat/combatCameraDirector';
+import { EnemyCombatAISystem } from '../combat/enemyAI';
+import { MeleeActionFxEvent, MeleeCombatStateMachine, MeleeStrikeEvent } from '../combat/meleeCombat';
+import { MonsterAssetLibrary } from '../combat/monsterVisuals';
+import {
+  CHARACTER_AURA_SKINS,
+  CharacterAuraSkinDef,
+  COMBAT_RELIC_MAP,
+  COMBAT_RELICS,
+  CombatRelicDef,
+  MELEE_WEAPONS,
+  MELEE_WEAPON_LIST,
+  MeleeWeaponDef,
+  MeleeWeaponId,
+  RARITY_META,
+} from '../rpg/meleeEquipment';
+import { MONSTER_FAMILIES, MONSTER_FAMILY_LIST, MonsterFamilyDef, MonsterFamilyId } from '../rpg/monsterCatalog';
+import {
+  ATTRIBUTE_KEYS,
+  ATTRIBUTE_META,
+  AttributeKey,
+  canUnlockSkill,
+  computeDerivedStats,
+  DerivedCombatStats,
+  RPGProgressData,
+  SKILL_BRANCH_META,
+  SKILL_TREE_NODES,
+  SkillBranchId,
+  SkillNodeDef,
+  SkillNodeId,
+  SHRINE_CHECKPOINTS,
+  xpRequiredForLevel,
+} from '../rpg/progression';
+import {
+  CITY_INVASION_ZONES,
+  CityInvasionZone,
+  SAFE_RESTING_POINTS,
+  SafeRestingPoint,
+  TRAINING_ARENA_CENTER,
+  TRAINING_OPPONENT_PRESETS,
+  TrainingOpponentPreset,
+} from '../rpg/worldEncounters';
+import { TrainingArenaController } from '../rpg/trainingArena';
 export type { GraphicsPreset };
 
-export type AppScreen = 'menu' | 'playing' | 'garage' | 'worldmap' | 'career' | 'settings' | 'paused';
+export type AppScreen = 'menu' | 'playing' | 'garage' | 'worldmap' | 'career' | 'progression' | 'settings' | 'paused';
 
 export interface HudSnapshot {
   screen: AppScreen;
@@ -133,6 +178,50 @@ export interface HudSnapshot {
   outfitLabel: string;
   hitMarkerTimer: number;
   wantedHeat: number;
+  // Anime Action RPG & Hand-to-Hand Combat HUD state
+  rpgLevel: number;
+  rpgXp: number;
+  rpgXpNeeded: number;
+  rpgUnspentAttrPoints: number;
+  rpgUnspentSkillPoints: number;
+  rpgMonsterCores: number;
+  playerHp: number;
+  playerMaxHp: number;
+  playerStamina: number;
+  playerMaxStamina: number;
+  playerSpirit: number;
+  playerMaxSpirit: number;
+  playerPoise: number;
+  playerMaxPoise: number;
+  meleeWeaponName: string;
+  meleeMode: boolean;
+  meleeState: string;
+  meleeLastMove: string;
+  comboCount: number;
+  comboRank: string;
+  comboDisplayTimer: number;
+  specialCooldown: number;
+  lockedTargetName: string | null;
+  lockedTargetHp: number;
+  lockedTargetMaxHp: number;
+  lockedTargetIsBoss: boolean;
+  lockedTargetBossPhase: number;
+  lockedTargetMaxPhases: number;
+  activeInvasionName: string | null;
+  activeInvasionWave: number;
+  activeInvasionTotalWaves: number;
+  activeInvasionKills: number;
+  activeBossName: string | null;
+  activeBossHp: number;
+  activeBossMaxHp: number;
+  activeBossPhase: number;
+  activeBossMaxPhases: number;
+  trainingActive: boolean;
+  trainingPresetName: string | null;
+  trainingCombo: number;
+  trainingTotalDamage: number;
+  pointerLocked: boolean;
+  nearbyShrineName: string | null;
 }
 
 export interface MissionCatalogSummary extends MissionDef {
@@ -184,6 +273,20 @@ export class ApexGame {
   private csmShadows: CSMShadowSystem | null = null;
   private dynamicReflection: DynamicReflectionSystem | null = null;
   private rippleSim: RippleSimulationSystem | null = null;
+  // Anime Action RPG, Combat AI, Melee FSM, Camera Director & Training Arena Systems
+  public navMesh = new NavMeshGridSystem();
+  public animeVfx!: AnimeVfxManager;
+  public monsterAssets!: MonsterAssetLibrary;
+  public enemyAI!: EnemyCombatAISystem;
+  public meleeCombat!: MeleeCombatStateMachine;
+  public combatCamera = new CombatCameraDirector();
+  public trainingArena = new TrainingArenaController();
+  private derivedStats!: DerivedCombatStats;
+  private lockOnTargetId: string | null = null;
+  private shrineVisualsGroup = new THREE.Group();
+  private shrineCooldown = 0;
+  private shrineGlowRings: THREE.Mesh[] = [];
+  private csmShadowTick = 0;
   private sunScreenPos = new THREE.Vector2(0.5, 0.5);
   private sunColorScratch = new THREE.Color(0xfff5e0);
   private exhaustSmokeTimer = 0;
@@ -292,6 +395,8 @@ export class ApexGame {
     this.lastAppliedScale = this.activeGraphicsConfig.effectiveResolutionScale;
     this.cameraRig.sensitivity = initialSettings.cameraSensitivity;
     this.cameraRig.shakeScale = initialSettings.cameraShakeScale;
+    this.cameraRig.invertY = initialSettings.invertY;
+    this.combatCamera.applySettings(initialSettings);
     this.audio.applyVolumes({
       master: initialSettings.masterVolume,
       music: initialSettings.musicVolume,
@@ -343,8 +448,13 @@ export class ApexGame {
     this.input.bindCanvasOrbit(
       this.renderer.domElement,
       (dx, dy) => {
-        if (this.screen === 'garage') this.showroom.orbitDelta(dx);
-        else this.cameraRig.rotateDelta(dx, dy);
+        if (this.screen === 'garage') {
+          this.showroom.orbitDelta(dx);
+        } else if (!this.inCar) {
+          this.combatCamera.applyMouseDelta(dx, dy);
+        } else {
+          this.cameraRig.rotateDelta(dx, dy);
+        }
       },
       () => this.audio.unlock()
     );
@@ -480,6 +590,32 @@ export class ApexGame {
       this.playerChar = createPlayerCharacter(this.shared, this.assets);
       this.playerChar.group.visible = false;
       this.scene.add(this.playerChar.group);
+
+      // Initialize Anime Action RPG, Hand-to-Hand Combat FSM, Effekseer Anime VFX, NavMesh & Enemy AI
+      const gameRootEl = typeof document !== 'undefined' ? document.getElementById('game-root') : null;
+      this.animeVfx = new AnimeVfxManager(this.saveSystem.state.settings, gameRootEl);
+      this.scene.add(this.animeVfx.emitter.root);
+      this.navMesh.rebuild(this.world.colliders);
+
+      this.monsterAssets = {
+        guardianKnight: this.assets.characters.guardianKnight,
+        phantomSpirit: this.assets.characters.phantomSpirit,
+        automatonSparring: this.assets.characters.automatonSparring?.scene ?? null,
+        automatonSentinel: this.assets.characters.automatonSentinel,
+        samuraiFighter: this.assets.characters.samuraiFighter?.scene ?? null,
+        tacticalFighter: this.assets.characters.tacticalFighter?.scene ?? null,
+      };
+      this.enemyAI = new EnemyCombatAISystem(this.monsterAssets, this.navMesh, this.animeVfx);
+      this.scene.add(this.enemyAI.root);
+      this.wireEnemyAICallbacks();
+
+      this.derivedStats = computeDerivedStats(this.saveSystem.state.rpg);
+      this.meleeCombat = new MeleeCombatStateMachine(this.derivedStats);
+      this.wireMeleeCombatCallbacks();
+      this.syncPlayerRPGVisuals();
+
+      // Build 4 luminous 3D Safe Resting Shrines across Solara Bay (Elden Ring-inspired sanctuaries!)
+      this.buildShrineWorldVisuals();
 
       // Register all scene PBR materials with 3-Cascade CSM Shadows (non-destructively preserving POM, Clearcoat Flake & Leaf Translucency!)
       if (this.csmShadows) {
@@ -644,10 +780,13 @@ export class ApexGame {
             ? this.playerChar.pos
             : this.camera.position;
 
-    // 1. Update Cascaded Shadow Maps frustums & texel-snapped cascade positions
+    // 1. Update Cascaded Shadow Maps frustums at 30Hz cadence (keeps crisp shadows while doubling shadow-pass headroom!)
     if (this.csmShadows && this.weather) {
-      this.csmShadows.setSunState(this.shared.uSunDir.value, this.weather.sunLight.color, this.weather.sunIntensity);
-      this.csmShadows.update(this.camera.position);
+      this.csmShadowTick++;
+      if (this.csmShadowTick % 2 === 0 || this.csmShadowTick <= 2) {
+        this.csmShadows.setSunState(this.shared.uSunDir.value, this.weather.sunLight.color, this.weather.sunIntensity);
+        this.csmShadows.update(this.camera.position);
+      }
     }
 
     // 2. Update Dynamic Environment Reflection Probe around active vehicle/player
@@ -797,7 +936,8 @@ export class ApexGame {
       const frameIn = this.input.poll(s.transmission === 'manual', s.steeringSensitivity);
 
       const pStart = performance.now();
-      const simDt = isSimRunning ? dt : 0;
+      const animeFrozen = Boolean(isSimRunning && this.animeVfx?.isFrozen());
+      const simDt = isSimRunning && !animeFrozen ? dt : 0;
       const wetness = this.weather?.wetness ?? 0.05;
 
       if (isSimRunning && frameIn.interact) {
@@ -837,7 +977,7 @@ export class ApexGame {
       );
       this.interpWheels = interp.wheelSpin;
 
-      if (isSimRunning) {
+      if (isSimRunning && !animeFrozen) {
         this.stepGameplaySimulation(simDt, frameIn);
       }
 
@@ -907,6 +1047,21 @@ export class ApexGame {
           this.shared.uSunColor.value,
           this.weather.windDir
         );
+        if (this.animeVfx && simDt > 0) {
+          this.animeVfx.update(simDt);
+          const imp = this.animeVfx.consumeCameraImpulses();
+          if (imp.punchIn > 0.01 || imp.shake > 0.01) {
+            this.combatCamera.applyAnimePunchIn(imp.punchIn, imp.shake);
+          }
+        }
+        if (this.shrineGlowRings.length > 0) {
+          for (let i = 0; i < this.shrineGlowRings.length; i++) {
+            const r = this.shrineGlowRings[i];
+            const mat = r.material as THREE.MeshBasicMaterial;
+            mat.opacity = 0.38 + Math.sin(this.elapsedTime * 2.6 + i * 1.1) * 0.16;
+            r.rotation.z = this.elapsedTime * 0.55;
+          }
+        }
       }
 
       if (this.inCar) {
@@ -924,13 +1079,15 @@ export class ApexGame {
           this.screen === 'paused'
         );
       } else {
-        this.cameraRig.updateOnFoot(
+        const isMeleeActive = this.playerChar.weaponId === 'fists';
+        this.combatCamera.updateOnFoot(
           this.camera,
           isSimRunning ? dt : dt * 0.2,
           this.playerChar.pos,
-          this.playerChar.heading,
           this.playerChar.isAiming,
-          this.playerChar.isSprinting
+          this.playerChar.isSprinting,
+          isMeleeActive,
+          this.world.colliders
         );
       }
 
@@ -1168,7 +1325,7 @@ export class ApexGame {
 
       s.career.distanceDrivenKm += (speedAbs * dt) / 1000;
     } else {
-      // === FULL GTA-STYLE ON-FOOT EXPLORATION & 7-WEAPON COMBAT ===
+      // === FULL ANIME ACTION RPG + HAND-TO-HAND MELEE + CRISP 7-WEAPON COMBAT ===
       if (frameIn.weaponSlot !== null) {
         this.selectWeaponBySlot(frameIn.weaponSlot);
       } else if (frameIn.cycleWeaponDelta !== 0) {
@@ -1180,27 +1337,173 @@ export class ApexGame {
       if (frameIn.reloadWeapon) {
         this.reloadCurrentWeapon();
       }
+      if (frameIn.togglePointerLock) {
+        const locked = this.input.togglePointerLock();
+        this.callbacks.onToast?.(
+          locked
+            ? 'Pointer Lock ON — Move mouse to aim smoothly, click to attack! [V to release]'
+            : 'Pointer Lock OFF — Drag mouse or hold RMB to aim camera',
+          'info'
+        );
+      }
+      if (frameIn.toggleLockOn) {
+        this.toggleCombatLockOn();
+      }
 
-      const wantFire = frameIn.fireWeapon || frameIn.fireWeaponJustPressed || this.pendingProgrammaticFire;
-      this.pendingProgrammaticFire = false;
-      const aimLocked = frameIn.aimWeapon || wantFire;
+      const isMeleeMode = this.playerChar.weaponId === 'fists';
+      this.input.setMeleeMode(isMeleeMode);
+
+      // Resolve live Lock-On target for CombatCameraDirector & Melee orientation
+      let lockedEnemy: { pos: THREE.Vector3; heading: number; height: number; name: string } | null = null;
+      if (this.lockOnTargetId && this.enemyAI) {
+        const found = this.enemyAI.enemies.find((e) => e.id === this.lockOnTargetId && e.hp > 0);
+        if (found && found.pos.distanceTo(this.playerChar.pos) < 28) {
+          lockedEnemy = {
+            pos: found.pos,
+            heading: found.facingYaw,
+            height: found.family.height,
+            name: found.family.name,
+          };
+          this.combatCamera.setLockedTarget({
+            pos: found.pos,
+            heading: found.facingYaw,
+            height: found.family.height,
+          });
+        } else {
+          this.lockOnTargetId = null;
+          this.combatCamera.setLockedTarget(null);
+        }
+      } else {
+        this.combatCamera.setLockedTarget(null);
+      }
+
+      let facingOverrideYaw: number | null = null;
+      if (lockedEnemy) {
+        facingOverrideYaw = Math.atan2(lockedEnemy.pos.x - this.playerChar.pos.x, lockedEnemy.pos.z - this.playerChar.pos.z);
+      }
+
+      // Dodge direction relative to camera (or away if stationary)
+      const dodgeDir = new THREE.Vector3();
+      if (Math.hypot(frameIn.moveX, frameIn.moveZ) > 0.15) {
+        const cy = this.combatCamera.camYaw;
+        const sinY = Math.sin(cy);
+        const cosY = Math.cos(cy);
+        dodgeDir.set(-frameIn.moveX * cosY + frameIn.moveZ * sinY, 0, frameIn.moveX * sinY + frameIn.moveZ * cosY).normalize();
+      } else {
+        dodgeDir.set(Math.sin(this.playerChar.heading), 0, Math.cos(this.playerChar.heading));
+      }
+
+      const equippedWeaponDef = MELEE_WEAPONS[this.saveSystem.state.rpg.equippedMeleeWeapon] ?? MELEE_WEAPONS.bare_fists;
+      const auraSkin = CHARACTER_AURA_SKINS.find((sk) => sk.id === this.saveSystem.state.rpg.equippedSkinId);
+      const weaponWithSkin: MeleeWeaponDef = auraSkin?.trailOverrideHex
+        ? { ...equippedWeaponDef, trailColorHex: auraSkin.trailOverrideHex }
+        : equippedWeaponDef;
+
+      if (isMeleeMode && this.meleeCombat) {
+        this.meleeCombat.update(
+          dt,
+          {
+            moveX: frameIn.moveX,
+            moveZ: frameIn.moveZ,
+            sprint: frameIn.sprint,
+            jump: frameIn.jump,
+            lightPressed: frameIn.meleeLightPressed || this.pendingProgrammaticFire,
+            lightHeld: frameIn.meleeLightHeld,
+            heavyPressed: frameIn.meleeHeavyPressed,
+            specialPressed: frameIn.meleeSpecialPressed,
+            blockHeld: frameIn.blockHeld,
+            dodgePressed: frameIn.dodgePressed,
+            cameraYaw: this.combatCamera.camYaw,
+          },
+          this.derivedStats,
+          weaponWithSkin,
+          !this.playerChar.onGround && !this.playerChar.isSwimming
+        );
+        this.pendingProgrammaticFire = false;
+        if (this.meleeCombat.isAttacking() || this.meleeCombat.isDodgeActive) {
+          facingOverrideYaw = this.meleeCombat.attackFacingYaw;
+        }
+      } else {
+        // Quick dodge or quick melee in ranged weapon slots
+        if (frameIn.dodgePressed && this.meleeCombat) {
+          this.meleeCombat.queueAction('dodge');
+          this.meleeCombat.update(
+            dt,
+            {
+              moveX: frameIn.moveX,
+              moveZ: frameIn.moveZ,
+              sprint: frameIn.sprint,
+              jump: frameIn.jump,
+              lightPressed: false,
+              lightHeld: false,
+              heavyPressed: false,
+              specialPressed: false,
+              blockHeld: false,
+              dodgePressed: true,
+              cameraYaw: this.combatCamera.camYaw,
+            },
+            this.derivedStats,
+            weaponWithSkin,
+            !this.playerChar.onGround && !this.playerChar.isSwimming
+          );
+        } else if (this.meleeCombat) {
+          this.meleeCombat.impulseVel.multiplyScalar(Math.max(0, 1 - dt * 8));
+          this.meleeCombat.isDodgeActive = false;
+          if (this.meleeCombat.state !== 'idle') this.meleeCombat.state = 'idle';
+        }
+        if (frameIn.meleeSpecialPressed || frameIn.meleeHeavyPressed) {
+          this.triggerQuickMeleeBash();
+        }
+      }
+
+      const wantFire = !isMeleeMode && (frameIn.fireWeapon || frameIn.fireWeaponJustPressed || this.pendingProgrammaticFire);
+      if (wantFire) this.pendingProgrammaticFire = false;
+      const aimLocked = !isMeleeMode && (frameIn.aimWeapon || wantFire || Boolean(lockedEnemy));
       this.playerChar.setAiming(aimLocked);
 
+      const activeCamYaw = lockedEnemy ? this.combatCamera.camYaw : this.combatCamera.camYaw;
       stepPlayerOnFoot(
         this.playerChar,
         frameIn.moveX,
         frameIn.moveZ,
-        this.cameraRig.camYaw,
+        activeCamYaw,
         frameIn.sprint,
         frameIn.jump,
         dt,
         this.world.colliders,
         aimLocked,
-        this.elapsedTime
+        this.elapsedTime,
+        this.meleeCombat?.impulseVel,
+        facingOverrideYaw
       );
+
+      // Advance animated GLB skeletal mixer + melee animation state clip
+      if (this.playerChar.usingAnimatedGLB) {
+        this.playerChar.stepAnimation(
+          dt,
+          !this.playerChar.onGround && !this.playerChar.isSwimming,
+          isMeleeMode ? this.meleeCombat.animClipName : undefined,
+          isMeleeMode ? this.meleeCombat.animSpeedScale : 1.0
+        );
+      }
 
       if (wantFire && this.weaponFireCooldown <= 0 && this.reloadTimer <= 0) {
         this.fireCurrentWeapon();
+      }
+
+      // Update Enemy AI, World Invasions, Bosses, Shrines & Training Arena
+      if (this.shrineCooldown > 0) this.shrineCooldown = Math.max(0, this.shrineCooldown - dt);
+      if (this.enemyAI) {
+        this.enemyAI.update(
+          dt,
+          this.elapsedTime,
+          this.playerChar.pos,
+          this.playerChar.heading,
+          this.trainingArena.isNearArena(this.playerChar.pos, 22) || this.enemyAI.training.active
+        );
+      }
+      if (this.trainingArena.stats.active) {
+        this.trainingArena.update(dt);
       }
 
       updateVehicleVisualLights(this.playerVehicle, this.elapsedTime, this.weather.nightFactor);
@@ -1216,6 +1519,11 @@ export class ApexGame {
         }
       );
       if (finished) this.handleMissionFinished(finished);
+    }
+
+    // Keep world enemy AI ambient visuals gently animating even while driving
+    if (this.inCar && this.enemyAI && dt > 0) {
+      this.enemyAI.update(dt * 0.65, this.elapsedTime, this.playerVehicle.pos, this.playerVehicle.heading, false);
     }
 
     const focusPos = this.inCar ? this.playerVehicle.pos : this.playerChar.pos;
@@ -1269,25 +1577,40 @@ export class ApexGame {
     }
 
     if (!this.inCar && !this.nearbyPrompt) {
-      const dOwn = Math.hypot(this.playerVehicle.pos.x - this.playerChar.pos.x, this.playerVehicle.pos.z - this.playerChar.pos.z);
-      if (dOwn < 6.5) {
+      const nearShrine = this.getNearestShrine(this.playerChar.pos, 6.5);
+      if (nearShrine && this.shrineCooldown <= 0) {
         this.nearbyPrompt = useTouchText
-          ? `Tap ENTER · Drive ${this.playerVehicle.spec.name}`
-          : `[E] Enter ${this.playerVehicle.spec.name} · 1-7 Weapons · Click/F Fire`;
+          ? `Tap REST · ${nearShrine.name} (Restore HP/Stamina/Spirit/Ammo)`
+          : `[E] Rest at ${nearShrine.name} · Restore HP, Stamina, Spirit & Ammo`;
         this.nearbyPromptIsAction = true;
-        this.nearbyInteractShortLabel = 'ENTER';
+        this.nearbyInteractShortLabel = 'REST';
+      } else if (this.trainingArena.isNearArena(this.playerChar.pos, 14) && !this.enemyAI?.training.active) {
+        this.nearbyPrompt = useTouchText
+          ? 'Tap ARENA · Solara Combat Training Arena'
+          : '[E] / [U] Open Solara Combat Training Arena';
+        this.nearbyPromptIsAction = true;
+        this.nearbyInteractShortLabel = 'ARENA';
       } else {
-        const parked = this.ai.findNearestEnterableCar(this.playerChar.pos, 7.5);
-        if (parked) {
+        const dOwn = Math.hypot(this.playerVehicle.pos.x - this.playerChar.pos.x, this.playerVehicle.pos.z - this.playerChar.pos.z);
+        if (dOwn < 6.5) {
           this.nearbyPrompt = useTouchText
-            ? `Tap ENTER · Drive ${parked.vehicle.spec.name}`
-            : `[E] Drive ${parked.vehicle.spec.name} · 1-7 Weapons · Click/F Fire`;
+            ? `Tap ENTER · Drive ${this.playerVehicle.spec.name}`
+            : `[E] Enter ${this.playerVehicle.spec.name} · [1-7] Weapons · [U] RPG Menu`;
           this.nearbyPromptIsAction = true;
-          this.nearbyInteractShortLabel = 'DRIVE';
+          this.nearbyInteractShortLabel = 'ENTER';
         } else {
-          this.nearbyPrompt = useTouchText
-            ? 'ON FOOT · Move near any car & tap ENTER · Tap WEAPON / FIRE'
-            : 'ON FOOT · [WASD] Walk · [1-7] Weapons · [Click / F] Fire · [E] Enter Vehicle';
+          const parked = this.ai.findNearestEnterableCar(this.playerChar.pos, 7.5);
+          if (parked) {
+            this.nearbyPrompt = useTouchText
+              ? `Tap ENTER · Drive ${parked.vehicle.spec.name}`
+              : `[E] Drive ${parked.vehicle.spec.name} · [1-7] Weapons · [U] RPG Menu`;
+            this.nearbyPromptIsAction = true;
+            this.nearbyInteractShortLabel = 'DRIVE';
+          } else {
+            this.nearbyPrompt = useTouchText
+              ? 'On Foot · Tap ENTER / WEAPON / FIRE · Tap RPG Menu'
+              : 'On Foot · [1] Melee · [2-7] Ranged · [LMB/F] Attack · [RMB] Aim/Parry · [T] Lock-On · [U] RPG';
+          }
         }
       }
     } else if (this.inCar && !this.nearbyPrompt) {
@@ -1368,7 +1691,7 @@ export class ApexGame {
       return;
     }
     if (action === 'pause') {
-      if (this.screen === 'garage' || this.screen === 'worldmap' || this.screen === 'career' || this.screen === 'settings') {
+      if (this.screen === 'garage' || this.screen === 'worldmap' || this.screen === 'career' || this.screen === 'progression' || this.screen === 'settings') {
         this.closeOverlayScreen();
       } else if (this.screen === 'playing') {
         this.setScreen('paused');
@@ -1392,6 +1715,11 @@ export class ApexGame {
     if (action === 'career') {
       if (this.screen === 'playing') this.openCareer();
       else if (this.screen === 'career') this.closeOverlayScreen();
+      return;
+    }
+    if (action === 'progression') {
+      if (this.screen === 'playing') this.openProgressionMenu();
+      else if (this.screen === 'progression') this.closeOverlayScreen();
       return;
     }
     if (action === 'save') {
@@ -1484,21 +1812,8 @@ export class ApexGame {
     this.weaponFireCooldown = 1 / Math.max(0.4, spec.fireRate);
 
     if (id === 'fists') {
-      const atkKind = this.meleeToggle;
-      this.meleeToggle = this.meleeToggle === 'punch' ? 'kick' : 'punch';
-      this.playerChar.triggerAttack(atkKind);
-      this.audio.playWeaponFire('punch');
-      this.triggerHaptic(14);
-
-      const origin = this.tmpScratchA.set(this.playerChar.pos.x, this.playerChar.pos.y + 1.25, this.playerChar.pos.z);
-      const dir = this.tmpScratchB.set(Math.sin(this.playerChar.heading), 0, Math.cos(this.playerChar.heading));
-      const hit = this.ai.applyWeaponHitToNPC(origin, dir, spec.range, spec.damage * 1.4, true);
-      if (hit) {
-        this.hitMarkerTimer = 0.28;
-        this.cameraRig.addShake(0.14);
-        this.vfx.emitSparks(hit.hitPos, dir, 6);
-        this.wantedHeat = Math.min(5, this.wantedHeat + (hit.isPolice ? 2.2 : 0.6));
-        this.callbacks.onToast?.(hit.downed ? 'Target knocked out!' : (atkKind === 'kick' ? 'Roundhouse Kick Hit!' : 'Punch Landed!'), 'success');
+      if (this.meleeCombat) {
+        this.meleeCombat.queueAction('light');
       }
       return;
     }
@@ -1508,8 +1823,7 @@ export class ApexGame {
       if (ammo && ammo.reserve > 0) {
         this.reloadCurrentWeapon();
       } else {
-        this.callbacks.onToast?.('No ammo — press R to restock or switch weapons [1-7]', 'warn');
-        // Emergency street resupply from unlimited reserve for open-world fun
+        this.callbacks.onToast?.('Restocking ammo...', 'info');
         if (ammo) {
           ammo.reserve = ammo.magMax * 3;
           this.reloadCurrentWeapon();
@@ -1521,7 +1835,11 @@ export class ApexGame {
     ammo.mag = Math.max(0, ammo.mag - 1);
     this.playerChar.triggerRecoil();
     this.audio.playWeaponFire(spec.soundKind);
+    if (spec.soundKind === 'pistol' || spec.soundKind === 'smg') {
+      this.audio.playCombatCue('energy_shot');
+    }
     this.triggerHaptic(spec.isExplosive ? [28, 35, 28] : 12);
+    this.combatCamera.addShake(spec.recoil * 0.85);
     this.cameraRig.addShake(spec.recoil * 0.9);
 
     // World-space muzzle position
@@ -1529,58 +1847,114 @@ export class ApexGame {
     const muzzlePos = new THREE.Vector3();
     this.playerChar.muzzlePoint.getWorldPosition(muzzlePos);
 
-    // Camera/aim ray direction (hits straight through crosshair!)
+    // FIXED SHOOTING ALIGNMENT: True crosshair ray from CombatCameraDirector + gentle Aim-Assist Magnetism!
+    const aimOrigin = new THREE.Vector3().copy(muzzlePos);
     const camDir = new THREE.Vector3();
     this.camera.getWorldDirection(camDir);
-    // Flatten slight upward camera bias toward crosshair center in third-person
-    const aimOrigin = new THREE.Vector3().copy(muzzlePos);
-    const targetPoint = new THREE.Vector3().copy(this.camera.position).addScaledVector(camDir, spec.range);
+    if (camDir.lengthSq() < 0.01) camDir.copy(this.combatCamera.aimDir);
+    camDir.normalize();
+
+    let targetPoint = new THREE.Vector3().copy(this.camera.position).addScaledVector(camDir, Math.min(spec.range, 95));
+
+    // Gentle Aim-Assist Magnetism when combatAimAssist is enabled (makes shooting effortless & fun!)
+    if (this.saveSystem.state.settings.combatAimAssist) {
+      const assisted = this.findAimAssistTarget(muzzlePos, camDir, Math.min(spec.range, 85), Boolean(this.lockOnTargetId));
+      if (assisted) {
+        targetPoint = assisted;
+      }
+    }
     const baseDir = targetPoint.clone().sub(aimOrigin).normalize();
+    const spreadScale = this.derivedStats ? this.derivedStats.spreadMult : 1.0;
 
     if (spec.isExplosive) {
-      const impactDist = 36;
+      const impactDist = 34;
       const impactPos = new THREE.Vector3().copy(aimOrigin).addScaledVector(baseDir, impactDist);
       impactPos.y = Math.max(getDriveHeight(impactPos.x, impactPos.z) + 0.35, impactPos.y);
       this.vfx.emitMuzzleFlash(muzzlePos, baseDir);
       this.vfx.emitTracer(muzzlePos, impactPos, 0xff6b2b);
       this.vfx.emitExplosion(impactPos);
       this.audio.playExplosion();
+      this.combatCamera.addShake(0.85);
       this.cameraRig.addShake(0.95);
       this.ai.panicPedestriansNear(impactPos, 42);
-      this.wantedHeat = Math.min(5, this.wantedHeat + 2.0);
+      // Area blast against monsters too
+      if (this.enemyAI) {
+        for (const en of [...this.enemyAI.enemies]) {
+          if (en.hp <= 0) continue;
+          if (en.pos.distanceTo(impactPos) < 9.5) {
+            const blastDir = en.pos.clone().sub(impactPos).setY(0).normalize();
+            const rHit = this.enemyAI.applyRangedShot(muzzlePos, en.pos.clone().add(new THREE.Vector3(0, 1.1, 0)).sub(muzzlePos).normalize(), 95, spec.damage * 1.9, true);
+            if (rHit.outcome) {
+              this.hitMarkerTimer = 0.28;
+              this.animeVfx?.triggerImpact({ type: 'ranged_crit', worldPos: rHit.outcome.hitPos, dir: blastDir, colorHex: 0xf97316 });
+            }
+          }
+        }
+      }
+      this.wantedHeat = Math.min(5, this.wantedHeat + 1.5);
       this.callbacks.onToast?.('RPG-7 Detonation!', 'warn');
       return;
     }
 
-    this.vfx.emitMuzzleFlash(muzzlePos, baseDir);
-    this.ai.panicPedestriansNear(muzzlePos, 32);
+    this.vfx.emitMuzzleFlash(muzzlePos, baseDir, 0.85);
+    this.ai.panicPedestriansNear(muzzlePos, 30);
 
     let anyHit = false;
+    const rangedDmg = Math.round(spec.damage * (this.derivedStats ? this.derivedStats.rangedPower / 20 : 1.0));
+
     for (let p = 0; p < spec.pellets; p++) {
-      const spreadX = (Math.random() - 0.5) * spec.spread * 2;
-      const spreadY = (Math.random() - 0.5) * spec.spread * 2;
+      const spreadX = (Math.random() - 0.5) * spec.spread * 1.6 * spreadScale;
+      const spreadY = (Math.random() - 0.5) * spec.spread * 1.6 * spreadScale;
       const shotDir = baseDir.clone();
       shotDir.x += spreadX;
       shotDir.y += spreadY;
       shotDir.normalize();
 
-      const endPos = new THREE.Vector3().copy(aimOrigin).addScaledVector(shotDir, Math.min(spec.range, 85));
-      endPos.y = Math.max(getDriveHeight(endPos.x, endPos.z) + 0.05, endPos.y);
-      this.vfx.emitTracer(muzzlePos, endPos, spec.tracerColor);
+      // 1. Check Monster / Training Arena enemies first!
+      let hitMonster = false;
+      if (this.enemyAI) {
+        const isCrit = Math.random() < (this.derivedStats?.critChance ?? 0.12);
+        const mRes = this.enemyAI.applyRangedShot(aimOrigin, shotDir, spec.range, rangedDmg, isCrit);
+        if (mRes.outcome) {
+          hitMonster = true;
+          anyHit = true;
+          this.hitMarkerTimer = 0.26;
+          // Cinematic non-graphic ranged shooting visual!
+          this.animeVfx?.triggerImpact({
+            type: isCrit ? 'ranged_crit' : 'ranged_shot',
+            worldPos: mRes.outcome.hitPos,
+            dir: shotDir.clone().negate(),
+            colorHex: isCrit ? 0xfbbf24 : 0x38bdf8,
+            label: isCrit ? 'CRITICAL!' : undefined,
+          });
+          this.vfx.emitTracer(muzzlePos, mRes.endPos, spec.tracerColor);
+        }
+      }
 
-      const hit = this.ai.applyWeaponHitToNPC(aimOrigin, shotDir, spec.range, spec.damage, false);
-      if (hit) {
-        anyHit = true;
-        this.vfx.emitSparks(hit.hitPos, shotDir.clone().negate(), 6);
-        this.wantedHeat = Math.min(5, this.wantedHeat + (hit.isPolice ? 1.8 : 0.45));
-        if (hit.downed) {
-          this.callbacks.onToast?.(hit.isPolice ? 'Solara PD alerted — Police heat raised!' : 'Target neutralized', 'warn');
+      if (!hitMonster) {
+        const endPos = new THREE.Vector3().copy(aimOrigin).addScaledVector(shotDir, Math.min(spec.range, 85));
+        endPos.y = Math.max(getDriveHeight(endPos.x, endPos.z) + 0.05, endPos.y);
+        this.vfx.emitTracer(muzzlePos, endPos, spec.tracerColor);
+
+        const hit = this.ai.applyWeaponHitToNPC(aimOrigin, shotDir, spec.range, rangedDmg, false);
+        if (hit) {
+          anyHit = true;
+          this.animeVfx?.triggerImpact({
+            type: 'ranged_shot',
+            worldPos: hit.hitPos,
+            dir: shotDir.clone().negate(),
+            colorHex: 0x38bdf8,
+          });
+          this.wantedHeat = Math.min(5, this.wantedHeat + (hit.isPolice ? 1.6 : 0.35));
+          if (hit.downed) {
+            this.callbacks.onToast?.(hit.isPolice ? 'Solara PD alerted — Police heat raised!' : 'Target neutralized', 'warn');
+          }
         }
       }
     }
 
     if (anyHit) {
-      this.hitMarkerTimer = 0.24;
+      this.hitMarkerTimer = 0.25;
     }
   }
 
@@ -1590,21 +1964,18 @@ export class ApexGame {
 
   private handleEnterExitOrDealership(): void {
     if (this.inCar) {
-      // CRITICAL USER REQUEST FIX: Exiting car NEVER gets blocked by speed > 4.0 or manual transmission!
-      // Immediately bring vehicle smoothly to rest and step player out safely onto the street!
-      const curSpeed = Math.abs(this.lastTelemetry?.forwardSpeedMps ?? 0);
+      // Exiting car ALWAYS works cleanly and snaps combat camera smoothly behind player!
       this.inCar = false;
       this.playerVehicle.occupiedByPlayer = false;
       this.playerVehicle.speed = 0;
       this.playerVehicle.vel.set(0, 0, 0);
       this.physics.unmountPlayerVehicle();
 
-      // Step out onto clean open curb/sidewalk beside the car (fallback right side if blocked)
       const hdg = this.playerVehicle.heading;
-      const side1X = this.playerVehicle.pos.x - Math.cos(hdg) * 2.35;
-      const side1Z = this.playerVehicle.pos.z + Math.sin(hdg) * 2.35;
-      const side2X = this.playerVehicle.pos.x + Math.cos(hdg) * 2.35;
-      const side2Z = this.playerVehicle.pos.z - Math.sin(hdg) * 2.35;
+      const side1X = this.playerVehicle.pos.x + Math.cos(hdg) * 2.35;
+      const side1Z = this.playerVehicle.pos.z - Math.sin(hdg) * 2.35;
+      const side2X = this.playerVehicle.pos.x - Math.cos(hdg) * 2.35;
+      const side2Z = this.playerVehicle.pos.z + Math.sin(hdg) * 2.35;
       let pickX = side1X;
       let pickZ = side1Z;
       if (this.cameraRig.isPointInsideBuilding(pickX, getDriveHeight(pickX, pickZ) + 1, pickZ)) {
@@ -1622,21 +1993,33 @@ export class ApexGame {
       this.playerChar.group.position.copy(this.playerChar.pos);
       this.playerChar.group.rotation.y = this.playerChar.heading;
       this.playerChar.setVisible(true);
-      this.playerChar.setWeapon(this.playerChar.weaponId === 'fists' ? 'pistol' : this.playerChar.weaponId);
+      if (this.playerChar.weaponId !== 'fists') this.playerChar.setWeapon(this.playerChar.weaponId);
       this.playerVehicle.group.visible = true;
       setVehicleViewModeVisuals(this.playerVehicle, 'chase');
+      this.syncPlayerRPGVisuals();
+      this.input.setMeleeMode(this.playerChar.weaponId === 'fists');
+      this.combatCamera.snapBehind(this.playerChar.pos, this.playerChar.heading);
       this.cameraRig.snapBehind(this.playerChar.pos, this.playerChar.heading, 1.72);
       this.syncMobileState();
       this.triggerHaptic([14, 18, 14]);
       this.audio.playUiClick();
       this.callbacks.onToast?.(
         this.touchEnabled
-          ? `Exited ${this.playerVehicle.spec.name}${curSpeed > 4 ? ' (braked)' : ''} — Walk, tap FIRE / WEAPON, or ENTER any car`
-          : `Exited ${this.playerVehicle.spec.name} — On Foot! [WASD] Walk · [1-7] Weapons · [Click/F] Fire · [E] Enter Car`,
+          ? `Exited ${this.playerVehicle.spec.name} — Walk, fight, or tap ENTER any car`
+          : `Exited ${this.playerVehicle.spec.name} — On Foot! [1] Melee · [2-7] Ranged · [T] Lock-On · [V] Pointer Lock · [U] RPG`,
         'success'
       );
       this.emitHudSnapshot();
     } else {
+      const nearShrine = this.getNearestShrine(this.playerChar.pos, 6.5);
+      if (nearShrine && this.shrineCooldown <= 0) {
+        this.restAtShrine(nearShrine);
+        return;
+      }
+      if (this.trainingArena.isNearArena(this.playerChar.pos, 14) && !this.enemyAI?.training.active) {
+        this.openProgressionMenu('arena');
+        return;
+      }
       const dOwn = Math.hypot(
         this.playerVehicle.pos.x - this.playerChar.pos.x,
         this.playerVehicle.pos.z - this.playerChar.pos.z
@@ -1789,6 +2172,9 @@ export class ApexGame {
   public setScreen(next: AppScreen): void {
     this.screen = next;
     this.input.setEnabled(next === 'playing');
+    if (next !== 'playing' && this.input.isPointerLocked()) {
+      this.input.togglePointerLock();
+    }
     this.syncMobileState();
     if (this.menuShowcaseVehicle) {
       this.menuShowcaseVehicle.group.visible = next === 'menu';
@@ -1871,6 +2257,14 @@ export class ApexGame {
     this.audio.playUiClick();
     this.pausedFromScreen = this.screen === 'menu' ? 'menu' : 'playing';
     this.setScreen('career');
+  }
+
+  public openProgressionMenu(_initialTab: 'stats' | 'skills' | 'equipment' | 'journal' | 'arena' = 'stats'): void {
+    void _initialTab;
+    this.audio.unlock();
+    this.audio.playUiClick();
+    this.pausedFromScreen = this.screen === 'menu' ? 'menu' : 'playing';
+    this.setScreen('progression');
   }
 
   public openSettings(): void {
@@ -2176,6 +2570,9 @@ export class ApexGame {
     this.saveSystem.updateSettings(clean);
     this.cameraRig.sensitivity = clean.cameraSensitivity;
     this.cameraRig.shakeScale = clean.cameraShakeScale;
+    this.cameraRig.invertY = clean.invertY;
+    this.combatCamera.applySettings(clean);
+    this.animeVfx?.applySettings(clean);
     this.audio.applyVolumes({
       master: clean.masterVolume,
       music: clean.musicVolume,
@@ -2317,6 +2714,12 @@ export class ApexGame {
       checkpointIndex: mProg?.checkpointIndex,
       rivals: mProg?.activeMission ? mProg.rivals.map((r) => ({ x: r.pos.x, z: r.pos.z })) : undefined,
       trafficBlips,
+      enemyBlips: this.enemyAI
+        ? this.enemyAI.enemies
+            .filter((e) => e.hp > 0 && e.pos.distanceTo(focus) < 180)
+            .map((e) => ({ x: e.pos.x, z: e.pos.z, isBoss: e.isBoss }))
+        : undefined,
+      activeInvasionZoneIds: this.enemyAI?.activeInvasion ? [this.enemyAI.activeInvasion.zone.id] : [],
     });
   }
 
@@ -2351,6 +2754,12 @@ export class ApexGame {
       view: this.worldMapView,
       timeSec: this.elapsedTime,
       nightFactor: this.weather?.nightFactor ?? 0,
+      activeInvasionZoneIds: this.enemyAI?.activeInvasion ? [this.enemyAI.activeInvasion.zone.id] : [],
+      activeBossMarkers: this.enemyAI
+        ? this.enemyAI.enemies
+            .filter((e) => e.hp > 0 && e.isBoss)
+            .map((e) => ({ x: e.pos.x, z: e.pos.z, name: e.family.name }))
+        : [],
     });
   }
 
@@ -2516,9 +2925,28 @@ export class ApexGame {
     if (!this.playerVehicle) return;
     const tel = this.lastTelemetry;
     const lvl = computeCareerLevel(this.saveSystem.state.career.xp);
+    const rpg = this.saveSystem.state.rpg;
     const focus = this.inCar ? this.playerVehicle.pos : this.playerChar.pos;
     const unit = this.saveSystem.state.settings.speedUnit;
     const kmh = this.inCar ? Math.abs(tel.speedKmh) : 0;
+
+    // Resolve locked target & closest active boss within 65m for Boss Health Bar!
+    const lockedEnemy = this.lockOnTargetId && this.enemyAI
+      ? this.enemyAI.enemies.find((e) => e.id === this.lockOnTargetId && e.hp > 0) ?? null
+      : null;
+    let nearestBoss = lockedEnemy && lockedEnemy.isBoss ? lockedEnemy : null;
+    if (!nearestBoss && this.enemyAI) {
+      let bestSq = 65 * 65;
+      for (const en of this.enemyAI.enemies) {
+        if (!en.isBoss || en.hp <= 0) continue;
+        const dSq = en.pos.distanceToSquared(focus);
+        if (dSq < bestSq) {
+          bestSq = dSq;
+          nearestBoss = en;
+        }
+      }
+    }
+    const nearShrine = !this.inCar ? this.getNearestShrine(this.playerChar.pos, 12) : null;
 
     this.callbacks.onHudUpdate?.({
       screen: this.screen,
@@ -2586,6 +3014,50 @@ export class ApexGame {
       outfitLabel: this.playerChar?.outfitLabel ?? 'Solara Streetwear',
       hitMarkerTimer: this.hitMarkerTimer,
       wantedHeat: this.wantedHeat,
+      // Anime Action RPG & Combat HUD fields
+      rpgLevel: rpg.level,
+      rpgXp: rpg.xp,
+      rpgXpNeeded: xpRequiredForLevel(rpg.level),
+      rpgUnspentAttrPoints: rpg.unspentAttributePoints,
+      rpgUnspentSkillPoints: rpg.unspentSkillPoints,
+      rpgMonsterCores: rpg.monsterCores,
+      playerHp: Math.round(this.meleeCombat?.hp ?? this.derivedStats?.maxHp ?? 150),
+      playerMaxHp: Math.round(this.meleeCombat?.maxHp ?? this.derivedStats?.maxHp ?? 150),
+      playerStamina: Math.round(this.meleeCombat?.stamina ?? this.derivedStats?.maxStamina ?? 120),
+      playerMaxStamina: Math.round(this.meleeCombat?.maxStamina ?? this.derivedStats?.maxStamina ?? 120),
+      playerSpirit: Math.round(this.meleeCombat?.spirit ?? this.derivedStats?.maxSpirit ?? 100),
+      playerMaxSpirit: Math.round(this.meleeCombat?.maxSpirit ?? this.derivedStats?.maxSpirit ?? 100),
+      playerPoise: Math.round(this.meleeCombat?.poise ?? 40),
+      playerMaxPoise: Math.round(this.meleeCombat?.maxPoise ?? 40),
+      meleeWeaponName: (MELEE_WEAPONS[rpg.equippedMeleeWeapon] ?? MELEE_WEAPONS.bare_fists).name,
+      meleeMode: !this.inCar && this.playerChar?.weaponId === 'fists',
+      meleeState: this.meleeCombat?.state ?? 'idle',
+      meleeLastMove: this.meleeCombat?.lastMoveLabel ?? 'READY',
+      comboCount: this.meleeCombat?.comboCount ?? 0,
+      comboRank: this.meleeCombat?.comboRank ?? 'D',
+      comboDisplayTimer: this.meleeCombat?.comboDisplayTimer ?? 0,
+      specialCooldown: this.meleeCombat ? Number(this.meleeCombat.specialCooldown.toFixed(1)) : 0,
+      lockedTargetName: lockedEnemy?.family.name ?? null,
+      lockedTargetHp: lockedEnemy ? Math.round(lockedEnemy.hp) : 0,
+      lockedTargetMaxHp: lockedEnemy ? Math.round(lockedEnemy.maxHp) : 0,
+      lockedTargetIsBoss: Boolean(lockedEnemy?.isBoss),
+      lockedTargetBossPhase: lockedEnemy?.bossPhase ?? 1,
+      lockedTargetMaxPhases: lockedEnemy?.family.bossPhases ?? 1,
+      activeInvasionName: this.enemyAI?.activeInvasion?.zone.name ?? null,
+      activeInvasionWave: this.enemyAI?.activeInvasion?.wave ?? 0,
+      activeInvasionTotalWaves: this.enemyAI?.activeInvasion?.totalWaves ?? 0,
+      activeInvasionKills: this.enemyAI?.activeInvasion?.totalKills ?? 0,
+      activeBossName: nearestBoss?.family.name ?? null,
+      activeBossHp: nearestBoss ? Math.round(nearestBoss.hp) : 0,
+      activeBossMaxHp: nearestBoss ? Math.round(nearestBoss.maxHp) : 0,
+      activeBossPhase: nearestBoss?.bossPhase ?? 1,
+      activeBossMaxPhases: nearestBoss?.family.bossPhases ?? 1,
+      trainingActive: Boolean(this.enemyAI?.training.active),
+      trainingPresetName: this.enemyAI?.training.active ? this.enemyAI.training.presetName : null,
+      trainingCombo: this.enemyAI?.training.combo ?? 0,
+      trainingTotalDamage: this.enemyAI?.training.totalDamage ?? 0,
+      pointerLocked: this.input.isPointerLocked(),
+      nearbyShrineName: nearShrine?.name ?? null,
     });
   }
 
@@ -2688,8 +3160,766 @@ export class ApexGame {
     this.csmShadows?.dispose();
     this.dynamicReflection?.dispose();
     this.rippleSim?.dispose();
+    this.enemyAI?.dispose();
+    this.animeVfx?.emitter.dispose();
     this.weather?.dispose();
     this.postPipeline?.dispose();
     this.renderer.dispose();
+  }
+
+  // =========================================================================
+  // ANIME ACTION RPG, HAND-TO-HAND COMBAT, SHRINES, INVASIONS & TRAINING API
+  // =========================================================================
+
+  private wireEnemyAICallbacks(): void {
+    if (!this.enemyAI) return;
+    this.enemyAI.onPlayerDamaged = (damage, attackerPos, dir, poiseDamage, attackerName) => {
+      if (this.inCar || !this.meleeCombat) return;
+      const res = this.meleeCombat.receiveIncomingDamage(
+        damage,
+        attackerPos,
+        dir,
+        poiseDamage,
+        this.derivedStats
+      );
+      if (res.outcome === 'perfect_parry') {
+        this.audio.playCombatCue('parry');
+        this.animeVfx?.triggerImpact({
+          type: 'perfect_parry',
+          worldPos: this.playerChar.pos.clone().add(new THREE.Vector3(0, 1.2, 0)),
+          dir: dir.clone().negate(),
+          colorHex: 0x38bdf8,
+          label: 'PERFECT PARRY!',
+          intensity: 1.35,
+        });
+        this.trainingArena.recordCombatEvent('parry', 0);
+        this.callbacks.onToast?.('PERFECT PARRY! Counter strike empowered!', 'success');
+      } else if (res.outcome === 'dodged') {
+        this.trainingArena.recordCombatEvent('dodge', 0);
+        this.animeVfx?.triggerImpact({
+          type: 'dodge_dash',
+          worldPos: this.playerChar.pos.clone().add(new THREE.Vector3(0, 1.0, 0)),
+          dir: dir.clone().negate(),
+          colorHex: 0x00e5ff,
+          intensity: 0.85,
+        });
+      } else if (res.outcome === 'blocked') {
+        this.audio.playCombatCue('hit_light');
+        this.animeVfx?.triggerImpact({
+          type: 'light_hit',
+          worldPos: this.playerChar.pos.clone().add(new THREE.Vector3(0, 1.15, 0)),
+          dir: dir.clone().negate(),
+          colorHex: 0xfbbf24,
+          intensity: 0.9,
+        });
+      } else {
+        this.audio.playCombatCue('hit_heavy');
+        this.combatCamera.addShake(0.26);
+        this.animeVfx?.triggerImpact({
+          type: 'heavy_hit',
+          worldPos: this.playerChar.pos.clone().add(new THREE.Vector3(0, 1.15, 0)),
+          dir: dir.clone().negate(),
+          colorHex: 0xf43f5e,
+          label: res.outcome === 'ko' ? 'SPIRIT SHATTERED' : attackerName.toUpperCase(),
+          intensity: 1.1,
+        });
+        if (res.outcome === 'ko') {
+          this.handlePlayerSpiritRevive();
+        }
+      }
+    };
+
+    this.enemyAI.onEnemyDefeated = (enemy) => {
+      const isBoss = enemy.isBoss;
+      const xp = Math.round(enemy.family.xpReward * (isBoss ? 2.8 : 1.0));
+      const credits = Math.round(enemy.family.creditReward * (isBoss ? 3.2 : 1.0));
+      const cores = isBoss ? 4 + Math.floor(Math.random() * 3) : 1;
+      this.saveSystem.addMonsterReward(enemy.family.id, isBoss, xp, credits, cores);
+      this.trainingArena.recordOpponentDefeated();
+
+      // Roll RPG Loot Drop!
+      const drop = this.rollAndGrantLootDrop(enemy.family.id, isBoss);
+      this.audio.playRewardChime();
+      const rpg = this.saveSystem.state.rpg;
+      const lootMsg = drop ? ` · Loot: ${drop.name}` : '';
+      this.callbacks.onToast?.(
+        `${isBoss ? 'BOSS DEFEATED: ' : ''}${enemy.family.name}! +${xp} XP · +₵${credits} · +${cores} Cores${lootMsg}`,
+        'success'
+      );
+      void rpg;
+      this.derivedStats = computeDerivedStats(this.saveSystem.state.rpg);
+      this.meleeCombat?.applyStats(this.derivedStats, false);
+      this.syncPlayerRPGVisuals();
+      this.callbacks.onSaveChanged?.(this.saveSystem.state);
+    };
+
+    this.enemyAI.onBossPhaseShift = (enemy, newPhase) => {
+      this.audio.playCombatCue('boss_roar');
+      this.animeVfx?.triggerImpact({
+        type: 'boss_phase',
+        worldPos: enemy.pos.clone().add(new THREE.Vector3(0, enemy.family.height * 0.7, 0)),
+        dir: new THREE.Vector3(0, 1, 0),
+        colorHex: enemy.family.auraColor,
+        label: `${enemy.family.name.toUpperCase()} · PHASE ${newPhase}`,
+        intensity: 1.4,
+      });
+      this.callbacks.onToast?.(`${enemy.family.name} entered Phase ${newPhase}!`, 'warn');
+    };
+
+    this.enemyAI.onInvasionWaveCleared = (nextWave, total) => {
+      this.audio.playCombatCue('invasion_alarm');
+      this.callbacks.onToast?.(`Invasion Wave ${nextWave} of ${total} incoming!`, 'warn');
+    };
+
+    this.enemyAI.onInvasionCompleted = (zone) => {
+      this.saveSystem.addCredits(zone.rewardCredits);
+      this.saveSystem.addRPGXp(zone.rewardXp);
+      this.saveSystem.state.rpg.invasionsCleared += 1;
+      this.saveSystem.saveNow();
+      this.audio.playCombatCue('level_up');
+      this.animeVfx?.triggerImpact({
+        type: 'level_up',
+        worldPos: (this.inCar ? this.playerVehicle.pos : this.playerChar.pos).clone().add(new THREE.Vector3(0, 1.4, 0)),
+        dir: new THREE.Vector3(0, 1, 0),
+        colorHex: 0xfbbf24,
+        label: 'INVASION REPELLED!',
+        intensity: 1.4,
+      });
+      this.callbacks.onToast?.(
+        `${zone.name} Cleared! +${zone.rewardXp} RPG XP · +₵${zone.rewardCredits}`,
+        'success'
+      );
+      this.callbacks.onSaveChanged?.(this.saveSystem.state);
+    };
+  }
+
+  private wireMeleeCombatCallbacks(): void {
+    if (!this.meleeCombat) return;
+    this.meleeCombat.setCallbacks(
+      (ev: MeleeStrikeEvent) => this.handleMeleeStrike(ev),
+      (ev: MeleeActionFxEvent) => this.handleMeleeActionFx(ev)
+    );
+  }
+
+  private handleMeleeActionFx(ev: MeleeActionFxEvent): void {
+    const pPos = this.playerChar.pos.clone().add(new THREE.Vector3(0, 1.1, 0));
+    if (ev.kind === 'dodge_start') {
+      this.audio.playCombatCue('dodge');
+      this.trainingArena.recordCombatEvent('dodge', 0);
+      this.animeVfx?.triggerImpact({
+        type: 'dodge_dash',
+        worldPos: pPos,
+        dir: new THREE.Vector3(ev.dirX, 0, ev.dirZ),
+        colorHex: 0x00e5ff,
+        intensity: 1.0,
+      });
+    } else if (ev.kind === 'parry_window') {
+      this.audio.playCombatCue('parry');
+      this.animeVfx?.triggerImpact({
+        type: 'perfect_parry',
+        worldPos: pPos,
+        dir: new THREE.Vector3(ev.dirX, 0, ev.dirZ),
+        colorHex: 0x38bdf8,
+        label: 'PARRY',
+        intensity: 0.75,
+      });
+    } else if (ev.kind === 'special_cast') {
+      this.audio.playCombatCue('special_art');
+      this.combatCamera.applyAnimePunchIn(1.0, 0.25);
+      this.animeVfx?.triggerImpact({
+        type: 'special_skill',
+        worldPos: pPos,
+        dir: new THREE.Vector3(ev.dirX, 0, ev.dirZ),
+        colorHex: this.derivedStats?.auraHex ?? 0x00e5ff,
+        label: 'ANIME ART!',
+        intensity: 1.45,
+      });
+    }
+  }
+
+  private handleMeleeStrike(strike: MeleeStrikeEvent): void {
+    const origin = new THREE.Vector3(this.playerChar.pos.x, this.playerChar.pos.y + 1.15, this.playerChar.pos.z);
+    const facing = new THREE.Vector3(Math.sin(this.playerChar.heading), 0, Math.cos(this.playerChar.heading));
+    const weaponDef = MELEE_WEAPONS[this.saveSystem.state.rpg.equippedMeleeWeapon] ?? MELEE_WEAPONS.bare_fists;
+    const auraSkin = CHARACTER_AURA_SKINS.find((sk) => sk.id === this.saveSystem.state.rpg.equippedSkinId);
+    const trailHex = auraSkin?.trailOverrideHex ?? weaponDef.trailColorHex;
+
+    // Forward lunge impulse
+    if (strike.forwardLunge > 0) {
+      this.meleeCombat.impulseVel.x += facing.x * strike.forwardLunge;
+      this.meleeCombat.impulseVel.z += facing.z * strike.forwardLunge;
+    }
+
+    // Trigger luminous anime slash trail / fist flare
+    if (this.saveSystem.state.settings.weaponTrailsEnabled) {
+      this.animeVfx?.triggerSlashTrail(origin, facing, trailHex, strike.kind === 'heavy' || strike.kind === 'special' ? 1.45 : 1.0);
+    }
+
+    const hits: { pos: THREE.Vector3; dmg: number; crit: boolean; guardBroken: boolean; killed: boolean }[] = [];
+
+    // 1. Hit Monsters & Training Arena Opponents
+    if (this.enemyAI) {
+      const outcomes = this.enemyAI.applyMeleeStrike(origin, facing, strike);
+      for (const o of outcomes) {
+        hits.push({ pos: o.hitPos, dmg: o.damage, crit: o.crit, guardBroken: o.guardBroken, killed: o.killed });
+      }
+    }
+
+    // Arcane Nova / Blade Tempest AoE expansion
+    if ((strike.isArcaneNova || strike.isBladeTempest) && this.enemyAI) {
+      const novaRadius = strike.isArcaneNova ? 5.8 : 4.8;
+      for (const en of [...this.enemyAI.enemies]) {
+        if (en.hp <= 0) continue;
+        if (en.pos.distanceTo(this.playerChar.pos) <= novaRadius) {
+          const novaDir = en.pos.clone().sub(this.playerChar.pos).setY(0).normalize();
+          const o = this.enemyAI.applyMeleeStrike(origin, novaDir, {
+            ...strike,
+            kind: 'special',
+            damage: Math.round(strike.damage * 0.55),
+            knockback: strike.knockback * 0.7,
+            isArcaneNova: false,
+            isBladeTempest: false,
+          });
+          for (const h of o) hits.push({ pos: h.hitPos, dmg: h.damage, crit: true, guardBroken: true, killed: h.killed });
+        }
+      }
+    }
+
+    // 2. Also hit nearby Street NPCs with hand-to-hand martial strikes!
+    const npcHit = this.ai.applyWeaponHitToNPC(origin, facing, strike.reach, strike.damage, true);
+    if (npcHit) {
+      hits.push({ pos: npcHit.hitPos, dmg: strike.damage, crit: strike.isCrit, guardBroken: false, killed: npcHit.downed });
+      this.wantedHeat = Math.min(5, this.wantedHeat + (npcHit.isPolice ? 2.0 : 0.45));
+    }
+
+    if (hits.length > 0) {
+      let totalDmg = 0;
+      for (const h of hits) {
+        totalDmg += h.dmg;
+        this.meleeCombat.registerComboHit(h.dmg, h.killed);
+        this.trainingArena.recordCombatEvent(strike.kind === 'light' ? 'light' : strike.kind === 'special' ? 'special' : 'heavy', h.dmg);
+        this.hitMarkerTimer = 0.28;
+        this.audio.playCombatCue(h.crit || strike.kind === 'special' ? 'hit_critical' : strike.kind === 'light' ? 'hit_light' : 'hit_heavy');
+        this.triggerHaptic(strike.kind === 'light' ? 12 : [22, 24, 18]);
+        this.animeVfx?.triggerImpact({
+          type: h.guardBroken
+            ? 'guard_break'
+            : strike.kind === 'special'
+              ? 'special_skill'
+              : strike.kind === 'finisher'
+                ? 'finisher'
+                : strike.kind === 'light'
+                  ? 'light_hit'
+                  : 'heavy_hit',
+          worldPos: h.pos,
+          dir: facing,
+          colorHex: h.crit ? 0xfbbf24 : trailHex,
+          label: h.guardBroken ? 'GUARD BREAK!' : h.crit ? 'CRITICAL!' : strike.kind === 'finisher' ? 'FINISHER!' : undefined,
+          intensity: strike.kind === 'light' ? 0.95 : 1.3,
+        });
+      }
+      this.combatCamera.addShake(strike.kind === 'light' ? 0.12 : strike.kind === 'special' ? 0.35 : 0.22);
+      void totalDmg;
+    } else {
+      this.audio.playCombatCue('dodge');
+    }
+  }
+
+  private triggerQuickMeleeBash(): void {
+    if (this.weaponFireCooldown > 0) return;
+    this.weaponFireCooldown = 0.48;
+    this.playerChar.triggerAttack(this.meleeToggle);
+    this.meleeToggle = this.meleeToggle === 'punch' ? 'kick' : 'punch';
+    this.audio.playCombatCue('hit_heavy');
+    const origin = new THREE.Vector3(this.playerChar.pos.x, this.playerChar.pos.y + 1.15, this.playerChar.pos.z);
+    const facing = new THREE.Vector3(Math.sin(this.playerChar.heading), 0, Math.cos(this.playerChar.heading));
+    if (this.enemyAI) {
+      const outcomes = this.enemyAI.applyMeleeStrike(origin, facing, {
+        kind: 'heavy',
+        comboStep: 3,
+        damage: Math.round((this.derivedStats?.meleePower ?? 24) * 1.15),
+        poiseDamage: 32,
+        reach: 2.8,
+        cleaveCos: 0.25,
+        knockback: 6.5,
+        launchPower: 2.2,
+        isCrit: false,
+        forwardLunge: 2.5,
+        isArcaneNova: false,
+        isBladeTempest: false,
+      });
+      for (const o of outcomes) {
+        this.hitMarkerTimer = 0.25;
+        this.animeVfx?.triggerImpact({ type: 'heavy_hit', worldPos: o.hitPos, dir: facing, colorHex: 0xf59e0b, intensity: 1.15 });
+      }
+    }
+    this.ai.applyWeaponHitToNPC(origin, facing, 2.6, 34, true);
+  }
+
+  private toggleCombatLockOn(): void {
+    if (this.lockOnTargetId) {
+      this.lockOnTargetId = null;
+      this.combatCamera.setLockedTarget(null);
+      this.audio.playUiClick();
+      this.callbacks.onToast?.('Lock-On released', 'info');
+      return;
+    }
+    if (!this.enemyAI) return;
+    const nearest = this.enemyAI.getNearestLivingEnemy(this.inCar ? this.playerVehicle.pos : this.playerChar.pos, 26);
+    if (!nearest) {
+      this.callbacks.onToast?.('No nearby enemy in Lock-On range', 'info');
+      return;
+    }
+    this.lockOnTargetId = nearest.id;
+    this.combatCamera.setLockedTarget({ pos: nearest.pos, heading: nearest.facingYaw, height: nearest.family.height });
+    this.audio.playCombatCue('parry');
+    this.callbacks.onToast?.(`Locked on: ${nearest.family.name}`, 'success');
+  }
+
+  private findAimAssistTarget(
+    origin: THREE.Vector3,
+    camDir: THREE.Vector3,
+    maxRange: number,
+    isLockedOn: boolean
+  ): THREE.Vector3 | null {
+    // If locked onto a monster, pull shots crisply right onto its torso center!
+    if (this.lockOnTargetId && this.enemyAI) {
+      const locked = this.enemyAI.enemies.find((e) => e.id === this.lockOnTargetId && e.hp > 0);
+      if (locked) {
+        return new THREE.Vector3(locked.pos.x, locked.pos.y + locked.family.height * 0.56, locked.pos.z);
+      }
+    }
+
+    let bestTarget: THREE.Vector3 | null = null;
+    let bestScore = isLockedOn ? 0.72 : 0.925; // smooth generous cone (~22 deg) near crosshair!
+    const center = new THREE.Vector3();
+
+    if (this.enemyAI) {
+      for (const en of this.enemyAI.enemies) {
+        if (en.hp <= 0) continue;
+        center.set(en.pos.x, en.pos.y + en.family.height * 0.55, en.pos.z);
+        const to = center.clone().sub(origin);
+        const dist = to.length();
+        if (dist < 1.2 || dist > maxRange) continue;
+        const dot = to.divideScalar(dist).dot(camDir);
+        if (dot > bestScore) {
+          bestScore = dot;
+          bestTarget = center.clone();
+        }
+      }
+    }
+
+    for (const ped of this.ai.pedestrians) {
+      if (!ped.group.visible || ped.health <= 0) continue;
+      center.set(ped.pos.x, ped.pos.y + 1.08, ped.pos.z);
+      const to = center.clone().sub(origin);
+      const dist = to.length();
+      if (dist < 1.2 || dist > maxRange) continue;
+      const dot = to.divideScalar(dist).dot(camDir);
+      if (dot > bestScore) {
+        bestScore = dot;
+        bestTarget = center.clone();
+      }
+    }
+
+    return bestTarget;
+  }
+
+  private handlePlayerSpiritRevive(): void {
+    const shrineId = this.saveSystem.state.rpg.lastRestedShrineId || 'shrine_aurora_plaza';
+    const shrine = SAFE_RESTING_POINTS.find((s) => s.id === shrineId) ?? SAFE_RESTING_POINTS[0];
+    this.playerChar.pos.set(shrine.x, getDriveHeight(shrine.x, shrine.z), shrine.z);
+    this.playerChar.velY = 0;
+    this.playerChar.group.position.copy(this.playerChar.pos);
+    this.combatCamera.snapBehind(this.playerChar.pos, shrine.heading);
+    this.meleeCombat?.restoreAll();
+    this.refillAllWeaponAmmo();
+    this.lockOnTargetId = null;
+    this.combatCamera.setLockedTarget(null);
+    this.audio.playCombatCue('shrine_rest');
+    this.animeVfx?.triggerImpact({
+      type: 'level_up',
+      worldPos: this.playerChar.pos.clone().add(new THREE.Vector3(0, 1.3, 0)),
+      dir: new THREE.Vector3(0, 1, 0),
+      colorHex: shrine.colorHex,
+      label: 'SANCTUARY RESTORED',
+      intensity: 1.2,
+    });
+    this.callbacks.onToast?.(`Spirit recalled safely to ${shrine.name}`, 'info');
+  }
+
+  private refillAllWeaponAmmo(): void {
+    for (const k of Object.keys(this.weaponAmmo) as WeaponId[]) {
+      const a = this.weaponAmmo[k];
+      if (a.magMax > 0) {
+        a.mag = a.magMax;
+        a.reserve = Math.max(a.reserve, a.magMax * 4);
+      }
+    }
+  }
+
+  private getNearestShrine(pos: THREE.Vector3, radius: number): SafeRestingPoint | null {
+    let best: SafeRestingPoint | null = null;
+    let bestSq = radius * radius;
+    for (const s of SAFE_RESTING_POINTS) {
+      const dSq = (pos.x - s.x) ** 2 + (pos.z - s.z) ** 2;
+      if (dSq <= bestSq) {
+        bestSq = dSq;
+        best = s;
+      }
+    }
+    return best;
+  }
+
+  private restAtShrine(shrine: SafeRestingPoint): void {
+    this.shrineCooldown = 4.0;
+    this.meleeCombat?.restoreAll();
+    this.refillAllWeaponAmmo();
+    this.vehicleCondition = 100;
+    this.physics.refuelAndRepair();
+    applyVehicleDamage(this.playerVehicle, 0);
+    this.playerChar.pos.set(shrine.x, getDriveHeight(shrine.x, shrine.z), shrine.z);
+    this.combatCamera.snapBehind(this.playerChar.pos, shrine.heading);
+
+    const rpg = this.saveSystem.state.rpg;
+    if (!rpg.discoveredShrines.includes(shrine.id)) {
+      rpg.discoveredShrines.push(shrine.id);
+      this.saveSystem.addRPGXp(140);
+      this.callbacks.onToast?.(`Discovered Sanctuary: ${shrine.name} (+140 RPG XP)`, 'success');
+    } else {
+      this.callbacks.onToast?.(`Rested at ${shrine.name} — HP, Stamina, Spirit & Ammo Restored`, 'success');
+    }
+    rpg.lastRestedShrineId = shrine.id;
+    this.persistSafePosition();
+    this.saveSystem.saveNow();
+    this.audio.playCombatCue('shrine_rest');
+    this.animeVfx?.triggerImpact({
+      type: 'level_up',
+      worldPos: this.playerChar.pos.clone().add(new THREE.Vector3(0, 1.0, 0)),
+      dir: new THREE.Vector3(0, 1, 0),
+      colorHex: shrine.colorHex,
+      label: 'SANCTUARY REST',
+      intensity: 1.15,
+    });
+    this.callbacks.onSaveChanged?.(this.saveSystem.state);
+  }
+
+  private buildShrineWorldVisuals(): void {
+    this.shrineVisualsGroup.name = 'SolaraRestingShrines';
+    this.shrineGlowRings = [];
+    const plinthGeo = new THREE.CylinderGeometry(2.1, 2.5, 0.45, 16);
+    const crystalGeo = new THREE.OctahedronGeometry(0.55, 1);
+    const ringGeo = new THREE.RingGeometry(2.2, 2.7, 24);
+
+    for (const s of SAFE_RESTING_POINTS) {
+      const g = new THREE.Group();
+      const y = getDriveHeight(s.x, s.z);
+      g.position.set(s.x, y, s.z);
+
+      const plinth = new THREE.Mesh(
+        plinthGeo,
+        new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.45, metalness: 0.55 })
+      );
+      plinth.position.y = 0.22;
+      plinth.receiveShadow = true;
+
+      const crystal = new THREE.Mesh(
+        crystalGeo,
+        new THREE.MeshStandardMaterial({
+          color: s.colorHex,
+          emissive: s.colorHex,
+          emissiveIntensity: 1.45,
+          roughness: 0.15,
+        })
+      );
+      crystal.position.y = 1.55;
+
+      const ring = new THREE.Mesh(
+        ringGeo,
+        new THREE.MeshBasicMaterial({
+          color: s.colorHex,
+          transparent: true,
+          opacity: 0.45,
+          side: THREE.DoubleSide,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.y = 0.48;
+      this.shrineGlowRings.push(ring);
+
+      g.add(plinth, crystal, ring);
+      this.shrineVisualsGroup.add(g);
+    }
+    this.scene.add(this.shrineVisualsGroup);
+  }
+
+  private rollAndGrantLootDrop(monsterId: MonsterFamilyId, isBoss: boolean): CombatRelicDef | null {
+    const rpg = this.saveSystem.state.rpg;
+    const roll = Math.random();
+    if (!isBoss && roll > 0.45) return null;
+    let rarity: 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary' = 'uncommon';
+    if (isBoss || roll > 0.93) rarity = 'legendary';
+    else if (roll > 0.82) rarity = 'epic';
+    else if (roll > 0.64) rarity = 'rare';
+    else if (roll > 0.35) rarity = 'uncommon';
+    else rarity = 'common';
+
+    const candidates = COMBAT_RELICS.filter((r) => r.rarity === rarity);
+    const pick = candidates[Math.floor(Math.random() * candidates.length)] ?? COMBAT_RELICS[0];
+    if (!rpg.ownedRelics.includes(pick.id)) {
+      rpg.ownedRelics.push(pick.id);
+    }
+    const bonusCores = rarity === 'legendary' ? 3 : rarity === 'epic' ? 2 : 1;
+    this.saveSystem.addMonsterReward(monsterId, isBoss, 0, 0, bonusCores);
+    return pick;
+  }
+
+  private syncPlayerRPGVisuals(): void {
+    if (!this.playerChar) return;
+    const rpg = this.saveSystem.state.rpg;
+    this.derivedStats = computeDerivedStats(rpg);
+    if (this.meleeCombat) {
+      this.meleeCombat.applyStats(this.derivedStats, false);
+    }
+    const skin = CHARACTER_AURA_SKINS.find((sk) => sk.id === rpg.equippedSkinId) ?? CHARACTER_AURA_SKINS[0];
+    this.playerChar.setOutfit(skin.outfitId);
+    this.playerChar.setSkinAura(skin.tintHex, skin.auraHex);
+    const weaponDef = MELEE_WEAPONS[rpg.equippedMeleeWeapon] ?? MELEE_WEAPONS.bare_fists;
+    this.playerChar.setMeleeVisual(weaponDef.id, skin.trailOverrideHex ?? weaponDef.trailColorHex);
+    this.trainingArena.setEquippedTrainingWeapon(rpg.equippedMeleeWeapon);
+  }
+
+  // --- Public RPG & Progression Controller API (used by Progression UI & HUD) ---
+
+  public getRPGProgress(): RPGProgressData {
+    return this.saveSystem.state.rpg;
+  }
+
+  public getDerivedCombatStats(): DerivedCombatStats {
+    return this.derivedStats ?? computeDerivedStats(this.saveSystem.state.rpg);
+  }
+
+  public getMeleeWeaponCatalog(): MeleeWeaponDef[] {
+    return MELEE_WEAPON_LIST;
+  }
+
+  public getAuraSkinCatalog(): CharacterAuraSkinDef[] {
+    return CHARACTER_AURA_SKINS;
+  }
+
+  public getRelicCatalog(): CombatRelicDef[] {
+    return COMBAT_RELICS;
+  }
+
+  public getSkillTreeCatalog(): SkillNodeDef[] {
+    return SKILL_TREE_NODES;
+  }
+
+  public getMonsterCatalog(): MonsterFamilyDef[] {
+    return MONSTER_FAMILY_LIST;
+  }
+
+  public getShrineCatalog(): SafeRestingPoint[] {
+    return SAFE_RESTING_POINTS;
+  }
+
+  public getInvasionZoneCatalog(): CityInvasionZone[] {
+    return CITY_INVASION_ZONES;
+  }
+
+  public getTrainingOpponentPresets(): TrainingOpponentPreset[] {
+    return TRAINING_OPPONENT_PRESETS;
+  }
+
+  public allocateRPGAttribute(key: AttributeKey): { ok: boolean; reason?: string } {
+    const ok = this.saveSystem.allocateRPGAttribute(key);
+    if (ok) {
+      this.audio.playUiClick();
+      this.syncPlayerRPGVisuals();
+      this.callbacks.onSaveChanged?.(this.saveSystem.state);
+      this.emitHudSnapshot();
+      return { ok: true };
+    }
+    return { ok: false, reason: 'No attribute points available (or attribute at max 60)' };
+  }
+
+  public unlockRPGSkill(nodeId: SkillNodeId): { ok: boolean; reason?: string } {
+    const res = this.saveSystem.unlockRPGSkill(nodeId);
+    if (res.ok) {
+      this.audio.playCombatCue('level_up');
+      this.syncPlayerRPGVisuals();
+      this.callbacks.onSaveChanged?.(this.saveSystem.state);
+      this.emitHudSnapshot();
+    }
+    return res;
+  }
+
+  public purchaseOrEquipMeleeWeapon(weaponId: MeleeWeaponId): { ok: boolean; reason?: string } {
+    const def = MELEE_WEAPONS[weaponId];
+    if (!def) return { ok: false, reason: 'Unknown weapon' };
+    const res = this.saveSystem.purchaseOrEquipMeleeWeapon(weaponId, def.costCredits, def.costCores, def.unlockLevel);
+    if (res.ok) {
+      this.audio.playUiClick();
+      this.syncPlayerRPGVisuals();
+      if (!this.inCar) {
+        this.playerChar.setWeapon('fists');
+        this.input.setMeleeMode(true);
+      }
+      this.callbacks.onToast?.(`Equipped ${def.name}`, 'success');
+      this.callbacks.onSaveChanged?.(this.saveSystem.state);
+      this.emitHudSnapshot();
+    }
+    return { ok: res.ok, reason: res.reason };
+  }
+
+  public upgradeMeleeWeapon(weaponId: MeleeWeaponId): { ok: boolean; newRank: number; reason?: string } {
+    const rpg = this.saveSystem.state.rpg;
+    const rank = rpg.meleeWeaponRanks[weaponId] ?? 1;
+    const costCredits = 450 * rank;
+    const costCores = rank;
+    const res = this.saveSystem.upgradeMeleeWeaponRank(weaponId, costCredits, costCores);
+    if (res.ok) {
+      this.audio.playRewardChime();
+      this.syncPlayerRPGVisuals();
+      this.callbacks.onToast?.(`Weapon upgraded to +${res.newRank}!`, 'success');
+      this.callbacks.onSaveChanged?.(this.saveSystem.state);
+    }
+    return res;
+  }
+
+  public purchaseOrEquipAuraSkin(skinId: string): { ok: boolean; reason?: string } {
+    const def = CHARACTER_AURA_SKINS.find((s) => s.id === skinId);
+    if (!def) return { ok: false, reason: 'Unknown aura skin' };
+    const res = this.saveSystem.purchaseOrEquipSkin(skinId, def.costCredits, def.costCores, def.unlockLevel);
+    if (res.ok) {
+      this.audio.playCombatCue('parry');
+      this.syncPlayerRPGVisuals();
+      this.callbacks.onToast?.(`Aura Skin: ${def.name}`, 'success');
+      this.callbacks.onSaveChanged?.(this.saveSystem.state);
+      this.emitHudSnapshot();
+    }
+    return res;
+  }
+
+  public toggleCombatRelic(relicId: string): { ok: boolean; reason?: string } {
+    const res = this.saveSystem.toggleEquipRelic(relicId);
+    if (res.ok) {
+      this.audio.playUiClick();
+      this.syncPlayerRPGVisuals();
+      this.callbacks.onSaveChanged?.(this.saveSystem.state);
+    }
+    return res;
+  }
+
+  public startTrainingArenaSession(presetId: string, teleportToArena = true): void {
+    if (!this.ready || !this.enemyAI) return;
+    this.inCar = false;
+    this.playerVehicle.occupiedByPlayer = false;
+    this.playerChar.setVisible(true);
+    this.playerChar.setWeapon('fists');
+    this.input.setMeleeMode(true);
+    this.syncPlayerRPGVisuals();
+
+    const preset = this.trainingArena.startSession(
+      presetId,
+      this.playerChar.pos,
+      this.playerChar.heading,
+      this.enemyAI,
+      this.animeVfx,
+      teleportToArena
+    );
+    if (teleportToArena) {
+      const target = this.trainingArena.getTeleportTarget();
+      const wy = getDriveHeight(target.pos.x, target.pos.z);
+      this.playerChar.pos.set(target.pos.x, wy, target.pos.z);
+      this.playerChar.heading = target.heading;
+      this.playerChar.group.position.copy(this.playerChar.pos);
+      this.playerChar.group.rotation.y = target.heading;
+      this.combatCamera.snapBehind(this.playerChar.pos, target.heading);
+    }
+    this.meleeCombat?.restoreAll();
+    this.setScreen('playing');
+    this.audio.playCombatCue('parry');
+    this.callbacks.onToast?.(`Training Arena Started: ${preset.name} [U to switch / stop]`, 'success');
+    this.emitHudSnapshot();
+  }
+
+  public stopTrainingArenaSession(): void {
+    if (!this.enemyAI) return;
+    this.trainingArena.endSession(this.enemyAI);
+    this.audio.playUiClick();
+    this.callbacks.onToast?.('Training Arena session ended', 'info');
+    this.emitHudSnapshot();
+  }
+
+  public triggerCityInvasionZone(zoneId: string): boolean {
+    if (!this.ready || !this.enemyAI) return false;
+    const zone = CITY_INVASION_ZONES.find((z) => z.id === zoneId);
+    if (!zone) return false;
+    this.trainingArena.endSession(this.enemyAI);
+    this.enemyAI.startInvasion(zone.id);
+    this.clearNavigationRoute();
+    this.setNavigationTarget(zone.x, zone.z, zone.name);
+    this.setScreen('playing');
+    this.audio.playCombatCue('invasion_alarm');
+    this.callbacks.onToast?.(`City Invasion Triggered: ${zone.name}! Follow your GPS marker.`, 'warn');
+    return true;
+  }
+
+  public restAtShrineById(shrineId: string): boolean {
+    const shrine = SAFE_RESTING_POINTS.find((s) => s.id === shrineId);
+    if (!shrine || !this.ready) return false;
+    this.inCar = false;
+    this.playerVehicle.occupiedByPlayer = false;
+    this.playerChar.setVisible(true);
+    this.playerChar.setWeapon(this.playerChar.weaponId);
+    this.syncPlayerRPGVisuals();
+    this.restAtShrine(shrine);
+    this.setScreen('playing');
+    return true;
+  }
+
+  public switchToMeleeCombat(): void {
+    if (!this.ready) return;
+    if (this.inCar) {
+      this.handleEnterExitOrDealership();
+    }
+    this.playerChar.setWeapon('fists');
+    this.input.setMeleeMode(true);
+    this.syncPlayerRPGVisuals();
+    this.audio.playUiClick();
+    this.callbacks.onToast?.(
+      `Melee Ready: ${(MELEE_WEAPONS[this.saveSystem.state.rpg.equippedMeleeWeapon] ?? MELEE_WEAPONS.bare_fists).name}`,
+      'success'
+    );
+    this.emitHudSnapshot();
+  }
+
+  public toggleCombatLockOnPublic(): void {
+    if (!this.ready || this.inCar) return;
+    this.toggleCombatLockOn();
+    this.emitHudSnapshot();
+  }
+
+  public togglePointerLockPublic(): void {
+    if (!this.ready || this.inCar) return;
+    const locked = this.input.togglePointerLock();
+    this.callbacks.onToast?.(
+      locked ? 'Pointer Lock ON — Move mouse to aim smoothly [V to unlock]' : 'Pointer Lock OFF',
+      'info'
+    );
+    this.emitHudSnapshot();
+  }
+
+  public getRPGMetadata() {
+    return {
+      attributeKeys: ATTRIBUTE_KEYS,
+      attributeMeta: ATTRIBUTE_META,
+      skillBranchMeta: SKILL_BRANCH_META,
+      combatRelicMap: COMBAT_RELIC_MAP,
+      rarityMeta: RARITY_META,
+    };
   }
 }

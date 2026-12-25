@@ -26,6 +26,7 @@ export class DynamicReflectionSystem {
 
   private lastCaptureTime = -10000;
   private lastCapturePos = new THREE.Vector3(9999, 9999, 9999);
+  private pendingCapturePos = new THREE.Vector3(0, 0, 0);
   private enabled = true;
   private cubeSize: number;
   private updateIntervalMs: number;
@@ -34,6 +35,10 @@ export class DynamicReflectionSystem {
   private wetness = 0;
   private sunAngleBucket = -1;
   private captureCount = 0;
+  private nextCubeFace = -1; // -1 = idle, 0..5 = staggered face-by-face capture (ZERO 6-face FPS spike!)
+  private frameCounter = 0;
+  private minFramesPerFace = 2;
+  private lastCompletedCycleTime = -10000;
 
   // Objects temporarily hidden during self-reflection capture to prevent feedback loops
   private hiddenDuringCapture: THREE.Object3D[] = [];
@@ -65,21 +70,25 @@ export class DynamicReflectionSystem {
   public setQuality(quality: GraphicsQualityLevel): void {
     if (quality === 'low') {
       this.enabled = false;
+      this.nextCubeFace = -1;
       this.dynamicStrength = 0.35;
       if (this.fallbackEnv && this.scene.environment !== this.fallbackEnv) {
         this.scene.environment = this.fallbackEnv;
       }
     } else if (quality === 'medium') {
       this.enabled = true;
-      this.updateIntervalMs = 700;
+      this.updateIntervalMs = 1400;
+      this.minFramesPerFace = 3;
       this.dynamicStrength = 0.65;
     } else if (quality === 'high') {
       this.enabled = true;
-      this.updateIntervalMs = 420;
+      this.updateIntervalMs = 900;
+      this.minFramesPerFace = 2;
       this.dynamicStrength = 0.82;
     } else {
       this.enabled = true;
-      this.updateIntervalMs = 240;
+      this.updateIntervalMs = 600;
+      this.minFramesPerFace = 1;
       this.dynamicStrength = 0.95;
     }
   }
@@ -118,6 +127,12 @@ export class DynamicReflectionSystem {
    * Called every frame; captures a fresh dynamic cubemap + PMREM when moving significantly,
    * rotating, or when time-of-day / weather changed, throttled smoothly to preserve 60 FPS.
    */
+  /**
+   * DevOps 60 FPS Staggered Face-by-Face Dynamic Reflection Update:
+   * Captures ONE cubemap face per scheduled frame (0..5 round-robin) instead of
+   * a 6-face synchronous burst spike, then bakes PMREM once all 6 faces are ready.
+   * Keeps crystal-clear real-time city & sky reflections with zero frame hitches!
+   */
   public update(
     nowMs: number,
     focusPos: THREE.Vector3,
@@ -125,45 +140,53 @@ export class DynamicReflectionSystem {
     force = false
   ): boolean {
     if (!this.enabled) return false;
+    this.frameCounter++;
 
-    const elapsed = nowMs - this.lastCaptureTime;
+    const elapsedSinceDone = nowMs - this.lastCompletedCycleTime;
     const distSq = focusPos.distanceToSquared(this.lastCapturePos);
     const bucket = Math.round(this.nightFactor * 6);
     const lightChanged = bucket !== this.sunAngleBucket;
 
-    const shouldCapture =
-      force ||
-      this.captureCount === 0 ||
-      (elapsed >= this.updateIntervalMs && (distSq > 9.0 || lightChanged || elapsed >= 2400));
+    // Start a new staggered 6-face capture cycle when needed
+    if (this.nextCubeFace < 0) {
+      const shouldStart =
+        force ||
+        this.captureCount === 0 ||
+        (elapsedSinceDone >= this.updateIntervalMs && (distSq > 12.25 || lightChanged || elapsedSinceDone >= 3200));
+      if (!shouldStart) return false;
+      this.nextCubeFace = 0;
+      this.pendingCapturePos.set(focusPos.x, Math.max(focusPos.y + 1.45, 4.6), focusPos.z);
+    }
 
-    if (!shouldCapture) return false;
+    if (!force && this.captureCount > 0 && this.frameCounter % Math.max(1, this.minFramesPerFace) !== 0) {
+      return false;
+    }
 
-    this.captureNow(nowMs, focusPos, hiddenExtra);
-    return true;
+    return this.captureSingleFaceStep(nowMs, hiddenExtra);
   }
 
-  private captureNow(
+  private captureSingleFaceStep(
     nowMs: number,
-    focusPos: THREE.Vector3,
     hiddenExtra: THREE.Object3D[]
-  ): void {
-    this.lastCaptureTime = nowMs;
-    this.lastCapturePos.copy(focusPos);
-    this.sunAngleBucket = Math.round(this.nightFactor * 6);
-    this.captureCount++;
+  ): boolean {
+    const faceIdx = this.nextCubeFace;
+    if (faceIdx < 0 || faceIdx > 5) return false;
 
-    // Position reflection probe slightly elevated at the active vehicle/camera focus
-    this.cubeCamera.position.set(focusPos.x, Math.max(focusPos.y + 1.35, 4.5), focusPos.z);
-
-    const hiddenAll: THREE.Object3D[] = [...this.hiddenDuringCapture, ...hiddenExtra];
+    this.cubeCamera.position.copy(this.pendingCapturePos);
     const prevVis: boolean[] = [];
-    for (let i = 0; i < hiddenAll.length; i++) {
-      const obj = hiddenAll[i];
+    for (let i = 0; i < this.hiddenDuringCapture.length; i++) {
+      const obj = this.hiddenDuringCapture[i];
       if (obj) {
         prevVis[i] = obj.visible;
         obj.visible = false;
-      } else {
-        prevVis[i] = false;
+      }
+    }
+    const extraVis: boolean[] = [];
+    for (let i = 0; i < hiddenExtra.length; i++) {
+      const obj = hiddenExtra[i];
+      if (obj) {
+        extraVis[i] = obj.visible;
+        obj.visible = false;
       }
     }
 
@@ -172,22 +195,48 @@ export class DynamicReflectionSystem {
     const prevShadowAuto = this.renderer.shadowMap.autoUpdate;
     this.renderer.shadowMap.autoUpdate = false;
 
+    let completedFullCycle = false;
     try {
-      this.cubeCamera.update(this.renderer, this.scene);
-      const nextEnv = this.pmrem.fromCubemap(this.cubeTarget.texture);
-      if (this.currentEnvRT) {
-        this.currentEnvRT.dispose();
+      this.cubeCamera.updateMatrixWorld(true);
+      const faceCam = this.cubeCamera.children[faceIdx] as THREE.PerspectiveCamera | undefined;
+      if (faceCam) {
+        faceCam.updateMatrixWorld(true);
+        this.renderer.setRenderTarget(this.cubeTarget, faceIdx);
+        this.renderer.render(this.scene, faceCam);
+        this.renderer.setRenderTarget(prevTarget);
+      } else {
+        this.cubeCamera.update(this.renderer, this.scene);
       }
-      this.currentEnvRT = nextEnv;
-      this.scene.environment = this.currentEnvRT.texture;
+      if (faceIdx === 5) {
+        this.cubeTarget.texture.needsPMREMUpdate = true;
+        const nextEnv = this.pmrem.fromCubemap(this.cubeTarget.texture);
+        if (this.currentEnvRT) {
+          this.currentEnvRT.dispose();
+        }
+        this.currentEnvRT = nextEnv;
+        this.scene.environment = this.currentEnvRT.texture;
+        this.lastCaptureTime = nowMs;
+        this.lastCompletedCycleTime = nowMs;
+        this.lastCapturePos.copy(this.pendingCapturePos);
+        this.sunAngleBucket = Math.round(this.nightFactor * 6);
+        this.captureCount++;
+        this.nextCubeFace = -1;
+        completedFullCycle = true;
+      } else {
+        this.nextCubeFace = faceIdx + 1;
+      }
     } finally {
       this.renderer.shadowMap.autoUpdate = prevShadowAuto;
       this.renderer.toneMapping = prevToneMapping;
       this.renderer.setRenderTarget(prevTarget);
-      for (let i = 0; i < hiddenAll.length; i++) {
-        if (hiddenAll[i]) hiddenAll[i].visible = prevVis[i];
+      for (let i = 0; i < this.hiddenDuringCapture.length; i++) {
+        if (this.hiddenDuringCapture[i]) this.hiddenDuringCapture[i].visible = prevVis[i];
+      }
+      for (let i = 0; i < hiddenExtra.length; i++) {
+        if (hiddenExtra[i]) hiddenExtra[i].visible = extraVis[i];
       }
     }
+    return completedFullCycle;
   }
 
   public dispose(): void {

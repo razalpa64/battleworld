@@ -5,6 +5,12 @@ import {
   getNaturalTerrainHeight,
   getRoadSegmentSamples,
 } from './worldData';
+import {
+  CITY_INVASION_ZONES,
+  FOREST_MONSTER_SPAWNS,
+  SAFE_RESTING_POINTS,
+  TRAINING_ARENA_CENTER,
+} from '../rpg/worldEncounters';
 
 export interface MapBounds {
   minX: number;
@@ -66,6 +72,8 @@ export interface WorldMapRenderInput {
   view: WorldMapViewState;
   timeSec?: number;
   nightFactor?: number;
+  activeInvasionZoneIds?: string[];
+  activeBossMarkers?: { x: number; z: number; name: string }[];
 }
 
 export interface MinimapRenderInput {
@@ -81,6 +89,8 @@ export interface MinimapRenderInput {
   checkpointIndex?: number;
   rivals?: { x: number; z: number }[];
   trafficBlips?: { x: number; z: number; hostile?: boolean }[];
+  enemyBlips?: { x: number; z: number; isBoss?: boolean }[];
+  activeInvasionZoneIds?: string[];
 }
 
 const BASE_TOPO_RES = 512;
@@ -708,6 +718,152 @@ export function renderSolaraWorldMap(canvas: HTMLCanvasElement, input: WorldMapR
     }
   }
 
+  // 9A. Anime Action RPG World Layer: Forest Monster Region, City Invasion Zones, Combat Training Arena & 4 Resting Shrines
+  {
+    const pulse = 0.5 + 0.5 * Math.sin((timeSec ?? 0) * 3.8);
+    const activeInvasions = new Set(input.activeInvasionZoneIds ?? []);
+
+    // Forest Monster Region (Whispering Wilds)
+    if (FOREST_MONSTER_SPAWNS.length > 0) {
+      let fx = 0;
+      let fz = 0;
+      for (const sp of FOREST_MONSTER_SPAWNS) {
+        fx += sp.x;
+        fz += sp.z;
+      }
+      fx /= FOREST_MONSTER_SPAWNS.length;
+      fz /= FOREST_MONSTER_SPAWNS.length;
+      const fp = worldToScreen(fx, fz, view, w, h);
+      if (fp.x > -80 && fp.x < w + 80 && fp.y > -80 && fp.y < h + 80) {
+        const rPx = Math.max(22, 68 * (view.zoom || 1));
+        ctx.save();
+        ctx.fillStyle = 'rgba(168, 85, 247, 0.14)';
+        ctx.strokeStyle = 'rgba(192, 132, 252, 0.72)';
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        ctx.arc(fp.x, fp.y, rPx, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.font = '800 10px "Inter", system-ui, sans-serif';
+        ctx.fillStyle = 'rgba(2, 8, 20, 0.78)';
+        const lbl = '✦ Whispering Wilds (Monster Region)';
+        const tw = ctx.measureText(lbl).width;
+        ctx.fillRect(fp.x - tw * 0.5 - 4, fp.y - 8, tw + 8, 16);
+        ctx.fillStyle = '#e9d5ff';
+        ctx.textAlign = 'center';
+        ctx.fillText(lbl, fp.x, fp.y + 3);
+        ctx.textAlign = 'left';
+        ctx.restore();
+      }
+    }
+
+    // City Invasion Zones (5 zones — highlighted bright crimson/magenta when actively invaded!)
+    for (const zone of CITY_INVASION_ZONES) {
+      const zp = worldToScreen(zone.x, zone.z, view, w, h);
+      if (zp.x < -60 || zp.x > w + 60 || zp.y < -60 || zp.y > h + 60) continue;
+      const isInvaded = activeInvasions.has(zone.id);
+      const rPx = Math.max(14, zone.radius * 0.16 * (view.zoom || 1));
+      ctx.save();
+      ctx.fillStyle = isInvaded ? `rgba(244, 63, 94, ${0.24 + pulse * 0.16})` : 'rgba(244, 63, 94, 0.08)';
+      ctx.strokeStyle = isInvaded ? '#fb7185' : 'rgba(244, 63, 94, 0.45)';
+      ctx.lineWidth = isInvaded ? 2.4 : 1.2;
+      ctx.beginPath();
+      ctx.arc(zp.x, zp.y, rPx, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      if (isInvaded) {
+        ctx.font = '800 10px "Inter", system-ui, sans-serif';
+        ctx.fillStyle = 'rgba(15, 4, 14, 0.85)';
+        const lbl = `⚠ INVASION: ${zone.name}`;
+        const tw = ctx.measureText(lbl).width;
+        ctx.fillRect(zp.x - tw * 0.5 - 4, zp.y - 8, tw + 8, 16);
+        ctx.fillStyle = '#fda4af';
+        ctx.textAlign = 'center';
+        ctx.fillText(lbl, zp.x, zp.y + 3);
+        ctx.textAlign = 'left';
+      }
+      ctx.restore();
+    }
+
+    // Solara Combat Training Arena Pin
+    const ap = worldToScreen(TRAINING_ARENA_CENTER.x, TRAINING_ARENA_CENTER.z, view, w, h);
+    if (ap.x > -40 && ap.x < w + 40 && ap.y > -40 && ap.y < h + 40) {
+      ctx.save();
+      ctx.fillStyle = '#f59e0b';
+      ctx.strokeStyle = '#020617';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(ap.x, ap.y, 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#020617';
+      ctx.font = '900 9px "Inter", system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('⚔', ap.x, ap.y + 3);
+      ctx.textAlign = 'left';
+      ctx.font = '800 10px "Inter", system-ui, sans-serif';
+      ctx.fillStyle = 'rgba(2, 8, 20, 0.82)';
+      const lbl = 'Combat Arena [U]';
+      const tw = ctx.measureText(lbl).width;
+      ctx.fillRect(ap.x + 9, ap.y - 8, tw + 6, 15);
+      ctx.fillStyle = '#fde68a';
+      ctx.fillText(lbl, ap.x + 12, ap.y + 3);
+      ctx.restore();
+    }
+
+    // 4 Safe Resting Shrines
+    for (const shrine of SAFE_RESTING_POINTS) {
+      const sp = worldToScreen(shrine.x, shrine.z, view, w, h);
+      if (sp.x < -30 || sp.x > w + 30 || sp.y < -30 || sp.y > h + 30) continue;
+      ctx.save();
+      ctx.fillStyle = '#22d3ee';
+      ctx.strokeStyle = '#020617';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(sp.x, sp.y - 6.5);
+      ctx.lineTo(sp.x + 6, sp.y);
+      ctx.lineTo(sp.x, sp.y + 6.5);
+      ctx.lineTo(sp.x - 6, sp.y);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.font = '700 9.5px "Inter", system-ui, sans-serif';
+      ctx.fillStyle = 'rgba(2, 8, 20, 0.78)';
+      const lbl = `✦ ${shrine.name}`;
+      const tw = ctx.measureText(lbl).width;
+      ctx.fillRect(sp.x + 9, sp.y - 7, tw + 6, 14);
+      ctx.fillStyle = '#67e8f9';
+      ctx.fillText(lbl, sp.x + 12, sp.y + 3.5);
+      ctx.restore();
+    }
+
+    // Active Boss Markers
+    if (input.activeBossMarkers) {
+      for (const b of input.activeBossMarkers) {
+        const bp = worldToScreen(b.x, b.z, view, w, h);
+        if (bp.x < -30 || bp.x > w + 30 || bp.y < -30 || bp.y > h + 30) continue;
+        ctx.save();
+        ctx.fillStyle = '#f43f5e';
+        ctx.strokeStyle = '#fef08a';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(bp.x, bp.y, 7 + pulse * 2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.font = '800 10px "Inter", system-ui, sans-serif';
+        ctx.fillStyle = 'rgba(20, 4, 12, 0.88)';
+        const lbl = `☠ BOSS: ${b.name}`;
+        const tw = ctx.measureText(lbl).width;
+        ctx.fillRect(bp.x + 10, bp.y - 8, tw + 6, 16);
+        ctx.fillStyle = '#fecdd3';
+        ctx.fillText(lbl, bp.x + 13, bp.y + 3.5);
+        ctx.restore();
+      }
+    }
+  }
+
   // 9. Event / Mission Pins
   if (view.showEvents) {
     for (const m of input.missions) {
@@ -984,13 +1140,62 @@ export function renderSolaraMinimap(canvas: HTMLCanvasElement, input: MinimapRen
     ctx.fill();
   }
 
-  // 7. Optional nearby traffic/hostile blips
+  // 6B. Nearby Shrines & Combat Arena on Minimap
+  for (const shrine of SAFE_RESTING_POINTS) {
+    const sx = toMiniX(shrine.x);
+    const sy = toMiniY(shrine.z);
+    ctx.fillStyle = '#22d3ee';
+    ctx.strokeStyle = '#020617';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(sx, sy - 4.5);
+    ctx.lineTo(sx + 4, sy);
+    ctx.lineTo(sx, sy + 4.5);
+    ctx.lineTo(sx - 4, sy);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+  {
+    const ax = toMiniX(TRAINING_ARENA_CENTER.x);
+    const ay = toMiniY(TRAINING_ARENA_CENTER.z);
+    ctx.fillStyle = '#f59e0b';
+    ctx.strokeStyle = '#020617';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(ax, ay, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // 7. Optional nearby traffic/hostile & monster/boss blips
   if (input.trafficBlips) {
     for (const b of input.trafficBlips) {
       ctx.fillStyle = b.hostile ? '#ef4444' : 'rgba(226, 232, 240, 0.65)';
       ctx.beginPath();
       ctx.arc(toMiniX(b.x), toMiniY(b.z), b.hostile ? 2.8 : 1.8, 0, Math.PI * 2);
       ctx.fill();
+    }
+  }
+  if (input.enemyBlips) {
+    for (const e of input.enemyBlips) {
+      const ex = toMiniX(e.x);
+      const ey = toMiniY(e.z);
+      ctx.fillStyle = e.isBoss ? '#fb7185' : '#c084fc';
+      ctx.strokeStyle = '#020617';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      if (e.isBoss) {
+        ctx.arc(ex, ey, 5.2, 0, Math.PI * 2);
+      } else {
+        ctx.moveTo(ex, ey - 3.8);
+        ctx.lineTo(ex + 3.6, ey);
+        ctx.lineTo(ex, ey + 3.8);
+        ctx.lineTo(ex - 3.6, ey);
+        ctx.closePath();
+      }
+      ctx.fill();
+      ctx.stroke();
     }
   }
   ctx.restore();

@@ -1,4 +1,15 @@
 import { GameSettings, sanitizeSettings } from './settings';
+import {
+  AttributeKey,
+  awardRPGXp,
+  createDefaultRPGProgress,
+  RPGProgressData,
+  sanitizeRPGProgress,
+  SkillNodeId,
+  unlockSkillNode,
+} from '../rpg/progression';
+import { MeleeWeaponId } from '../rpg/meleeEquipment';
+import { MonsterFamilyId } from '../rpg/monsterCatalog';
 
 export const SAVE_STORAGE_KEY = 'battleworld_save_v2';
 export const LEGACY_KEYS = ['battleworld_save', 'battleworld_progress', 'battleworld_cash'];
@@ -52,6 +63,7 @@ export interface SaveData {
   settings: GameSettings;
   safePosition: SafePosition | null;
   tutorialTipsSeen: number;
+  rpg: RPGProgressData;
 }
 
 export const STARTER_VEHICLES = ['metro_sedan', 'veloce_gt', 'city_cab'] as const;
@@ -214,6 +226,7 @@ export function createDefaultSave(settings?: GameSettings): SaveData {
     settings: settings ?? sanitizeSettings(null),
     safePosition: null,
     tutorialTipsSeen: 0,
+    rpg: createDefaultRPGProgress(),
   };
 }
 
@@ -342,6 +355,7 @@ export function sanitizeSaveData(raw: unknown, validVehicleIds: Set<string>): Sa
     settings: sanitizeSettings(r.settings),
     safePosition,
     tutorialTipsSeen: Math.floor(num(r.tutorialTipsSeen, 0, 999, 0)),
+    rpg: sanitizeRPGProgress((r as { rpg?: unknown }).rpg),
   };
 }
 
@@ -584,6 +598,114 @@ export class SaveSystem {
   resetProgress(settings?: GameSettings): void {
     this.data = createDefaultSave(settings ?? this.data.settings);
     this.saveNow();
+  }
+
+  // === Anime Action RPG & Combat Persistence Helpers ===
+  addRPGXp(amount: number): { levelsGained: number; newLevel: number; attrPointsGained: number; skillPointsGained: number } {
+    const res = awardRPGXp(this.data.rpg, amount);
+    this.saveNow();
+    return res;
+  }
+
+  allocateRPGAttribute(key: AttributeKey): boolean {
+    if (this.data.rpg.unspentAttributePoints <= 0 || this.data.rpg.attributes[key] >= 60) return false;
+    this.data.rpg.unspentAttributePoints -= 1;
+    this.data.rpg.attributes[key] += 1;
+    this.saveNow();
+    return true;
+  }
+
+  unlockRPGSkill(nodeId: SkillNodeId): { ok: boolean; reason?: string } {
+    const res = unlockSkillNode(this.data.rpg, nodeId);
+    if (res.ok) this.saveNow();
+    return res;
+  }
+
+  purchaseOrEquipMeleeWeapon(
+    weaponId: MeleeWeaponId,
+    costCredits: number,
+    costCores: number,
+    unlockLevel: number
+  ): { ok: boolean; reason?: string; action: 'equipped' | 'purchased' } {
+    const rpg = this.data.rpg;
+    if (rpg.ownedMeleeWeapons.includes(weaponId)) {
+      rpg.equippedMeleeWeapon = weaponId;
+      this.saveNow();
+      return { ok: true, action: 'equipped' };
+    }
+    if (rpg.level < unlockLevel) return { ok: false, reason: `Requires Level ${unlockLevel}`, action: 'equipped' };
+    if (this.data.credits < costCredits) return { ok: false, reason: 'Insufficient Credits', action: 'purchased' };
+    if (rpg.monsterCores < costCores) return { ok: false, reason: `Requires ${costCores} Monster Cores`, action: 'purchased' };
+    this.data.credits -= costCredits;
+    rpg.monsterCores -= costCores;
+    rpg.ownedMeleeWeapons.push(weaponId);
+    rpg.equippedMeleeWeapon = weaponId;
+    this.saveNow();
+    return { ok: true, action: 'purchased' };
+  }
+
+  upgradeMeleeWeaponRank(weaponId: MeleeWeaponId, costCredits: number, costCores: number): { ok: boolean; newRank: number; reason?: string } {
+    const rpg = this.data.rpg;
+    if (!rpg.ownedMeleeWeapons.includes(weaponId)) return { ok: false, newRank: 1, reason: 'Weapon not owned' };
+    const cur = rpg.meleeWeaponRanks[weaponId] ?? 1;
+    if (cur >= 5) return { ok: false, newRank: cur, reason: 'Max rank reached (+5)' };
+    if (this.data.credits < costCredits) return { ok: false, newRank: cur, reason: 'Insufficient Credits' };
+    if (rpg.monsterCores < costCores) return { ok: false, newRank: cur, reason: `Requires ${costCores} Monster Cores` };
+    this.data.credits -= costCredits;
+    rpg.monsterCores -= costCores;
+    rpg.meleeWeaponRanks[weaponId] = cur + 1;
+    this.saveNow();
+    return { ok: true, newRank: cur + 1 };
+  }
+
+  purchaseOrEquipSkin(skinId: string, costCredits: number, costCores: number, unlockLevel: number): { ok: boolean; reason?: string } {
+    const rpg = this.data.rpg;
+    if (rpg.ownedSkins.includes(skinId)) {
+      rpg.equippedSkinId = skinId;
+      this.saveNow();
+      return { ok: true };
+    }
+    if (rpg.level < unlockLevel) return { ok: false, reason: `Requires Level ${unlockLevel}` };
+    if (this.data.credits < costCredits) return { ok: false, reason: 'Insufficient Credits' };
+    if (rpg.monsterCores < costCores) return { ok: false, reason: `Requires ${costCores} Monster Cores` };
+    this.data.credits -= costCredits;
+    rpg.monsterCores -= costCores;
+    rpg.ownedSkins.push(skinId);
+    rpg.equippedSkinId = skinId;
+    this.saveNow();
+    return { ok: true };
+  }
+
+  toggleEquipRelic(relicId: string): { ok: boolean; reason?: string } {
+    const rpg = this.data.rpg;
+    if (!rpg.ownedRelics.includes(relicId)) return { ok: false, reason: 'Relic not owned' };
+    const idx = rpg.equippedRelicIds.indexOf(relicId);
+    if (idx >= 0) {
+      rpg.equippedRelicIds.splice(idx, 1);
+      this.saveNow();
+      return { ok: true };
+    }
+    if (rpg.equippedRelicIds.length >= 3) {
+      return { ok: false, reason: 'Maximum 3 relics equipped — unequip one first' };
+    }
+    rpg.equippedRelicIds.push(relicId);
+    this.saveNow();
+    return { ok: true };
+  }
+
+  addMonsterReward(monsterId: MonsterFamilyId, isBoss: boolean, xp: number, credits: number, cores: number): void {
+    const rpg = this.data.rpg;
+    const entry = rpg.monsterJournal[monsterId] ?? { discovered: true, kills: 0, bossDefeats: 0, lastSeenAt: null };
+    entry.discovered = true;
+    entry.kills += 1;
+    if (isBoss) entry.bossDefeats += 1;
+    entry.lastSeenAt = Date.now();
+    rpg.monsterJournal[monsterId] = entry;
+    rpg.totalEnemiesDefeated += 1;
+    if (isBoss) rpg.totalBossesDefeated += 1;
+    rpg.monsterCores += Math.max(0, Math.floor(cores));
+    this.addCredits(credits);
+    this.addRPGXp(xp);
   }
 }
 

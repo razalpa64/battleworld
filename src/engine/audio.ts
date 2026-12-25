@@ -500,4 +500,69 @@ export class SoundEngine {
       osc.stop(now + offset + 0.07);
     });
   }
+
+  /** Anime Hand-to-Hand Combat, Parry, Dodge, Shrine, Invasion & RPG Level-Up SFX (100% original procedural audio) */
+  public playCombatCue(
+    cue: 'hit_light' | 'hit_heavy' | 'hit_critical' | 'parry' | 'dodge' | 'special_art' | 'level_up' | 'shrine_rest' | 'boss_roar' | 'invasion_alarm' | 'energy_shot'
+  ): void {
+    if (!this.ctx || !this.sfxGain || this.volumes.muted) return;
+    const now = this.ctx.currentTime;
+
+    const tone = (type: OscillatorType, f0: number, f1: number, dur: number, vol: number, delay = 0) => {
+      if (!this.ctx || !this.sfxGain) return;
+      const o = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      o.type = type;
+      o.frequency.setValueAtTime(f0, now + delay);
+      o.frequency.exponentialRampToValueAtTime(Math.max(18, f1), now + delay + dur);
+      g.gain.setValueAtTime(vol, now + delay);
+      g.gain.exponentialRampToValueAtTime(0.001, now + delay + dur);
+      o.connect(g);
+      g.connect(this.sfxGain);
+      o.start(now + delay);
+      o.stop(now + delay + dur + 0.02);
+    };
+
+    if (cue === 'hit_light') {
+      tone('triangle', 190, 48, 0.11, 0.24);
+      tone('sine', 640, 180, 0.06, 0.12);
+    } else if (cue === 'hit_heavy') {
+      tone('sawtooth', 140, 32, 0.24, 0.34);
+      tone('triangle', 520, 95, 0.14, 0.2);
+    } else if (cue === 'hit_critical') {
+      tone('sawtooth', 180, 28, 0.32, 0.38);
+      tone('sine', 1180, 420, 0.18, 0.22);
+      tone('triangle', 880, 220, 0.16, 0.18, 0.04);
+    } else if (cue === 'parry') {
+      tone('sine', 1320, 1580, 0.22, 0.26);
+      tone('triangle', 1760, 1320, 0.28, 0.2, 0.03);
+      tone('sine', 2400, 1920, 0.18, 0.16, 0.05);
+    } else if (cue === 'dodge') {
+      tone('sine', 420, 980, 0.14, 0.16);
+      tone('triangle', 240, 110, 0.16, 0.14);
+    } else if (cue === 'special_art') {
+      tone('sawtooth', 320, 1280, 0.28, 0.24);
+      tone('sine', 640, 1600, 0.32, 0.24, 0.04);
+      tone('triangle', 160, 44, 0.36, 0.32, 0.08);
+    } else if (cue === 'level_up') {
+      [523.25, 659.25, 783.99, 1046.5].forEach((hz, i) => {
+        tone('triangle', hz, hz * 1.01, 0.28, 0.18, i * 0.09);
+      });
+    } else if (cue === 'shrine_rest') {
+      [392.0, 493.88, 587.33, 783.99].forEach((hz, i) => {
+        tone('sine', hz, hz * 1.005, 0.55, 0.14, i * 0.11);
+      });
+    } else if (cue === 'boss_roar') {
+      tone('sawtooth', 125, 38, 0.65, 0.36);
+      tone('sawtooth', 92, 30, 0.72, 0.32, 0.08);
+      tone('triangle', 210, 55, 0.48, 0.22, 0.05);
+    } else if (cue === 'invasion_alarm') {
+      tone('sawtooth', 440, 620, 0.18, 0.2, 0);
+      tone('sawtooth', 440, 620, 0.18, 0.2, 0.22);
+      tone('triangle', 220, 160, 0.35, 0.22, 0.05);
+    } else if (cue === 'energy_shot') {
+      tone('triangle', 980, 220, 0.11, 0.22);
+      tone('sine', 1600, 520, 0.09, 0.16);
+    }
+  }
 }

@@ -635,9 +635,11 @@ export class PhysicsWorld {
       Math.max(0.68, surfaceGrip);
     this.heading += yawRate * h;
 
+    // Centrifugal outward drift: turning LEFT (+steer) slides outward to RIGHT (+lateralSpeed along rightVec);
+    // turning RIGHT (-steer) slides outward to LEFT (-lateralSpeed along rightVec).
     const slipTrigger = input.handbrake
-      ? -this.steerSmoothed * speedAbs * 0.68
-      : -this.steerSmoothed *
+      ? this.steerSmoothed * speedAbs * 0.68
+      : this.steerSmoothed *
         Math.max(0, speedAbs - 11) *
         (1.0 / Math.max(0.55, surfaceGrip * downforceBonus)) *
         (this.cfg.isAWD ? 0.13 : 0.21) *
@@ -656,10 +658,11 @@ export class PhysicsWorld {
       (driftAngleDeg > 9.5 || (input.handbrake && Math.abs(input.steer) > 0.14));
 
     // 6. Substepped Movement + O(1) Spatial Collision Resolution
+    // Right-handed Three.js (+Y up): facing (sin h, cos h), screen-RIGHT is (-cos h, +sin h)!
     const fwdX = Math.sin(this.heading);
     const fwdZ = Math.cos(this.heading);
-    const rightX = Math.cos(this.heading);
-    const rightZ = -Math.sin(this.heading);
+    const rightX = -Math.cos(this.heading);
+    const rightZ = Math.sin(this.heading);
 
     const vx = fwdX * this.forwardSpeed + rightX * this.lateralSpeed;
     const vz = fwdZ * this.forwardSpeed + rightZ * this.lateralSpeed;

@@ -66,9 +66,10 @@ class BattleworldApp {
   private garageMobileTab: 'custom' | 'upgrades' | 'stats' = 'custom';
   private selectedGarageId = 'veloce_gt';
   private careerFilter = 'all';
-  private mapTab: 'events' | 'stations' | 'landmarks' = 'events';
+  private mapTab: 'events' | 'combat' | 'stations' | 'landmarks' = 'events';
   private mapSelectedId: string | null = null;
-  private settingsTab: 'graphics' | 'driving' | 'world' | 'audio' | 'save' = 'graphics';
+  private settingsTab: 'graphics' | 'driving' | 'animevfx' | 'world' | 'audio' | 'save' = 'graphics';
+  private progTab: 'stats' | 'skills' | 'equipment' | 'journal' | 'arena' = 'stats';
   private lastHud: HudSnapshot | null = null;
   private selectedEventHighlight: string | undefined = undefined;
   private currentSave!: SaveData;
@@ -176,6 +177,7 @@ class BattleworldApp {
       this.el('result-overlay').classList.add('hidden');
       this.game.playNow(true);
     });
+    this.el('btn-menu-rpg')?.addEventListener('click', () => this.game.openProgressionMenu('stats'));
     this.el('btn-menu-garage').addEventListener('click', () => {
       this.selectedGarageId = this.currentSave.equippedVehicleId;
       this.game.openGarage(this.selectedGarageId, false);
@@ -192,6 +194,11 @@ class BattleworldApp {
       const headingUp = this.game.toggleMinimapHeadingUp();
       this.el('btn-minimap-north').textContent = headingUp ? '▲' : 'N';
     });
+    this.el('hud-btn-rpg')?.addEventListener('click', () => this.game.openProgressionMenu('stats'));
+    this.el('hud-btn-training-switch')?.addEventListener('click', () => this.game.openProgressionMenu('arena'));
+    this.el('hud-btn-training-stop')?.addEventListener('click', () => this.game.stopTrainingArenaSession());
+    this.el('hud-btn-lockon')?.addEventListener('click', () => this.game?.toggleCombatLockOnPublic());
+    this.el('hud-btn-pointerlock')?.addEventListener('click', () => this.game?.togglePointerLockPublic());
     this.el('hud-btn-garage').addEventListener('click', () => {
       this.selectedGarageId = this.currentSave.equippedVehicleId;
       this.game.openGarage(this.selectedGarageId, false);
@@ -216,6 +223,19 @@ class BattleworldApp {
     this.el('hud-btn-fire').addEventListener('click', () => this.game?.triggerFireWeaponPublic());
     this.el('hud-btn-reload').addEventListener('click', () => this.game?.reloadCurrentWeapon());
     this.el('hud-btn-outfit').addEventListener('click', () => this.game?.cyclePlayerOutfit());
+
+    // Progression & Combat Hub Controls
+    this.el('btn-prog-close')?.addEventListener('click', () => this.game.closeOverlayScreen());
+    this.el('btn-prog-melee-quick')?.addEventListener('click', () => {
+      this.game.switchToMeleeCombat();
+    });
+    document.querySelectorAll<HTMLButtonElement>('[data-ptab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.progTab = (btn.dataset.ptab as 'stats' | 'skills' | 'equipment' | 'journal' | 'arena') || 'stats';
+        document.querySelectorAll('[data-ptab]').forEach((b) => b.classList.toggle('active', b === btn));
+        this.renderProgression();
+      });
+    });
     this.el('hud-prompt').addEventListener('click', () => {
       if (this.lastHud?.canInteract) {
         this.game.handleEnterExitOrDealershipPublic();
@@ -227,6 +247,7 @@ class BattleworldApp {
 
     // Pause Menu
     this.el('btn-pause-resume').addEventListener('click', () => this.game.resumePlaying());
+    this.el('pause-rpg')?.addEventListener('click', () => this.game.openProgressionMenu('stats'));
     this.el('pause-garage').addEventListener('click', () => {
       this.selectedGarageId = this.currentSave.equippedVehicleId;
       this.game.openGarage(this.selectedGarageId, false);
@@ -310,7 +331,7 @@ class BattleworldApp {
 
     document.querySelectorAll<HTMLButtonElement>('[data-mtab]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        this.mapTab = (btn.dataset.mtab as 'events' | 'stations' | 'landmarks') || 'events';
+        this.mapTab = (btn.dataset.mtab as 'events' | 'combat' | 'stations' | 'landmarks') || 'events';
         this.mapSelectedId = null;
         this.selectedEventHighlight = undefined;
         document.querySelectorAll('[data-mtab]').forEach((b) => b.classList.toggle('active', b === btn));
@@ -395,7 +416,7 @@ class BattleworldApp {
     this.el('btn-settings-close').addEventListener('click', () => this.game.closeOverlayScreen());
     document.querySelectorAll<HTMLButtonElement>('[data-stab]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        this.settingsTab = (btn.dataset.stab as 'graphics' | 'driving' | 'world' | 'audio' | 'save') || 'graphics';
+        this.settingsTab = (btn.dataset.stab as 'graphics' | 'driving' | 'animevfx' | 'world' | 'audio' | 'save') || 'graphics';
         document.querySelectorAll('[data-stab]').forEach((b) => b.classList.toggle('active', b === btn));
         this.renderSettings();
       });
@@ -553,6 +574,7 @@ class BattleworldApp {
     this.el('garage-overlay').classList.toggle('hidden', screen !== 'garage');
     this.el('worldmap-overlay').classList.toggle('hidden', screen !== 'worldmap');
     this.el('career-overlay').classList.toggle('hidden', screen !== 'career');
+    this.el('progression-overlay')?.classList.toggle('hidden', screen !== 'progression');
     this.el('settings-overlay').classList.toggle('hidden', screen !== 'settings');
 
     if (screen === 'menu') {
@@ -567,6 +589,9 @@ class BattleworldApp {
     } else if (screen === 'career') {
       this.currentSave = this.game.getSaveData();
       this.renderCareer();
+    } else if (screen === 'progression') {
+      this.currentSave = this.game.getSaveData();
+      this.renderProgression();
     } else if (screen === 'settings') {
       this.currentSave = this.game.getSaveData();
       this.renderSettings();
@@ -587,8 +612,10 @@ class BattleworldApp {
     this.el('menu-credits').textContent = formatCredits(save.credits);
     this.el('menu-garage-sub').textContent = `${save.ownedVehicles.length} Owned · Paint & Upgrades`;
     this.el('menu-career-sub').textContent = `${save.career.eventsCompletedCount} Completed · 8 Events`;
-    this.el('menu-map-sub').textContent = `${discoveredCount}/${LANDMARKS.length} Landmarks · 4 Districts`;
-    this.el('menu-settings-sub').textContent = `${presetLabel} · ${save.settings.adaptiveQuality ? 'Auto Quality' : 'Locked'}`;
+    this.el('menu-map-sub').textContent = `${discoveredCount}/${LANDMARKS.length} Landmarks · Shrines & Invasions`;
+    this.el('menu-settings-sub').textContent = `${presetLabel} · ${save.settings.adaptiveQuality ? 'Auto Quality' : 'Locked'} · Anime VFX`;
+    const rpg = save.rpg;
+    this.el('menu-rpg-sub').textContent = `RPG LV ${rpg.level} · ${rpg.ownedMeleeWeapons.length} Weapons · ${rpg.unspentAttributePoints + rpg.unspentSkillPoints} Pts`;
 
     const contBtn = this.el('btn-continue-save');
     contBtn.classList.toggle('hidden', !save.safePosition);
@@ -649,6 +676,81 @@ class BattleworldApp {
       document.querySelectorAll<HTMLButtonElement>('[data-wslot]').forEach((btn) => {
         btn.classList.toggle('active', Number(btn.dataset.wslot) === hud.weaponSlot);
       });
+      const plLbl = document.getElementById('hud-pl-label');
+      if (plLbl) plLbl.textContent = hud.pointerLocked ? 'Unlock Mouse' : 'Lock Mouse';
+    }
+
+    // Anime Action RPG Vitals, Boss Bar, Invasion Alert, Combo Gauge & Training Arena Strip
+    const rpgDot = document.getElementById('hud-rpg-dot');
+    if (rpgDot) {
+      rpgDot.classList.toggle('hidden', hud.rpgUnspentAttrPoints + hud.rpgUnspentSkillPoints <= 0);
+    }
+    const rpgVitals = document.getElementById('hud-rpg-vitals');
+    if (rpgVitals) {
+      rpgVitals.classList.toggle('hidden', hud.inCar && !hud.trainingActive);
+      if (!hud.inCar || hud.trainingActive) {
+        this.el('hud-rpg-lvl').textContent = `RPG LV ${hud.rpgLevel}`;
+        this.el('hud-melee-name').textContent = hud.meleeMode ? hud.meleeWeaponName : hud.weaponName;
+        this.el('hud-rpg-cores').textContent = `◆ ${hud.rpgMonsterCores}`;
+        this.el('hud-hp-fill').style.width = `${Math.max(0, Math.min(100, (hud.playerHp / Math.max(1, hud.playerMaxHp)) * 100))}%`;
+        this.el('hud-hp-num').textContent = `${hud.playerHp}/${hud.playerMaxHp}`;
+        this.el('hud-sta-fill').style.width = `${Math.max(0, Math.min(100, (hud.playerStamina / Math.max(1, hud.playerMaxStamina)) * 100))}%`;
+        this.el('hud-sta-num').textContent = `${hud.playerStamina}/${hud.playerMaxStamina}`;
+        this.el('hud-spi-fill').style.width = `${Math.max(0, Math.min(100, (hud.playerSpirit / Math.max(1, hud.playerMaxSpirit)) * 100))}%`;
+        this.el('hud-spi-num').textContent = `${hud.playerSpirit}/${hud.playerMaxSpirit}`;
+        this.el('hud-poi-fill').style.width = `${Math.max(0, Math.min(100, (hud.playerPoise / Math.max(1, hud.playerMaxPoise)) * 100))}%`;
+        this.el('hud-rpg-xp-txt').textContent = `${hud.rpgXp} / ${hud.rpgXpNeeded} XP`;
+        this.el('hud-melee-hint').classList.toggle('hidden', !hud.meleeMode);
+      }
+    }
+
+    // Boss Bar / Invasion Banner / Lock-On Target
+    const bannerWrap = document.getElementById('hud-combat-banner-wrap');
+    const invEl = document.getElementById('hud-invasion-banner');
+    const bossEl = document.getElementById('hud-boss-bar');
+    const lockEl = document.getElementById('hud-lockon-bar');
+    if (bannerWrap && invEl && bossEl && lockEl) {
+      const hasInv = Boolean(hud.activeInvasionName);
+      const hasBoss = Boolean(hud.activeBossName);
+      const hasLock = Boolean(hud.lockedTargetName);
+      bannerWrap.classList.toggle('hidden', !hasInv && !hasBoss && !hasLock);
+      invEl.classList.toggle('hidden', !hasInv);
+      if (hasInv) {
+        invEl.textContent = `⚠ CITY INVASION: ${hud.activeInvasionName} · Wave ${hud.activeInvasionWave}/${hud.activeInvasionTotalWaves} · ${hud.activeInvasionKills} Repelled`;
+      }
+      bossEl.classList.toggle('hidden', !hasBoss);
+      if (hasBoss) {
+        this.el('hud-boss-name').textContent = hud.activeBossName ?? 'BOSS';
+        this.el('hud-boss-phase').textContent = `PHASE ${hud.activeBossPhase} / ${hud.activeBossMaxPhases}`;
+        this.el('hud-boss-fill').style.width = `${Math.max(0, Math.min(100, (hud.activeBossHp / Math.max(1, hud.activeBossMaxHp)) * 100))}%`;
+      }
+      lockEl.classList.toggle('hidden', !hasLock);
+      if (hasLock) {
+        lockEl.textContent = `🎯 LOCKED ON: ${hud.lockedTargetName} (${hud.lockedTargetHp}/${hud.lockedTargetMaxHp} HP)`;
+      }
+    }
+
+    // Anime Combo Gauge
+    const comboEl = document.getElementById('hud-combo-gauge');
+    if (comboEl) {
+      const showCombo = !hud.inCar && (hud.comboCount > 0 && hud.comboDisplayTimer > 0);
+      comboEl.classList.toggle('hidden', !showCombo);
+      if (showCombo) {
+        this.el('hud-combo-rank').textContent = hud.comboRank;
+        this.el('hud-combo-rank').dataset.rank = hud.comboRank;
+        this.el('hud-combo-count').textContent = `${hud.comboCount} HITS`;
+        this.el('hud-combo-move').textContent = hud.meleeLastMove;
+      }
+    }
+
+    // Training Arena Compact HUD Strip
+    const trStrip = document.getElementById('hud-training-strip');
+    if (trStrip) {
+      trStrip.classList.toggle('hidden', !hud.trainingActive);
+      if (hud.trainingActive) {
+        this.el('hud-training-name').textContent = hud.trainingPresetName ?? 'Sparring';
+        this.el('hud-training-stats').textContent = `Combo ${hud.trainingCombo} · ${Math.round(hud.trainingTotalDamage)} DMG`;
+      }
     }
 
     // Mission / Objective card
@@ -741,10 +843,13 @@ class BattleworldApp {
     const hintsEl = this.el('hud-hints');
     if (hud.inCar) {
       hintsEl.innerHTML =
-        '<span><kbd>WASD</kbd> Drive</span><span><kbd>E</kbd> Exit Car &amp; Weapons</span><span><kbd>SPACE</kbd> Drift</span><span><kbd>SHIFT</kbd> Nitro</span><span><kbd>L</kbd> Lights</span><span><kbd>H</kbd> Horn</span>';
+        '<span><kbd>WASD</kbd> Drive</span><span><kbd>E</kbd> Exit Car &amp; Combat</span><span><kbd>SPACE</kbd> Drift</span><span><kbd>SHIFT</kbd> Nitro</span><span><kbd>U</kbd> RPG Menu</span><span><kbd>M</kbd> Map</span>';
+    } else if (hud.meleeMode) {
+      hintsEl.innerHTML =
+        '<span><kbd>WASD</kbd> Move</span><span><kbd>LMB/F</kbd> Light Combo</span><span><kbd>K</kbd> Heavy</span><span><kbd>X</kbd> Anime Art</span><span><kbd>RMB</kbd> Parry/Guard</span><span><kbd>ALT</kbd> Dodge</span><span><kbd>T</kbd> Lock-On</span><span><kbd>U</kbd> RPG</span>';
     } else {
       hintsEl.innerHTML =
-        '<span><kbd>WASD</kbd> Walk</span><span><kbd>SPACE</kbd> Jump</span><span><kbd>1-7</kbd> Weapons</span><span><kbd>CLICK / F</kbd> Fire</span><span><kbd>R</kbd> Reload</span><span><kbd>E</kbd> Enter Car</span>';
+        '<span><kbd>WASD</kbd> Move</span><span><kbd>1-7</kbd> Weapons</span><span><kbd>RMB</kbd> Aim</span><span><kbd>LMB/F</kbd> Fire</span><span><kbd>T</kbd> Lock-On</span><span><kbd>V</kbd> Lock Mouse</span><span><kbd>U</kbd> RPG</span>';
     }
 
     // Speedometer & Tachometer (Desktop Dial + Mobile Compact Telemetry Bar)
@@ -1088,8 +1193,10 @@ class BattleworldApp {
       sub: string;
       x: number;
       z: number;
-      kind: 'event' | 'station' | 'landmark';
+      kind: 'event' | 'combat' | 'station' | 'landmark';
       locked?: boolean;
+      actionType?: 'shrine' | 'invasion' | 'arena';
+      blurb?: string;
     };
     let items: MapEntry[] = [];
 
@@ -1103,7 +1210,40 @@ class BattleworldApp {
         z: m.startZ,
         kind: 'event',
         locked: m.locked,
+        blurb: m.blurb,
       }));
+    } else if (this.mapTab === 'combat') {
+      const shrines = this.game.getShrineCatalog().map((sh) => ({
+        id: sh.id,
+        title: sh.name,
+        sub: `SAFE RESTING SANCTUARY · ${sh.district}`,
+        x: sh.x,
+        z: sh.z,
+        kind: 'combat' as const,
+        actionType: 'shrine' as const,
+        blurb: sh.description,
+      }));
+      const invasions = this.game.getInvasionZoneCatalog().map((iz) => ({
+        id: iz.id,
+        title: iz.name,
+        sub: `RIFT INVASION (${iz.waves} WAVES) · ${iz.district}`,
+        x: iz.x,
+        z: iz.z,
+        kind: 'combat' as const,
+        actionType: 'invasion' as const,
+        blurb: iz.desc,
+      }));
+      const arenaEntry: MapEntry = {
+        id: 'training_arena_solara',
+        title: 'Solara Combat Training Arena',
+        sub: 'SPARRING · DUMMY · TARGET GALLERY · AURORA BLVD',
+        x: 116,
+        z: -60,
+        kind: 'combat',
+        actionType: 'arena',
+        blurb: 'Teleport directly to the Combat Training Arena to spar, practice anime melee combos, and test every weapon & supernatural monster.',
+      };
+      items = [arenaEntry, ...shrines, ...invasions];
     } else if (this.mapTab === 'stations') {
       items = SERVICE_STATIONS.map((s) => ({
         id: s.id,
@@ -1155,10 +1295,13 @@ class BattleworldApp {
       const evDef = isEvent ? this.game.getMissionCatalog().find((m) => m.id === selected.id) : undefined;
       detailEl.innerHTML = `
         <div style="font-weight:800;font-size:14px;">${selected.title}</div>
-        <div class="mi-sub">${evDef ? evDef.blurb : selected.sub}</div>
+        <div class="mi-sub">${evDef ? evDef.blurb : selected.blurb ?? selected.sub}</div>
         <div class="wm-actions">
           <button id="wm-btn-route" class="bw-btn primary">Set GPS Route</button>
           ${isStation ? `<button id="wm-btn-travel" class="bw-btn amber">Fast Travel</button>` : ''}
+          ${selected.actionType === 'shrine' ? `<button id="wm-btn-rest-shrine" class="bw-btn amber">Rest at Shrine</button>` : ''}
+          ${selected.actionType === 'invasion' ? `<button id="wm-btn-trigger-inv" class="bw-btn crimson">Repel Invasion</button>` : ''}
+          ${selected.actionType === 'arena' ? `<button id="wm-btn-go-arena" class="bw-btn amber">Enter Arena</button>` : ''}
           ${isEvent && evDef && !evDef.locked ? `<button id="wm-btn-launch" class="bw-btn amber">Start Event</button>` : ''}
           ${isEvent && evDef && evDef.locked ? `<button class="bw-btn" disabled>Requires LV ${evDef.unlockLevel}</button>` : ''}
         </div>
@@ -1169,6 +1312,18 @@ class BattleworldApp {
       this.el('wm-btn-travel')?.addEventListener('click', () => {
         this.el('result-overlay').classList.add('hidden');
         this.game.fastTravelToStation(selected.id);
+      });
+      this.el('wm-btn-rest-shrine')?.addEventListener('click', () => {
+        this.el('result-overlay').classList.add('hidden');
+        this.game.restAtShrineById(selected.id);
+      });
+      this.el('wm-btn-trigger-inv')?.addEventListener('click', () => {
+        this.el('result-overlay').classList.add('hidden');
+        this.game.triggerCityInvasionZone(selected.id);
+      });
+      this.el('wm-btn-go-arena')?.addEventListener('click', () => {
+        this.el('result-overlay').classList.add('hidden');
+        this.game.startTrainingArenaSession('sparring_easy', true);
       });
       this.el('wm-btn-launch')?.addEventListener('click', () => {
         this.el('result-overlay').classList.add('hidden');
@@ -1256,6 +1411,369 @@ class BattleworldApp {
         </div>
       `;
     }).join('');
+  }
+
+    // ==================== ANIME ACTION RPG & COMBAT HUB (5 TABS) ====================
+  private renderProgression(): void {
+    if (!this.game) return;
+    this.currentSave = this.game.getSaveData();
+    const rpg = this.game.getRPGProgress();
+    const stats = this.game.getDerivedCombatStats();
+    const save = this.currentSave;
+    const meta = this.game.getRPGMetadata();
+    const xpNeed = Math.round(120 + (rpg.level - 1) * 95 + Math.pow(Math.max(0, rpg.level - 1), 1.55) * 38);
+
+    this.el('prog-header-strip').innerHTML = `
+      <div class="summary-stat"><span class="lbl">RPG Level &amp; XP</span><span class="val">LV ${rpg.level} · ${rpg.xp}/${xpNeed} XP</span></div>
+      <div class="summary-stat"><span class="lbl">Unspent Points</span><span class="val" style="color:#38bdf8;">${rpg.unspentAttributePoints} Attr · ${rpg.unspentSkillPoints} Skill</span></div>
+      <div class="summary-stat"><span class="lbl">Currency &amp; Cores</span><span class="val" style="color:#fbbf24;">${formatCredits(save.credits)} · ◆ ${rpg.monsterCores} Cores</span></div>
+      <div class="summary-stat"><span class="lbl">Defeated &amp; Bosses</span><span class="val">${rpg.totalEnemiesDefeated} Monsters · ${rpg.totalBossesDefeated} Bosses</span></div>
+    `;
+
+    const body = this.el('progression-body');
+    body.innerHTML = '';
+
+    if (this.progTab === 'stats') {
+      const attrRows = meta.attributeKeys.map((k) => {
+        const m = meta.attributeMeta[k];
+        const val = rpg.attributes[k];
+        const canAdd = rpg.unspentAttributePoints > 0 && val < 60;
+        return `
+          <div class="rpg-attr-row">
+            <div>
+              <div class="rpg-attr-name">${m.label} <span style="color:${hexToCss(m.colorHex)};font-weight:800;">${val}</span></div>
+              <div class="rpg-attr-desc">${m.desc}</div>
+              <div class="rpg-attr-per">${m.perPoint}</div>
+            </div>
+            <button class="bw-btn ${canAdd ? 'primary' : ''}" data-alloc-attr="${k}" ${canAdd ? '' : 'disabled'}>+1</button>
+          </div>
+        `;
+      }).join('');
+
+      const derivedTiles: [string, string][] = [
+        ['Max Health', `${stats.maxHp} HP`],
+        ['Max Stamina', `${stats.maxStamina}`],
+        ['Max Spirit', `${stats.maxSpirit}`],
+        ['Melee Power', `${stats.meleePower}`],
+        ['Ranged Power', `${stats.rangedPower}`],
+        ['Anime Skill Power', `${stats.skillPower}`],
+        ['Critical Chance', `${Math.round(stats.critChance * 100)}% (×${stats.critMult.toFixed(2)})`],
+        ['Defense & Poise', `${stats.defense} DEF · ${stats.guardPoise} POI`],
+        ['Attack Speed', `${Math.round(stats.attackSpeedMult * 100)}%`],
+        ['Dodge i-Frames', `${Math.round(stats.dodgeIFramesSec * 1000)} ms`],
+        ['Spirit Regen', `${stats.spiritRegen.toFixed(1)} /s`],
+        ['Special Traits', [
+          stats.hasSeismicUppercut ? 'Seismic' : null,
+          stats.hasPerfectCounter ? 'Counter' : null,
+          stats.hasDragonFist ? 'DragonFist' : null,
+          stats.hasBladeTempest ? 'Tempest' : null,
+          stats.hasArcaneNova ? 'Nova' : null,
+          stats.hasAscendedForm ? 'Ascended' : null,
+        ].filter(Boolean).join(' · ') || 'Base Martial Arts'],
+      ];
+
+      body.innerHTML = `
+        <div class="prog-two-col">
+          <div class="prog-box">
+            <div class="section-title-row">
+              <h3>Core Attributes (Elden Ring Style)</h3>
+              <span class="lvl-badge sm">${rpg.unspentAttributePoints} Points Available</span>
+            </div>
+            <div class="rpg-attr-list">${attrRows}</div>
+          </div>
+          <div class="prog-box">
+            <div class="section-title-row">
+              <h3>Derived Combat Stats</h3>
+              <span class="lvl-badge sm">LIVE</span>
+            </div>
+            <div class="derived-grid">
+              ${derivedTiles.map(([lbl, val]) => `<div class="derived-tile"><span>${lbl}</span><b>${val}</b></div>`).join('')}
+            </div>
+          </div>
+        </div>
+      `;
+      body.querySelectorAll<HTMLButtonElement>('[data-alloc-attr]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const key = b.dataset.allocAttr as 'vitality' | 'stamina' | 'strength' | 'agility' | 'focus' | 'spirit';
+          const res = this.game.allocateRPGAttribute(key);
+          if (!res.ok && res.reason) this.showToast(res.reason, 'warn');
+          else this.renderProgression();
+        });
+      });
+    } else if (this.progTab === 'skills') {
+      const branches: ('brawler' | 'blade' | 'marksman' | 'supernatural')[] = ['brawler', 'blade', 'marksman', 'supernatural'];
+      const allNodes = this.game.getSkillTreeCatalog();
+      body.innerHTML = `
+        <div class="section-title-row" style="margin-bottom:10px;">
+          <h3>4-Branch Interactive Skill Tree</h3>
+          <span class="lvl-badge sm">${rpg.unspentSkillPoints} Skill Point(s) Available</span>
+        </div>
+        <div class="skill-branches-grid">
+          ${branches.map((br) => {
+            const bm = meta.skillBranchMeta[br];
+            const nodes = allNodes.filter((n) => n.branch === br);
+            return `
+              <div class="skill-branch-card" style="border-top:3px solid ${bm.accentCss};">
+                <div class="sb-head">
+                  <strong>${bm.name}</strong>
+                  <small>${bm.subtitle}</small>
+                </div>
+                <div class="sb-nodes">
+                  ${nodes.map((n) => {
+                    const unlocked = rpg.unlockedSkills.includes(n.id);
+                    const prereqOk = !n.prereqId || rpg.unlockedSkills.includes(n.prereqId);
+                    const lvlOk = rpg.level >= n.requiredLevel;
+                    const ptsOk = rpg.unspentSkillPoints >= n.costPoints;
+                    const canUnlock = !unlocked && prereqOk && lvlOk && ptsOk;
+                    return `
+                      <div class="skill-node ${unlocked ? 'unlocked' : canUnlock ? 'available' : 'locked'}">
+                        <div class="sn-ico">${n.icon}</div>
+                        <div class="sn-info">
+                          <div class="sn-name">T${n.tier} · ${n.name}</div>
+                          <div class="sn-desc">${n.description}</div>
+                          <div class="sn-req">${unlocked ? 'UNLOCKED' : `LV ${n.requiredLevel} · ${n.costPoints} SP${!prereqOk ? ' · Needs Prereq' : ''}`}</div>
+                        </div>
+                        <button class="bw-btn ${canUnlock ? 'primary' : ''}" data-unlock-skill="${n.id}" ${canUnlock ? '' : 'disabled'}>
+                          ${unlocked ? '✓' : 'Unlock'}
+                        </button>
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+      body.querySelectorAll<HTMLButtonElement>('[data-unlock-skill]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const id = b.dataset.unlockSkill as import('./rpg/progression').SkillNodeId;
+          const res = this.game.unlockRPGSkill(id);
+          if (!res.ok && res.reason) this.showToast(res.reason, 'warn');
+          else {
+            this.showToast('Skill unlocked! Combat stats updated.', 'success');
+            this.renderProgression();
+          }
+        });
+      });
+    } else if (this.progTab === 'equipment') {
+      const weapons = this.game.getMeleeWeaponCatalog();
+      const skins = this.game.getAuraSkinCatalog();
+      const relics = this.game.getRelicCatalog();
+      body.innerHTML = `
+        <div class="prog-box" style="margin-bottom:14px;">
+          <h3 style="margin-bottom:8px;">Melee Weapons &amp; Hand-to-Hand Gear (8 Arsenal)</h3>
+          <div class="rpg-card-grid">
+            ${weapons.map((w) => {
+              const owned = rpg.ownedMeleeWeapons.includes(w.id);
+              const equipped = rpg.equippedMeleeWeapon === w.id;
+              const rank = rpg.meleeWeaponRanks[w.id] ?? 1;
+              const rar = meta.rarityMeta[w.rarity];
+              const canBuy = owned || (rpg.level >= w.unlockLevel && save.credits >= w.costCredits && rpg.monsterCores >= w.costCores);
+              const canUpg = owned && rank < 5 && save.credits >= 450 * rank && rpg.monsterCores >= rank;
+              return `
+                <div class="rpg-gear-card ${equipped ? 'equipped' : ''}" style="border-left:3px solid ${rar.textColor};">
+                  <div class="rgc-top">
+                    <strong>${w.name} ${owned ? `<span style="color:#38bdf8;">+${rank}</span>` : ''}</strong>
+                    <span style="color:${rar.textColor};font-size:10px;font-weight:800;">${rar.label.toUpperCase()}</span>
+                  </div>
+                  <div class="rgc-sub">${w.styleLabel} · ${w.baseDamage} DMG · ${w.reach}m Reach</div>
+                  <div class="rgc-desc">${w.description}</div>
+                  <div class="rgc-actions">
+                    <button class="bw-btn ${equipped ? '' : canBuy ? 'primary' : ''}" data-equip-melee="${w.id}" ${equipped || !canBuy ? 'disabled' : ''}>
+                      ${equipped ? 'Equipped' : owned ? 'Equip' : `Buy ₵${w.costCredits} · ◆${w.costCores}`}
+                    </button>
+                    ${owned && rank < 5 ? `<button class="bw-btn amber" data-upg-melee="${w.id}" ${canUpg ? '' : 'disabled'}">Upgrade +${rank + 1} (₵${450 * rank})</button>` : ''}
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+
+        <div class="prog-two-col">
+          <div class="prog-box">
+            <h3 style="margin-bottom:8px;">Anime Character Skins &amp; Auras (6 Skins)</h3>
+            <div class="rpg-card-list">
+              ${skins.map((sk) => {
+                const owned = rpg.ownedSkins.includes(sk.id);
+                const eq = rpg.equippedSkinId === sk.id;
+                const canBuy = owned || (rpg.level >= sk.unlockLevel && save.credits >= sk.costCredits && rpg.monsterCores >= sk.costCores);
+                return `
+                  <div class="rpg-gear-card ${eq ? 'equipped' : ''}" style="border-left:3px solid ${hexToCss(sk.auraHex)};">
+                    <div class="rgc-top"><strong>${sk.name}</strong><span style="font-size:10px;color:${hexToCss(sk.auraHex)};">${sk.title}</span></div>
+                    <div class="rgc-desc">${sk.description} (+${Math.round(sk.bonusMeleePct * 100)}% Melee · +${Math.round(sk.bonusSpiritPct * 100)}% Spirit)</div>
+                    <div class="rgc-actions">
+                      <button class="bw-btn ${eq ? '' : canBuy ? 'primary' : ''}" data-equip-skin="${sk.id}" ${eq || !canBuy ? 'disabled' : ''}>
+                        ${eq ? 'Active Aura' : owned ? 'Equip Skin' : `LV ${sk.unlockLevel} · ₵${sk.costCredits} · ◆${sk.costCores}`}
+                      </button>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+          <div class="prog-box">
+            <h3 style="margin-bottom:8px;">Combat Relics &amp; Loot Drops (${rpg.equippedRelicIds.length}/3 Equipped)</h3>
+            <div class="rpg-card-list">
+              ${relics.map((rel) => {
+                const owned = rpg.ownedRelics.includes(rel.id);
+                const eq = rpg.equippedRelicIds.includes(rel.id);
+                const rar = meta.rarityMeta[rel.rarity];
+                return `
+                  <div class="rpg-gear-card ${eq ? 'equipped' : ''}" style="border-left:3px solid ${rar.textColor};opacity:${owned ? 1 : 0.55};">
+                    <div class="rgc-top"><strong>${rel.name}</strong><span style="color:${rar.textColor};font-size:10px;">${rar.label.toUpperCase()}</span></div>
+                    <div class="rgc-desc">${rel.description}</div>
+                    <div class="rgc-actions">
+                      <button class="bw-btn ${owned && !eq ? 'primary' : ''}" data-toggle-relic="${rel.id}" ${owned ? '' : 'disabled'}>
+                        ${!owned ? 'Defeat Monsters to Loot' : eq ? 'Unequip' : 'Equip Relic'}
+                      </button>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        </div>
+      `;
+      body.querySelectorAll<HTMLButtonElement>('[data-equip-melee]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const res = this.game.purchaseOrEquipMeleeWeapon(b.dataset.equipMelee as import('./rpg/meleeEquipment').MeleeWeaponId);
+          if (!res.ok && res.reason) this.showToast(res.reason, 'warn');
+          this.renderProgression();
+        });
+      });
+      body.querySelectorAll<HTMLButtonElement>('[data-upg-melee]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const res = this.game.upgradeMeleeWeapon(b.dataset.upgMelee as import('./rpg/meleeEquipment').MeleeWeaponId);
+          if (!res.ok && res.reason) this.showToast(res.reason, 'warn');
+          this.renderProgression();
+        });
+      });
+      body.querySelectorAll<HTMLButtonElement>('[data-equip-skin]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const res = this.game.purchaseOrEquipAuraSkin(b.dataset.equipSkin || '');
+          if (!res.ok && res.reason) this.showToast(res.reason, 'warn');
+          this.renderProgression();
+        });
+      });
+      body.querySelectorAll<HTMLButtonElement>('[data-toggle-relic]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const res = this.game.toggleCombatRelic(b.dataset.toggleRelic || '');
+          if (!res.ok && res.reason) this.showToast(res.reason, 'warn');
+          this.renderProgression();
+        });
+      });
+    } else if (this.progTab === 'journal') {
+      const monsters = this.game.getMonsterCatalog();
+      const shrines = this.game.getShrineCatalog();
+      const invasions = this.game.getInvasionZoneCatalog();
+      body.innerHTML = `
+        <div class="prog-box" style="margin-bottom:14px;">
+          <h3 style="margin-bottom:8px;">Monster Journal (8 Original Families &amp; Supernatural Abilities)</h3>
+          <div class="rpg-card-grid">
+            ${monsters.map((m) => {
+              const j = rpg.monsterJournal[m.id] ?? { discovered: false, kills: 0, bossDefeats: 0, lastSeenAt: null };
+              return `
+                <div class="rpg-gear-card" style="border-left:3px solid ${hexToCss(m.auraColor)};">
+                  <div class="rgc-top">
+                    <strong>${m.name}</strong>
+                    <span style="font-size:10px;color:${j.discovered ? '#4ade80' : '#94a3b8'};">${j.discovered ? `KILLS ${j.kills}${j.bossDefeats ? ` · BOSS ${j.bossDefeats}` : ''}` : 'UNDISCOVERED'}</span>
+                  </div>
+                  <div class="rgc-sub">${m.title} · ${m.elementalTheme.toUpperCase()} · ${m.bossPhases} Boss Phases</div>
+                  <div class="rgc-desc">${m.lore}</div>
+                  <div class="rgc-sub" style="margin-top:4px;color:#c4b5fd;">Abilities: ${m.abilities.map((a) => a.name).join(' · ')}</div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+        <div class="prog-two-col">
+          <div class="prog-box">
+            <h3 style="margin-bottom:8px;">Safe Resting Shrines (${rpg.discoveredShrines.length}/4)</h3>
+            <div class="rpg-card-list">
+              ${shrines.map((s) => `
+                <div class="rpg-gear-card" style="border-left:3px solid ${hexToCss(s.colorHex)};">
+                  <div class="rgc-top"><strong>✦ ${s.name}</strong><span style="font-size:10px;color:#67e8f9;">${s.district}</span></div>
+                  <div class="rgc-desc">${s.description}</div>
+                  <div class="rgc-actions"><button class="bw-btn primary" data-rest-shrine="${s.id}">Travel &amp; Rest Here</button></div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+          <div class="prog-box">
+            <h3 style="margin-bottom:8px;">Dynamic City Invasion Zones (5 Zones)</h3>
+            <div class="rpg-card-list">
+              ${invasions.map((z) => `
+                <div class="rpg-gear-card" style="border-left:3px solid #f43f5e;">
+                  <div class="rgc-top"><strong>⚠ ${z.name}</strong><span style="font-size:10px;color:#fda4af;">${z.tier.toUpperCase()} · ${z.waves} Waves</span></div>
+                  <div class="rgc-desc">${z.desc} (+${z.rewardXp} XP · +₵${z.rewardCredits})</div>
+                  <div class="rgc-actions"><button class="bw-btn amber" data-start-inv="${z.id}">Trigger Invasion &amp; GPS</button></div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        </div>
+      `;
+      body.querySelectorAll<HTMLButtonElement>('[data-rest-shrine]').forEach((b) => {
+        b.addEventListener('click', () => {
+          this.el('result-overlay').classList.add('hidden');
+          this.game.restAtShrineById(b.dataset.restShrine || '');
+        });
+      });
+      body.querySelectorAll<HTMLButtonElement>('[data-start-inv]').forEach((b) => {
+        b.addEventListener('click', () => {
+          this.el('result-overlay').classList.add('hidden');
+          this.game.triggerCityInvasionZone(b.dataset.startInv || '');
+        });
+      });
+    } else if (this.progTab === 'arena') {
+      const presets = this.game.getTrainingOpponentPresets();
+      const tr = this.game.trainingArena.stats;
+      body.innerHTML = `
+        <div class="prog-box">
+          <div class="section-title-row" style="margin-bottom:10px;">
+            <h3>Solara Combat Training Arena (6 Opponent Modes)</h3>
+            ${tr.active ? '<button id="prog-btn-stop-tr" class="bw-btn amber">Stop Active Sparring</button>' : '<button id="prog-btn-melee-now" class="bw-btn primary">Exit Car &amp; Equip Melee</button>'}
+          </div>
+          <div class="rpg-card-grid">
+            ${presets.map((p) => `
+              <div class="rpg-gear-card ${tr.active && tr.presetId === p.id ? 'equipped' : ''}" style="border-left:3px solid #f59e0b;">
+                <div class="rgc-top"><strong>⚔ ${p.name}</strong><span style="font-size:10px;color:#fde68a;">${p.tier.toUpperCase()}</span></div>
+                <div class="rgc-sub">${p.subtitle}</div>
+                <div class="rgc-desc">${p.desc}</div>
+                <div class="rgc-actions">
+                  <button class="bw-btn primary" data-train-mode="${p.id}">Spar in Arena</button>
+                  <button class="bw-btn" data-train-here="${p.id}">Spawn Here</button>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+          <div class="arena-controls-cheatsheet">
+            <strong>Controls:</strong> <kbd>1</kbd> Melee / Fists · <kbd>LMB/F</kbd> 3-Hit Combo · <kbd>Shift+LMB / K</kbd> Heavy Finisher · <kbd>X / Q</kbd> Supernatural Anime Art · <kbd>RMB / B</kbd> Guard &amp; Perfect Parry · <kbd>Alt / Ctrl</kbd> Phantom Dodge Dash · <kbd>T / Tab</kbd> Lock-On · <kbd>2-7</kbd> Ranged Weapons · <kbd>V</kbd> Pointer Lock
+          </div>
+        </div>
+      `;
+      body.querySelectorAll<HTMLButtonElement>('[data-train-mode]').forEach((b) => {
+        b.addEventListener('click', () => {
+          this.el('result-overlay').classList.add('hidden');
+          this.game.startTrainingArenaSession(b.dataset.trainMode || 'static_dummy', true);
+        });
+      });
+      body.querySelectorAll<HTMLButtonElement>('[data-train-here]').forEach((b) => {
+        b.addEventListener('click', () => {
+          this.el('result-overlay').classList.add('hidden');
+          this.game.startTrainingArenaSession(b.dataset.trainHere || 'static_dummy', false);
+        });
+      });
+      this.el('prog-btn-stop-tr')?.addEventListener('click', () => {
+        this.game.stopTrainingArenaSession();
+        this.renderProgression();
+      });
+      this.el('prog-btn-melee-now')?.addEventListener('click', () => {
+        this.game.switchToMeleeCombat();
+      });
+    }
   }
 
   // ==================== SETTINGS ====================
@@ -1555,6 +2073,17 @@ class BattleworldApp {
             <button id="set-simplehud" class="seg-btn ${s.simplifiedHud ? 'active' : ''}" style="margin-left:8px;">${s.simplifiedHud ? 'MINIMAL HUD' : 'FULL HUD'}</button>
           </div>
         </div>
+        <div class="setting-row">
+          <div class="setting-label">
+            <span class="setting-name">Camera Y-Axis &amp; Aim Assist (Controls Fix)</span>
+            <span class="setting-desc">Optional Invert Y-Axis, forgiving combat aim magnetism &amp; smooth desktop Pointer Lock [V]</span>
+          </div>
+          <div class="setting-control">
+            <button id="set-inverty" class="seg-btn ${s.invertY ? 'active' : ''}">${s.invertY ? 'INVERT Y: ON' : 'INVERT Y: OFF'}</button>
+            <button id="set-aimassist" class="seg-btn ${s.combatAimAssist ? 'active' : ''}" style="margin-left:6px;">${s.combatAimAssist ? 'AIM ASSIST: ON' : 'AIM ASSIST: OFF'}</button>
+            <button id="set-pointerlock" class="seg-btn ${s.pointerLockAim ? 'active' : ''}" style="margin-left:6px;">${s.pointerLockAim ? 'POINTER LOCK: ON' : 'POINTER LOCK: OFF'}</button>
+          </div>
+        </div>
       `;
 
       body.querySelectorAll<HTMLButtonElement>('[data-tctrl]').forEach((b) => {
@@ -1613,6 +2142,63 @@ class BattleworldApp {
       this.el('set-simplehud').addEventListener('click', () => {
         update({ simplifiedHud: !s.simplifiedHud });
         this.renderSettings();
+      });
+      this.el('set-inverty')?.addEventListener('click', () => {
+        update({ invertY: !s.invertY });
+        this.renderSettings();
+      });
+      this.el('set-aimassist')?.addEventListener('click', () => {
+        update({ combatAimAssist: !s.combatAimAssist });
+        this.renderSettings();
+      });
+      this.el('set-pointerlock')?.addEventListener('click', () => {
+        update({ pointerLockAim: !s.pointerLockAim });
+        this.renderSettings();
+      });
+    } else if (this.settingsTab === 'animevfx') {
+      const toggles: { key: keyof GameSettings; name: string; desc: string }[] = [
+        { key: 'animeVfxEnabled', name: 'Master Anime Impact VFX', desc: 'Master toggle for stylized anime combat bursts & manga impact feedback' },
+        { key: 'impactSparksEnabled', name: 'Anime Impact Sparks', desc: 'Pooled luminous octahedral spark bursts on melee & ranged hits' },
+        { key: 'impactRingsEnabled', name: 'Anime Shockwave Rings', desc: 'Expanding anime concentric rings on parries, finishers & skills' },
+        { key: 'weaponTrailsEnabled', name: 'Weapon & Fist Trails', desc: 'Luminous crescent slash arcs & martial aura streaks' },
+        { key: 'freezeFramesEnabled', name: 'Hit-Stop Freeze Frames', desc: 'Brief rate-limited anime impact pause on heavy hits & parries' },
+        { key: 'silhouetteFlashEnabled', name: 'Silhouette Impact Flash', desc: 'High-contrast comic hit accent overlay on critical impacts' },
+        { key: 'colorInvertFlashEnabled', name: 'Color Inversion Flash (Toggleable)', desc: 'Brief manga negative-flash accent — turn off for visual comfort' },
+        { key: 'mangaSpeedLinesEnabled', name: 'Manga Radial Speed Lines', desc: 'Subtle radial action lines during finishers, parries & crits' },
+        { key: 'cameraPunchInEnabled', name: 'Anime Camera Punch-In', desc: 'Dynamic impact zoom pulse (automatically damped by Reduced Motion)' },
+        { key: 'mangaImpactTextEnabled', name: 'Manga Impact Callout Text', desc: 'Stylized PARRY! / BREAK! / CRITICAL! impact badges' },
+        { key: 'reducedMotion', name: 'Reduced Motion (Accessibility)', desc: 'Disables camera punch-in, screen shake & shortens freeze frames' },
+        { key: 'reducedFlashing', name: 'Reduced Flashing (Accessibility)', desc: 'Disables color inversion & high-intensity flash overlays' },
+      ];
+      body.innerHTML = `
+        <div class="setting-row" style="background:rgba(0,229,255,0.08);border-radius:10px;padding:10px 12px;margin-bottom:10px;">
+          <div class="setting-label">
+            <span class="setting-name">Non-Graphic Anime Combat &amp; Comfort Accessibility</span>
+            <span class="setting-desc">Customize every layer of Anime VFX or enable Reduced Motion / Reduced Flashing for comfortable play.</span>
+          </div>
+        </div>
+        ${toggles.map((t) => {
+          const on = Boolean(s[t.key]);
+          return `
+            <div class="setting-row">
+              <div class="setting-label">
+                <span class="setting-name">${t.name}</span>
+                <span class="setting-desc">${t.desc}</span>
+              </div>
+              <div class="setting-control">
+                <button class="seg-btn ${on ? 'active' : ''}" data-avfx="${t.key}">${on ? 'ON' : 'OFF'}</button>
+              </div>
+            </div>
+          `;
+        }).join('')}
+      `;
+      body.querySelectorAll<HTMLButtonElement>('[data-avfx]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const key = b.dataset.avfx as keyof GameSettings;
+          const cur = Boolean(this.game.getSettings()[key]);
+          update({ [key]: !cur } as Partial<GameSettings>);
+          this.renderSettings();
+        });
       });
     } else if (this.settingsTab === 'world') {
       body.innerHTML = `

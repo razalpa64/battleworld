@@ -53,12 +53,25 @@ export interface LoadedAssets {
     fadeswatSuv: THREE.Group | null;
     chevyVan: THREE.Group | null;
     pickupTruck: THREE.Group | null;
+    luxurySuv: THREE.Group | null;
+    deliveryVan: THREE.Group | null;
   };
   characters: {
     soldier: AnimatedGLTF | null;
     xbot: AnimatedGLTF | null;
     horse: AnimatedGLTF | null;
     stork: AnimatedGLTF | null;
+    samuraiFighter: AnimatedGLTF | null;
+    animeHero: AnimatedGLTF | null;
+    tacticalFighter: AnimatedGLTF | null;
+    automatonSparring: AnimatedGLTF | null;
+    citizenBusinessman: THREE.Group | null;
+    citizenHoodie: THREE.Group | null;
+    citizenBeach: THREE.Group | null;
+    citizenAdventurer: THREE.Group | null;
+    guardianKnight: THREE.Group | null;
+    phantomSpirit: THREE.Group | null;
+    automatonSentinel: THREE.Group | null;
   };
   trees: {
     londonPlane: THREE.Group | null;
@@ -378,6 +391,8 @@ const VEHICLE_URLS: Record<keyof LoadedAssets['vehicles'], string> = {
   fadeswatSuv: '/assets/vehicles/fadeswat_suv.glb',
   chevyVan: '/assets/vehicles/chevrolet_express_van.glb',
   pickupTruck: '/assets/vehicles/american_pickup_truck.glb',
+  luxurySuv: '/assets/vehicles/luxury_suv.glb',
+  deliveryVan: '/assets/vehicles/delivery_van.glb',
 };
 
 export async function ensureHDRI(
@@ -404,7 +419,7 @@ export async function preloadAllAssets(
   onProgress?: (pct: number, label: string) => void
 ): Promise<LoadedAssets> {
   let done = 0;
-  const totalSteps = 31;
+  const totalSteps = 44;
   const step = (label: string) => {
     done++;
     onProgress?.(Math.min(100, Math.round((done / totalSteps) * 100)), label);
@@ -571,20 +586,34 @@ export async function preloadAllAssets(
     }),
   ]);
 
-  // Characters & wildlife loaded in parallel
+  // Characters & wildlife loaded in parallel (real CC0 animated character packs + modular citizens!)
   const charactersPromise = Promise.all([
-    loadAnimatedGLTF('/assets/characters/Soldier.glb').then((m) => {
-      step('Player & Soldier NPC ready');
+    loadAnimatedGLTF('/assets/characters/samurai_fighter.glb').then((m) => {
+      step('Samurai Fighter rig ready');
       return m;
     }),
-    loadAnimatedGLTF('/assets/characters/Xbot.glb').then((m) => {
-      step('Civilian NPC ready');
+    loadAnimatedGLTF('/assets/characters/anime_hero.glb').then((m) => {
+      step('Anime Hero rig ready');
       return m;
     }),
-    loadAnimatedGLTF('/assets/characters/Horse.glb').then((m) => {
-      step('Wildlife ready');
+    loadAnimatedGLTF('/assets/characters/tactical_fighter.glb').then((m) => {
+      step('Tactical Fighter rig ready');
       return m;
     }),
+    loadAnimatedGLTF('/assets/characters/automaton_sparring.glb').then((m) => {
+      step('Sparring Automaton rig ready');
+      return m;
+    }),
+    loadGLTF('/assets/characters/citizen_businessman.glb'),
+    loadGLTF('/assets/characters/citizen_hoodie.glb'),
+    loadGLTF('/assets/characters/citizen_beach.glb'),
+    loadGLTF('/assets/characters/citizen_adventurer.glb'),
+    loadGLTF('/assets/characters/guardian_knight.glb'),
+    loadGLTF('/assets/characters/phantom_spirit.glb'),
+    loadGLTF('/assets/characters/automaton_sentinel.glb'),
+    loadAnimatedGLTF('/assets/characters/Soldier.glb'),
+    loadAnimatedGLTF('/assets/characters/Xbot.glb'),
+    loadAnimatedGLTF('/assets/characters/Horse.glb'),
     loadAnimatedGLTF('/assets/characters/Stork.glb'),
   ]);
 
@@ -663,7 +692,23 @@ export async function preloadAllAssets(
       pineAlpha,
     ],
     [ferrari, bmwM4, fordFocus],
-    [soldier, xbot, horse, stork],
+    [
+      samuraiFighter,
+      animeHero,
+      tacticalFighter,
+      automatonSparring,
+      citizenBusinessman,
+      citizenHoodie,
+      citizenBeach,
+      citizenAdventurer,
+      guardianKnight,
+      phantomSpirit,
+      automatonSentinel,
+      soldier,
+      xbot,
+      horse,
+      stork,
+    ],
     [
       londonPlane,
       montereyPine,
@@ -694,6 +739,8 @@ export async function preloadAllAssets(
   const fadeswatSuv: THREE.Group | null = null;
   const chevyVan: THREE.Group | null = null;
   const pickupTruck: THREE.Group | null = null;
+  const luxurySuv: THREE.Group | null = null;
+  const deliveryVan: THREE.Group | null = null;
   const barrier02: THREE.Group | null = null;
   const barrel: THREE.Group | null = null;
   const wetFloorSign: THREE.Group | null = null;
@@ -731,12 +778,25 @@ export async function preloadAllAssets(
       fadeswatSuv,
       chevyVan,
       pickupTruck,
+      luxurySuv,
+      deliveryVan,
     },
     characters: {
       soldier,
       xbot,
       horse,
       stork,
+      samuraiFighter,
+      animeHero,
+      tacticalFighter,
+      automatonSparring,
+      citizenBusinessman,
+      citizenHoodie,
+      citizenBeach,
+      citizenAdventurer,
+      guardianKnight,
+      phantomSpirit,
+      automatonSentinel,
     },
     trees: {
       londonPlane,

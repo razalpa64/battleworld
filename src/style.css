@@ -2674,6 +2674,9 @@ body.layout-lefty .touch-zone-pedals {
 .dot.event { background: #facc15; }
 .dot.service { background: #22d3ee; border-radius: 2px; }
 .dot.landmark { background: #34d399; }
+.dot.shrine { background: #00e5ff; box-shadow: 0 0 6px #00e5ff; }
+.dot.invasion { background: #f43f5e; box-shadow: 0 0 6px #f43f5e; }
+.dot.arena { background: #f59e0b; border-radius: 2px; }
 .dot.bridge { background: #38bdf8; width: 14px; height: 4px; border-radius: 2px; }
 
 .worldmap-sidebar {
@@ -4120,5 +4123,566 @@ body.is-touch .wslot-btn small {
   }
   body.is-touch .hud.on-foot-mode .hud-mission-card {
     display: none;
+  }
+}
+
+/* ============================================================================
+   ANIME ACTION RPG, COMBAT HUD, BOSS BAR, INVASION & PROGRESSION HUB STYLES
+   ============================================================================ */
+.menu-tile.accent-rpg {
+  border-color: rgba(0, 229, 255, 0.42);
+  background: linear-gradient(145deg, rgba(14, 32, 58, 0.92), rgba(22, 16, 46, 0.92));
+}
+
+.menu-tile.accent-rpg:hover {
+  border-color: rgba(56, 189, 248, 0.85);
+  box-shadow: 0 10px 30px rgba(0, 229, 255, 0.2);
+}
+
+.hud-chip.accent-rpg {
+  border-color: rgba(56, 189, 248, 0.55);
+  background: linear-gradient(135deg, rgba(14, 116, 144, 0.45), rgba(126, 34, 206, 0.42));
+  position: relative;
+}
+
+.rpg-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #facc15;
+  box-shadow: 0 0 8px #facc15;
+  display: inline-block;
+  margin-left: 3px;
+}
+
+/* Anime Action RPG Vitals Panel */
+.hud-rpg-vitals {
+  position: absolute;
+  top: 72px;
+  left: 16px;
+  width: 268px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  pointer-events: auto;
+  z-index: 22;
+}
+
+.rpg-vitals-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+
+.rpg-weapon-tag {
+  font-size: 11px;
+  font-weight: 700;
+  color: #e2e8f0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 1;
+}
+
+.rpg-cores-tag {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 800;
+  color: #c084fc;
+}
+
+.rpg-bar-row {
+  display: grid;
+  grid-template-columns: 32px 1fr 56px;
+  align-items: center;
+  gap: 6px;
+}
+
+.rb-lbl {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+
+.rb-lbl.hp { color: #fb7185; }
+.rb-lbl.sta { color: #4ade80; }
+.rb-lbl.spi { color: #38bdf8; }
+.rb-lbl.poi { color: #fbbf24; }
+
+.rb-track {
+  height: 7px;
+  border-radius: 99px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  overflow: hidden;
+}
+
+.rb-fill {
+  height: 100%;
+  border-radius: 99px;
+  transition: width 0.12s ease-out;
+}
+
+.rb-fill.hp { background: linear-gradient(90deg, #e11d48, #fb7185); }
+.rb-fill.sta { background: linear-gradient(90deg, #16a34a, #4ade80); }
+.rb-fill.spi { background: linear-gradient(90deg, #0284c7, #22d3ee); }
+.rb-fill.poi { background: linear-gradient(90deg, #d97706, #fde047); }
+
+.rb-num {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: #cbd5e1;
+  text-align: right;
+}
+
+.melee-mode-strip {
+  margin-top: 4px;
+  padding-top: 5px;
+  border-top: 1px solid rgba(56, 189, 248, 0.24);
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #67e8f9;
+  letter-spacing: 0.02em;
+}
+
+/* Center Top: Boss Health Bar, Invasion Alert & Lock-On Target */
+.hud-combat-banner-wrap {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(460px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: center;
+  pointer-events: none;
+  z-index: 28;
+}
+
+.invasion-banner {
+  padding: 6px 14px;
+  border-color: rgba(244, 63, 94, 0.72);
+  background: linear-gradient(90deg, rgba(136, 19, 55, 0.9), rgba(88, 28, 135, 0.9));
+  color: #ffe4e6;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  box-shadow: 0 0 22px rgba(244, 63, 94, 0.42);
+}
+
+.boss-bar {
+  width: 100%;
+  padding: 8px 14px;
+  border-color: rgba(251, 191, 36, 0.65);
+  background: rgba(12, 8, 22, 0.86);
+}
+
+.boss-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 5px;
+}
+
+.boss-name {
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #fef08a;
+}
+
+.boss-phase {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 800;
+  color: #fb7185;
+}
+
+.boss-track {
+  height: 10px;
+  border-radius: 99px;
+  background: rgba(30, 10, 24, 0.95);
+  border: 1px solid rgba(251, 113, 133, 0.45);
+  overflow: hidden;
+}
+
+.boss-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #be123c, #f43f5e, #fbbf24);
+  transition: width 0.14s ease-out;
+}
+
+.lockon-bar {
+  padding: 4px 12px;
+  border-color: rgba(56, 189, 248, 0.6);
+  background: rgba(2, 16, 32, 0.82);
+  color: #7dd3fc;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+/* Anime Combo Rank Gauge */
+.hud-combo-gauge {
+  position: absolute;
+  top: 126px;
+  right: 18px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  pointer-events: none;
+  z-index: 26;
+}
+
+.combo-rank-box {
+  width: 54px;
+  height: 54px;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(135deg, rgba(15, 23, 42, 0.92), rgba(30, 20, 58, 0.92));
+  border: 2px solid #38bdf8;
+  box-shadow: 0 0 22px rgba(56, 189, 248, 0.45);
+}
+
+.combo-rank {
+  font-size: 32px;
+  font-weight: 900;
+  font-style: italic;
+  color: #f8fafc;
+  text-shadow: 0 0 12px rgba(0, 229, 255, 0.8);
+}
+
+.combo-rank[data-rank="A"] { color: #4ade80; }
+.combo-rank[data-rank="S"] { color: #fbbf24; text-shadow: 0 0 16px rgba(251, 191, 36, 0.9); }
+.combo-rank[data-rank="SS"] { color: #f43f5e; text-shadow: 0 0 18px rgba(244, 63, 94, 0.95); }
+
+.combo-meta {
+  display: flex;
+  flex-direction: column;
+  text-align: right;
+}
+
+.combo-count {
+  font-size: 18px;
+  font-weight: 900;
+  font-style: italic;
+  color: #f8fafc;
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.8);
+}
+
+.combo-move {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #67e8f9;
+}
+
+/* Training Arena Compact HUD Strip */
+.hud-training-strip {
+  position: absolute;
+  top: 128px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 8px 14px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  border-color: rgba(245, 158, 11, 0.65);
+  z-index: 25;
+  pointer-events: auto;
+}
+
+.tr-info {
+  display: flex;
+  flex-direction: column;
+}
+
+.tr-kicker {
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #fbbf24;
+}
+
+.tr-title {
+  font-size: 13px;
+  font-weight: 800;
+  color: #f8fafc;
+}
+
+.tr-stats {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #7dd3fc;
+}
+
+.tr-actions {
+  display: flex;
+  gap: 6px;
+}
+
+/* Progression & Anime Action RPG Hub Overlay */
+.progression-card {
+  width: min(1120px, 96vw);
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.prog-header-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.prog-tabs {
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.progression-body {
+  overflow-y: auto;
+  flex: 1;
+  padding-right: 4px;
+}
+
+.prog-two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.prog-box {
+  background: rgba(15, 23, 42, 0.66);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: 12px;
+  padding: 14px;
+}
+
+.rpg-attr-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.rpg-attr-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(2, 6, 23, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.rpg-attr-name {
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.rpg-attr-desc {
+  font-size: 11.5px;
+  color: #94a3b8;
+}
+
+.rpg-attr-per {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: #67e8f9;
+  margin-top: 2px;
+}
+
+.derived-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.derived-tile {
+  background: rgba(2, 6, 23, 0.58);
+  border: 1px solid rgba(56, 189, 248, 0.18);
+  border-radius: 9px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.derived-tile span {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.derived-tile b {
+  font-size: 13.5px;
+  color: #f8fafc;
+}
+
+.skill-branches-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.skill-branch-card {
+  background: rgba(15, 23, 42, 0.7);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: 12px;
+  padding: 12px;
+}
+
+.sb-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 8px;
+}
+
+.sb-head small {
+  color: #94a3b8;
+  font-size: 11px;
+}
+
+.sb-nodes {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.skill-node {
+  display: grid;
+  grid-template-columns: 28px 1fr auto;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 9px;
+  background: rgba(2, 6, 23, 0.58);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.skill-node.unlocked {
+  border-color: rgba(74, 222, 128, 0.55);
+  background: rgba(20, 83, 45, 0.25);
+}
+
+.skill-node.available {
+  border-color: rgba(56, 189, 248, 0.55);
+}
+
+.skill-node.locked {
+  opacity: 0.62;
+}
+
+.sn-ico { font-size: 18px; text-align: center; }
+.sn-name { font-size: 12.5px; font-weight: 800; color: #f8fafc; }
+.sn-desc { font-size: 11px; color: #cbd5e1; }
+.sn-req { font-family: var(--font-mono); font-size: 10px; color: #7dd3fc; margin-top: 2px; }
+
+.rpg-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(255px, 1fr));
+  gap: 10px;
+}
+
+.rpg-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rpg-gear-card {
+  background: rgba(2, 6, 23, 0.62);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: 10px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rpg-gear-card.equipped {
+  border-color: rgba(56, 189, 248, 0.8);
+  background: rgba(14, 48, 84, 0.45);
+}
+
+.rgc-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.rgc-sub {
+  font-size: 11px;
+  color: #7dd3fc;
+  font-weight: 600;
+}
+
+.rgc-desc {
+  font-size: 11.5px;
+  color: #cbd5e1;
+}
+
+.rgc-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.arena-controls-cheatsheet {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(2, 6, 23, 0.65);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  font-size: 12px;
+  color: #cbd5e1;
+  line-height: 1.7;
+}
+
+.arena-controls-cheatsheet kbd {
+  background: rgba(30, 41, 59, 0.95);
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: #f8fafc;
+}
+
+@media (max-width: 820px) {
+  .prog-header-strip,
+  .prog-two-col,
+  .skill-branches-grid {
+    grid-template-columns: 1fr;
+  }
+  .hud-rpg-vitals {
+    top: 58px;
+    left: 10px;
+    width: 215px;
+    padding: 7px 9px;
+  }
+  .hud-combo-gauge {
+    top: 106px;
+    right: 10px;
+  }
+  .hud-training-strip {
+    top: 150px;
+    width: calc(100vw - 24px);
   }
 }
