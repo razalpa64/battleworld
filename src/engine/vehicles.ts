@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { LoadedAssets } from './assetLoader';
 import { VehiclePhysicsConfig, VehicleTelemetry } from './physicsWorld';
 import { enhanceVehicleFresnelMaterial, SharedShaderUniforms } from './shaders';
-import { BuildingCollider, getDriveHeight } from './worldData';
+import { BuildingCollider, getDriveHeight, getTerrainHeight, getTerrainNormal, queryRoadAt } from './worldData';
 
 export type VehicleClass = 'Sports' | 'Sedan' | 'SUV';
 export type GLBModelKey =
@@ -1054,6 +1054,33 @@ export function createVehicleMesh(
     headlightSpot.target = targetObj;
   }
 
+  // Soft grounded contact-shadow oval under the car (eliminates "floating" feel on all surfaces!)
+  const csCanvas = document.createElement('canvas');
+  csCanvas.width = 64;
+  csCanvas.height = 128;
+  const csCtx = csCanvas.getContext('2d')!;
+  const csGrad = csCtx.createRadialGradient(32, 64, 8, 32, 64, 52);
+  csGrad.addColorStop(0, 'rgba(0,0,0,0.68)');
+  csGrad.addColorStop(0.65, 'rgba(0,0,0,0.32)');
+  csGrad.addColorStop(1, 'rgba(0,0,0,0)');
+  csCtx.fillStyle = csGrad;
+  csCtx.fillRect(0, 0, 64, 128);
+  const csTex = new THREE.CanvasTexture(csCanvas);
+  const contactShadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(2.55, 5.4),
+    new THREE.MeshBasicMaterial({
+      map: csTex,
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -5,
+      polygonOffsetUnits: -5,
+    })
+  );
+  contactShadow.rotation.x = -Math.PI / 2;
+  contactShadow.position.set(0, 0.03, 0);
+  bodyGroup.add(contactShadow);
+
   return {
     spec,
     group,
@@ -1158,6 +1185,12 @@ export function normalizeAndApplyCustomGLB(v: VehicleInstance, rawModel: THREE.G
   void center;
 }
 
+const _tmpSurfNorm = new THREE.Vector3();
+const _tmpUp = new THREE.Vector3(0, 1, 0);
+const _tmpSlopeQuat = new THREE.Quaternion();
+const _tmpYawQuat = new THREE.Quaternion();
+const _tmpTargetQuat = new THREE.Quaternion();
+
 export function syncVehicleToRapier(
   v: VehicleInstance,
   chassisPos: THREE.Vector3,
@@ -1166,34 +1199,65 @@ export function syncVehicleToRapier(
   tel: VehicleTelemetry,
   time: number
 ): void {
-  v.pos.copy(chassisPos);
   v.vel.copy(chassisVel);
-  v.group.position.copy(chassisPos);
-  v.group.quaternion.copy(chassisQuat);
 
-  // Smooth Rapier wheel-bottom alignment (eliminates heightfield-seam vibration!)
+  const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(chassisQuat);
+  v.heading = Math.atan2(fwd.x, fwd.z);
+  v.speed = tel.forwardSpeedMps;
+  v.steerAngle = tel.wheelSteer[0];
+  v.isDrifting = tel.isDrifting;
+  v.isBoosting = tel.isBoosting;
+  v.braking = tel.brakingLights;
+  v.reversing = tel.reverseLights;
+
+  // Ground-locked visual Y (prevents ANY sinking into roads, curbs, plazas, OR sloped grass
+  // AND eliminates Rapier per-frame heightfield jitter / "shaking"!)
+  const rq = queryRoadAt(chassisPos.x, chassisPos.z);
+  const surfY = rq.onBridge
+    ? rq.roadY + 0.09
+    : Math.max(getDriveHeight(chassisPos.x, chassisPos.z), getTerrainHeight(chassisPos.x, chassisPos.z)) +
+      (rq.onRoad ? 0.09 : 0.04);
+
   const rawAvgSusp =
     (tel.wheelSuspensionLen[0] +
       tel.wheelSuspensionLen[1] +
       tel.wheelSuspensionLen[2] +
       tel.wheelSuspensionLen[3]) *
     0.25;
-  v.smoothSusp = THREE.MathUtils.lerp(v.smoothSusp, rawAvgSusp, 0.22);
-  v.bodyGroup.position.y = (0.44 - v.smoothSusp - v.spec.physics.wheelRadius) + 0.09;
+  v.smoothSusp = THREE.MathUtils.lerp(v.smoothSusp, rawAvgSusp, 0.16);
 
-  // Subtle, smooth weight transfer (pitch under accel/braking, roll under cornering — zero wobble!)
-  const targetPitch = THREE.MathUtils.clamp(-tel.longitudinalG * 0.015, -0.03, 0.03);
-  const targetRoll = THREE.MathUtils.clamp(tel.lateralG * 0.02, -0.035, 0.035);
+  // Subtle air time only if genuinely launched high off a ramp/bridge
+  const airDelta = Math.max(0, chassisPos.y - (surfY + 0.65));
+  const targetY = surfY + airDelta;
+  if (Math.abs(v.pos.y - targetY) > 2.5) v.pos.y = targetY;
+  else v.pos.y = THREE.MathUtils.lerp(v.pos.y, targetY, 0.55);
+
+  v.pos.x = chassisPos.x;
+  v.pos.z = chassisPos.z;
+  v.group.position.set(v.pos.x, v.pos.y, v.pos.z);
+  // local y = 0 IS the bottom of every normalized Blender GLB tire -> ALWAYS 100% flush!
+  v.bodyGroup.position.y = Math.max(-0.02, (v.smoothSusp - v.spec.physics.suspensionRest) * 0.18);
+
+  // Align chassis smoothly to terrain slope normal + heading (silky smooth, zero shaking!)
+  getTerrainNormal(v.pos.x, v.pos.z, _tmpSurfNorm);
+  _tmpSlopeQuat.setFromUnitVectors(_tmpUp, _tmpSurfNorm);
+  _tmpYawQuat.setFromAxisAngle(_tmpUp, v.heading);
+  _tmpTargetQuat.multiplyQuaternions(_tmpSlopeQuat, _tmpYawQuat);
+  v.group.quaternion.slerp(_tmpTargetQuat, 0.25);
+
+  // Subtle, weighty driving pitch (squat/dive) & corner roll (body leans into turns)
+  const targetPitch = THREE.MathUtils.clamp(-tel.longitudinalG * 0.022, -0.04, 0.04);
+  const targetRoll = THREE.MathUtils.clamp(tel.lateralG * 0.028, -0.045, 0.045);
   v.pitchTilt = THREE.MathUtils.lerp(v.pitchTilt, targetPitch, 0.12);
   v.rollTilt = THREE.MathUtils.lerp(v.rollTilt, targetRoll, 0.12);
   v.bodyGroup.rotation.x = v.pitchTilt;
   v.bodyGroup.rotation.z = v.rollTilt;
 
-  // Animate real Blender GLB wheels: Ackermann steering, forward/reverse spin & suspension bounce!
+  // Animate real Blender GLB wheels: Ackermann steering, forward/reverse spin & subtle bounce
   for (let i = 0; i < v.wheelRigs.length; i++) {
     const rig = v.wheelRigs[i];
     const susp = tel.wheelSuspensionLen[i] ?? v.spec.physics.suspensionRest;
-    const suspOffset = (v.spec.physics.suspensionRest - susp) * 0.35;
+    const suspOffset = THREE.MathUtils.clamp((v.spec.physics.suspensionRest - susp) * 0.18, -0.05, 0.05);
     rig.steerPivot.position.y = rig.baseY + suspOffset;
 
     if (rig.isFront) {
@@ -1206,15 +1270,6 @@ export function syncVehicleToRapier(
     else if (rig.spinAxis === 'y') rig.spinPivot.rotation.y = spin;
     else rig.spinPivot.rotation.z = spin;
   }
-
-  const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(chassisQuat);
-  v.heading = Math.atan2(fwd.x, fwd.z);
-  v.speed = tel.forwardSpeedMps;
-  v.steerAngle = tel.wheelSteer[0];
-  v.isDrifting = tel.isDrifting;
-  v.isBoosting = tel.isBoosting;
-  v.braking = tel.brakingLights;
-  v.reversing = tel.reverseLights;
 
   if (v.steeringWheelMesh) {
     v.steeringWheelMesh.rotation.z = (v.steeringWheelRestZ ?? 0) - tel.wheelSteer[0] * 2.2;

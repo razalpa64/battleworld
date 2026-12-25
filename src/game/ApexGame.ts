@@ -37,6 +37,7 @@ import {
   getRegionAt,
   getRegionDisplayName,
   LANDMARKS,
+  queryRoadAt,
   ROAD_NODES,
   ROAD_SEGMENTS,
   SERVICE_STATIONS,
@@ -226,9 +227,9 @@ export class ApexGame {
       this.renderPass = new RenderPass(this.scene, this.camera);
       this.bloomEffect = new BloomEffect({
         mipmapBlur: true,
-        luminanceThreshold: 1.22,
+        luminanceThreshold: 1.75,
         luminanceSmoothing: 0.28,
-        intensity: 0.52,
+        intensity: 0.42,
       });
       this.smaaEffect = new SMAAEffect();
       this.toneMappingEffect = new ToneMappingEffect({ mode: ToneMappingMode.ACES_FILMIC });
@@ -238,18 +239,18 @@ export class ApexGame {
     this.composer.removeAllPasses();
     this.composer.addPass(this.renderPass!);
 
-    this.bloomEffect!.intensity = preset === 'high' ? 0.58 : 0.46;
+    this.bloomEffect!.intensity = preset === 'high' ? 0.46 : 0.36;
 
-    // Lean half-res volumetric God Rays on both Medium & High for smooth atmospheric depth!
+    // Subtle half-res volumetric God Rays (prevents white blowout on horizon!)
     if (!this.godRaysEffect && this.weather?.sunMesh) {
       this.godRaysEffect = new GodRaysEffect(this.camera, this.weather.sunMesh, {
         resolutionScale: 0.35,
-        density: 0.72,
-        decay: 0.93,
-        weight: 0.18,
-        exposure: 0.38,
-        samples: preset === 'high' ? 20 : 12,
-        clampMax: 0.88,
+        density: 0.62,
+        decay: 0.92,
+        weight: 0.08,
+        exposure: 0.16,
+        samples: preset === 'high' ? 18 : 12,
+        clampMax: 0.72,
       });
     }
 
@@ -800,6 +801,18 @@ export class ApexGame {
             this.emitDriftSmoke(this.activeVehicle);
             this.score += Math.round(dt * 120 * this.combo);
             this.comboTimer = 3.5;
+          } else if (tel.speedKmh > 22 && !queryRoadAt(this.activeVehicle.pos.x, this.activeVehicle.pos.z).onRoad) {
+            // Off-road dirt/sand dust plumes behind rear tires (makes off-road driving feel grounded!)
+            const v = this.activeVehicle;
+            const wbH = v.spec.physics.wheelBaseHalf;
+            const tH = v.spec.physics.trackHalf;
+            const isDesert = getRegionAt(v.pos.x, v.pos.z) === 'canyon';
+            const dustTone = isDesert ? 0.82 : 0.62;
+            for (const side of [-tH, tH]) {
+              const rx = v.pos.x - Math.sin(v.heading) * wbH + Math.cos(v.heading) * side;
+              const rz = v.pos.z - Math.cos(v.heading) * wbH - Math.sin(v.heading) * side;
+              this.vfx.emitTireSmoke(new THREE.Vector3(rx, v.pos.y + 0.14, rz), v.vel, dustTone);
+            }
           } else if (tel.speedKmh > 35 && this.weather.wetness > 0.28) {
             const v = this.activeVehicle;
             const wbH = v.spec.physics.wheelBaseHalf;
@@ -1151,7 +1164,13 @@ export class ApexGame {
     this.camera.lookAt(this.camLookPos);
 
     const spd = this.activeVehicle ? Math.abs(this.activeVehicle.speed) : 0;
-    const targetFov = 60 + Math.min(16, spd * 0.2) + (this.activeVehicle?.isBoosting ? 6 : 0);
+    // Dynamic speed-sense FOV kick + subtle nitro/high-speed tactile road feel
+    if (spd > 36 && inCar) {
+      const rumble = Math.min(0.035, (spd - 36) * 0.0008);
+      this.camera.position.x += Math.sin(this.elapsedTime * 38) * rumble;
+      this.camera.position.y += Math.cos(this.elapsedTime * 44) * rumble * 0.6;
+    }
+    const targetFov = 58 + Math.min(20, spd * 0.24) + (this.activeVehicle?.isBoosting ? 7 : 0);
     this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 6);
     this.camera.updateProjectionMatrix();
   }
