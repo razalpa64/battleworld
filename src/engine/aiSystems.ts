@@ -156,6 +156,22 @@ export function createAISystem(
     [-33.0, 33.0, -33.0, 33.0],
   ];
 
+  const CIVILIAN_PALETTES: [number, number, number][] = [
+    // [primary/body color, accent/joint color, emissive hint]
+    [0xc2410c, 0x1e293b, 0], // rust jacket + charcoal
+    [0x1d4ed8, 0x0f172a, 0], // cobalt coat + dark denim
+    [0x15803d, 0x1f2937, 0], // forest hoodie + slate
+    [0xb91c1c, 0x111827, 0], // crimson streetwear + black
+    [0x7c3aed, 0x1e1b4b, 0], // violet jacket + indigo
+    [0x0e7490, 0x1e293b, 0], // teal windbreaker + dark
+    [0xd97706, 0x292524, 0], // amber vest + espresso
+    [0x334155, 0x0f172a, 0], // charcoal suit + black
+    [0xbe185d, 0x1f2937, 0], // magenta top + graphite
+    [0x4d7c0f, 0x1c1917, 0], // olive bomber + dark
+    [0xe2e8f0, 0x334155, 0], // crisp white shirt + slate
+    [0x9a3412, 0x1c1917, 0], // sienna coat + obsidian
+  ];
+
   const spawnPedestrian = (
     waypoints: THREE.Vector3[],
     startIdx: number,
@@ -168,30 +184,57 @@ export function createAISystem(
     let mixer: THREE.AnimationMixer | null = null;
     let walkAction: THREE.AnimationAction | null = null;
     let idleAction: THREE.AnimationAction | null = null;
+    const isJogger = idx % 5 === 2;
+    const [primaryHex, accentHex] = CIVILIAN_PALETTES[idx % CIVILIAN_PALETTES.length];
 
     if (animSource) {
       const cloned = SkeletonUtils.clone(animSource.scene);
+      let matCount = 0;
       cloned.traverse((o) => {
         if ((o as THREE.Mesh).isMesh) {
-          o.castShadow = true;
-          o.receiveShadow = true;
+          const m = o as THREE.Mesh;
+          m.castShadow = true;
+          m.receiveShadow = true;
+          // Clone material so every NPC has a unique outfit color (zero clone-army look!)
+          const applyTint = (mat: THREE.Material) => {
+            const c = mat.clone() as THREE.MeshStandardMaterial;
+            if (c.color) {
+              if (!useSoldier) {
+                // Xbot has body + joints meshes; tint both richly
+                c.color.setHex(matCount % 2 === 0 ? primaryHex : accentHex);
+                c.roughness = 0.58;
+                c.metalness = 0.12;
+              } else {
+                // Soldier keeps realistic texture detail, subtly shifted per NPC
+                const tint = new THREE.Color(primaryHex).lerp(new THREE.Color(0xffffff), 0.55);
+                c.color.multiply(tint);
+              }
+            }
+            matCount++;
+            return c;
+          };
+          m.material = Array.isArray(m.material) ? m.material.map(applyTint) : applyTint(m.material);
         }
       });
       // Soldier.glb faces -Z while Xbot.glb faces +Z; normalize both to +Z forward!
       if (useSoldier) cloned.rotation.y = Math.PI;
-      cloned.scale.setScalar(0.96 + (idx % 3) * 0.04);
+      const heightScale = 0.9 + ((idx * 37) % 17) * 0.01;
+      cloned.scale.setScalar(heightScale);
       root.add(cloned);
 
       if (animSource.animations.length > 0) {
         mixer = new THREE.AnimationMixer(cloned);
-        const walkClip =
-          animSource.animations.find((c) => /walk/i.test(c.name)) ||
-          animSource.animations.find((c) => /run/i.test(c.name)) ||
-          animSource.animations[0];
+        const moveClip = isJogger
+          ? animSource.animations.find((c) => /run/i.test(c.name)) ||
+            animSource.animations.find((c) => /walk/i.test(c.name)) ||
+            animSource.animations[0]
+          : animSource.animations.find((c) => /walk/i.test(c.name)) ||
+            animSource.animations.find((c) => /run/i.test(c.name)) ||
+            animSource.animations[0];
         const idleClip = animSource.animations.find((c) => /idle/i.test(c.name));
-        if (walkClip) {
-          walkAction = mixer.clipAction(walkClip);
-          walkAction.time = (idx * 0.43) % Math.max(0.5, walkClip.duration);
+        if (moveClip) {
+          walkAction = mixer.clipAction(moveClip);
+          walkAction.time = (idx * 0.43) % Math.max(0.5, moveClip.duration);
           walkAction.play();
         }
         if (idleClip) {
@@ -201,7 +244,7 @@ export function createAISystem(
     } else {
       const capsule = new THREE.Mesh(
         new THREE.CapsuleGeometry(0.24, 1.1, 4, 8),
-        new THREE.MeshStandardMaterial({ color: idx % 2 === 0 ? 0x3b82f6 : 0xf97316, roughness: 0.7 })
+        new THREE.MeshStandardMaterial({ color: primaryHex, roughness: 0.7 })
       );
       capsule.position.y = 0.85;
       capsule.castShadow = true;
@@ -219,7 +262,7 @@ export function createAISystem(
       idleAction,
       waypoints,
       wpIndex: (startIdx + 1) % waypoints.length,
-      speed: 1.55 + (idx % 5) * 0.16,
+      speed: isJogger ? 3.8 + (idx % 3) * 0.3 : 1.45 + (idx % 5) * 0.16,
       paused: false,
       phase: idx * 0.7,
     });
@@ -243,10 +286,10 @@ export function createAISystem(
     ];
     const cwLoop = [...ccwLoop].reverse();
 
-    // 1 pedestrian per city block along sidewalks
-    for (let k = 0; k < 1; k++) {
-      const loop = b % 2 === 0 ? ccwLoop : cwLoop;
-      spawnPedestrian(loop, k, pedIdx % 4 !== 1, pedIdx);
+    // 2 varied pedestrians per city block along sidewalks (balanced mix of Xbot civilians + Soldier)
+    for (let k = 0; k < 2; k++) {
+      const loop = (b + k) % 2 === 0 ? ccwLoop : cwLoop;
+      spawnPedestrian(loop, k * 2, pedIdx % 2 === 0, pedIdx);
       pedIdx++;
     }
   }

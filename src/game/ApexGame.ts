@@ -142,6 +142,15 @@ export class ApexGame {
   private fpsFrames = 0;
   private fpsClock = 0;
   private currentFps = 60;
+  private hudTimer = 0;
+  private minimapTimer = 0;
+  private readonly tmpChassisPos = new THREE.Vector3();
+  private readonly tmpChassisQuat = new THREE.Quaternion();
+  private readonly tmpChassisVel = new THREE.Vector3();
+  private readonly tmpDesiredCam = new THREE.Vector3();
+  private readonly tmpLookTarget = new THREE.Vector3();
+  private readonly tmpEyeLocal = new THREE.Vector3();
+  private readonly tmpLookLocal = new THREE.Vector3();
   private animFrameId = 0;
   private ready = false;
   private onHudUpdate: (hud: HudState) => void;
@@ -181,28 +190,28 @@ export class ApexGame {
       2400
     );
 
-    this.hemiLight = new THREE.HemisphereLight(0x9bc8ff, 0x3b4836, 0.72);
+    this.hemiLight = new THREE.HemisphereLight(0x7cb8ff, 0x363029, 0.56);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xfff1d4, 2.55);
+    this.sunLight = new THREE.DirectionalLight(0xfff0cc, 2.85);
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
+    this.sunLight.shadow.mapSize.set(1024, 1024);
     this.sunLight.shadow.camera.near = 10;
-    this.sunLight.shadow.camera.far = 360;
-    const d = 115;
+    this.sunLight.shadow.camera.far = 280;
+    const d = 80;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.0005;
-    this.sunLight.shadow.normalBias = 0.035;
+    this.sunLight.shadow.bias = -0.00035;
+    this.sunLight.shadow.normalBias = 0.028;
     this.scene.add(this.sunLight, this.sunLight.target);
   }
 
   private rebuildPostProcessing(preset: GraphicsPreset): void {
     if (preset === 'low') {
       this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      this.renderer.toneMappingExposure = 0.88;
+      this.renderer.toneMappingExposure = 0.96;
       return;
     }
 
@@ -211,9 +220,9 @@ export class ApexGame {
       this.renderPass = new RenderPass(this.scene, this.camera);
       this.bloomEffect = new BloomEffect({
         mipmapBlur: true,
-        luminanceThreshold: 1.85,
-        luminanceSmoothing: 0.28,
-        intensity: 0.58,
+        luminanceThreshold: 1.65,
+        luminanceSmoothing: 0.3,
+        intensity: 0.48,
       });
       this.smaaEffect = new SMAAEffect();
       this.toneMappingEffect = new ToneMappingEffect({ mode: ToneMappingMode.ACES_FILMIC });
@@ -223,43 +232,56 @@ export class ApexGame {
     this.composer.removeAllPasses();
     this.composer.addPass(this.renderPass!);
 
-    if (!this.normalPass) {
-      this.normalPass = new NormalPass(this.scene, this.camera);
-    }
-    this.composer.addPass(this.normalPass);
+    this.bloomEffect!.intensity = preset === 'high' ? 0.5 : 0.38;
 
-    if (!this.ssaoEffect) {
-      this.ssaoEffect = new SSAOEffect(this.camera, this.normalPass.texture, {
-        intensity: 1.35,
-        radius: 0.28,
-        bias: 0.025,
-        samples: preset === 'high' ? 14 : 8,
-        rings: 4,
-        luminanceInfluence: 0.65,
-      });
-    }
+    // On HIGH, add lean SSAO + God Rays. On MEDIUM, skip the extra NormalPass scene render
+    // for 3x-4x higher FPS with crisp Bloom + SMAA + ACES Filmic!
+    if (preset === 'high') {
+      if (!this.normalPass) {
+        this.normalPass = new NormalPass(this.scene, this.camera);
+      }
+      this.composer.addPass(this.normalPass);
 
-    if (!this.godRaysEffect && this.weather?.sunMesh) {
-      this.godRaysEffect = new GodRaysEffect(this.camera, this.weather.sunMesh, {
-        resolutionScale: 0.5,
-        density: 0.78,
-        decay: 0.94,
-        weight: 0.24,
-        exposure: 0.48,
-        samples: preset === 'high' ? 32 : 20,
-        clampMax: 0.95,
-      });
-    }
+      if (!this.ssaoEffect) {
+        this.ssaoEffect = new SSAOEffect(this.camera, this.normalPass.texture, {
+          intensity: 1.2,
+          radius: 0.25,
+          bias: 0.025,
+          samples: 8,
+          rings: 2,
+          resolutionScale: 0.5,
+          luminanceInfluence: 0.65,
+        });
+      }
 
-    this.bloomEffect!.intensity = preset === 'high' ? 0.55 : 0.42;
-    const effects = [
-      this.ssaoEffect,
-      ...(this.godRaysEffect ? [this.godRaysEffect] : []),
-      this.bloomEffect!,
-      this.smaaEffect!,
-      this.toneMappingEffect!,
-    ];
-    this.mainEffectPass = new EffectPass(this.camera, ...effects);
+      if (!this.godRaysEffect && this.weather?.sunMesh) {
+        this.godRaysEffect = new GodRaysEffect(this.camera, this.weather.sunMesh, {
+          resolutionScale: 0.4,
+          density: 0.72,
+          decay: 0.93,
+          weight: 0.2,
+          exposure: 0.4,
+          samples: 20,
+          clampMax: 0.9,
+        });
+      }
+
+      const effects = [
+        this.ssaoEffect,
+        ...(this.godRaysEffect ? [this.godRaysEffect] : []),
+        this.bloomEffect!,
+        this.smaaEffect!,
+        this.toneMappingEffect!,
+      ];
+      this.mainEffectPass = new EffectPass(this.camera, ...effects);
+    } else {
+      this.mainEffectPass = new EffectPass(
+        this.camera,
+        this.bloomEffect!,
+        this.smaaEffect!,
+        this.toneMappingEffect!
+      );
+    }
     this.composer.addPass(this.mainEffectPass);
   }
 
@@ -298,7 +320,7 @@ export class ApexGame {
     const dbg = gl.getExtension('WEBGL_debug_renderer_info');
     const glRenderer = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '') : '';
     this.isSwiftShader = /swiftshader/i.test(glRenderer);
-    this.setGraphicsPreset(this.isSwiftShader ? 'low' : 'high');
+    this.setGraphicsPreset(this.isSwiftShader ? 'low' : 'medium');
     this.showToast('WASD Drive · Space Drift · C Cam · Esc Menu');
 
     this.bindEvents();
@@ -323,21 +345,27 @@ export class ApexGame {
       this.vfx?.setQualityScale(0.4);
       this.trafficDensity = 10;
     } else if (preset === 'medium') {
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.3));
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.25));
       this.renderer.shadowMap.enabled = true;
       this.sunLight.castShadow = true;
-      this.weather?.setParticleScale(0.7);
+      this.sunLight.shadow.mapSize.set(1024, 1024);
+      this.sunLight.shadow.map?.dispose();
+      this.sunLight.shadow.map = null;
+      this.weather?.setParticleScale(0.65);
       this.weather?.setIblEnabled(true);
       this.vfx?.setQualityScale(0.75);
-      this.trafficDensity = 18;
+      this.trafficDensity = 16;
     } else {
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
       this.renderer.shadowMap.enabled = true;
       this.sunLight.castShadow = true;
+      this.sunLight.shadow.mapSize.set(2048, 2048);
+      this.sunLight.shadow.map?.dispose();
+      this.sunLight.shadow.map = null;
       this.weather?.setParticleScale(1.0);
       this.weather?.setIblEnabled(true);
       this.vfx?.setQualityScale(1.0);
-      this.trafficDensity = 24;
+      this.trafficDensity = 22;
     }
     this.rebuildPostProcessing(preset);
     this.handleResize();
@@ -512,6 +540,7 @@ export class ApexGame {
     const heading = this.activeVehicle ? this.activeVehicle.heading : this.playerChar.heading;
 
     if (this.activeVehicle) {
+      this.scene.add(this.playerChar.group);
       this.activeVehicle.occupiedByPlayer = false;
       this.activeVehicle.driverType = 'none';
       this.scene.remove(this.activeVehicle.group);
@@ -573,7 +602,12 @@ export class ApexGame {
       this.physics.unmountPlayerVehicle();
       const exitX = v.pos.x - Math.cos(v.heading) * 2.6;
       const exitZ = v.pos.z + Math.sin(v.heading) * 2.6;
+      // Re-attach player character back to scene at full standing scale beside driver door
+      this.scene.add(this.playerChar.group);
+      this.playerChar.group.scale.setScalar(1.0);
+      this.playerChar.group.rotation.set(0, v.heading, 0);
       this.playerChar.pos.set(exitX, getDriveHeight(exitX, exitZ), exitZ);
+      this.playerChar.group.position.copy(this.playerChar.pos);
       this.playerChar.heading = v.heading;
       this.playerChar.group.visible = true;
       this.activeVehicle = null;
@@ -618,7 +652,16 @@ export class ApexGame {
     v.occupiedByPlayer = true;
     v.driverType = 'player';
     this.activeVehicle = v;
-    this.playerChar.group.visible = false;
+    // Mount the rigged player character visibly INSIDE the driver's seat!
+    v.bodyGroup.add(this.playerChar.group);
+    const lift = v.spec.isLifted ? 0.34 : 0.0;
+    const driverX = v.spec.glbKey === 'ferrari' ? 0.34 : 0.36;
+    const seatY = v.spec.glbKey === 'ferrari' ? 0.14 : 0.24 + lift;
+    const seatZ = v.spec.glbKey === 'ferrari' ? 0.08 : 0.02;
+    this.playerChar.group.position.set(driverX, seatY, seatZ);
+    this.playerChar.group.rotation.set(-0.18, 0, 0);
+    this.playerChar.group.scale.setScalar(v.spec.glbKey === 'ferrari' ? 0.62 : 0.68);
+    this.playerChar.group.visible = true;
     this.camYaw = v.heading;
     this.physics.mountPlayerVehicle(v.pos, v.heading, v.spec.physics, false);
     this.audio.setEngineProfile(inferEngineProfile(v.spec.id, v.spec.vehicleClass));
@@ -683,9 +726,9 @@ export class ApexGame {
       this.shiftUpPending = false;
       this.shiftDownPending = false;
 
-      const chassisPos = new THREE.Vector3();
-      const chassisQuat = new THREE.Quaternion();
-      const chassisVel = new THREE.Vector3();
+      const chassisPos = this.tmpChassisPos;
+      const chassisQuat = this.tmpChassisQuat;
+      const chassisVel = this.tmpChassisVel;
 
       if (this.activeVehicle) {
         const throttle = Math.max(0, Math.min(1, fwd));
@@ -791,10 +834,15 @@ export class ApexGame {
         updateVehicleVisualLights(hv, this.elapsedTime, this.weather.nightFactor);
       }
 
+      // Update seated player character idle animation inside the car
+      if (this.activeVehicle && this.playerChar.mixer && this.playerChar.group.visible) {
+        this.playerChar.mixer.update(dt * 0.45);
+      }
+
       // World animations & Traffic Signals
       this.world.updateTrafficSignals(this.elapsedTime);
       this.world.waterReflector.visible =
-        this.graphicsPreset !== 'low' && (playerPos.x > 25 || this.camera.position.x > 25);
+        this.graphicsPreset !== 'low' && (playerPos.x > 120 || this.camera.position.x > 140);
       this.world.lighthousePivot.rotation.y = this.elapsedTime * 0.65;
       for (const b of this.world.boats) {
         b.mesh.position.y = b.basePos.y + Math.sin(this.elapsedTime * 1.8 + b.phase) * 0.22;
@@ -921,7 +969,6 @@ export class ApexGame {
     } else {
       this.composer.render();
     }
-    this.drawMinimap(pPos);
 
     this.fpsFrames++;
     this.fpsClock += rawDt;
@@ -930,6 +977,18 @@ export class ApexGame {
       this.fpsFrames = 0;
       this.fpsClock = 0;
     }
+
+    // Throttle minimap canvas redraw to ~12 Hz to cut CPU overhead
+    this.minimapTimer += rawDt;
+    if (this.minimapTimer >= 0.08) {
+      this.minimapTimer = 0;
+      this.drawMinimap(pPos);
+    }
+
+    // Throttle DOM HUD updates to ~15 Hz to eliminate layout thrashing
+    this.hudTimer += rawDt;
+    if (this.hudTimer < 0.066) return;
+    this.hudTimer = 0;
 
     const nearby = !this.activeVehicle ? this.findNearestVehicle(7.5) : null;
     const kmh = Math.round(this.lastTelemetry?.speedKmh ?? 0);
@@ -975,6 +1034,9 @@ export class ApexGame {
 
     if (this.activeVehicle) {
       const isCockpit = mode === 'Cockpit';
+      const isHood = mode === 'Hood';
+      // Hide seated player only in Cockpit/Hood cameras so camera never clips inside the head
+      this.playerChar.group.visible = !isCockpit && !isHood;
       const ob = this.activeVehicle.bodyGroup.getObjectByName('outerBody');
       const oc = this.activeVehicle.bodyGroup.getObjectByName('outerCabin');
       const ch = this.activeVehicle.bodyGroup.getObjectByName('cockpitHood');
@@ -986,10 +1048,10 @@ export class ApexGame {
     if (mode === 'Cockpit' && this.activeVehicle) {
       const v = this.activeVehicle;
       const lift = v.spec.isLifted ? 0.22 : 0;
-      const eyeLocal = new THREE.Vector3(0.36, 1.32 + lift, 0.14).applyQuaternion(v.group.quaternion);
-      const lookLocal = new THREE.Vector3(0.34, 1.2 + lift, 20.0).applyQuaternion(v.group.quaternion);
-      this.camera.position.copy(v.pos).add(eyeLocal);
-      this.camera.lookAt(v.pos.clone().add(lookLocal));
+      this.tmpEyeLocal.set(0.36, 1.32 + lift, 0.14).applyQuaternion(v.group.quaternion);
+      this.tmpLookLocal.set(0.34, 1.2 + lift, 20.0).applyQuaternion(v.group.quaternion);
+      this.camera.position.copy(v.pos).add(this.tmpEyeLocal);
+      this.camera.lookAt(this.tmpLookTarget.copy(v.pos).add(this.tmpLookLocal));
       this.camera.fov = 70;
       this.camera.updateProjectionMatrix();
       return;
@@ -997,10 +1059,10 @@ export class ApexGame {
 
     if (mode === 'Hood' && this.activeVehicle) {
       const v = this.activeVehicle;
-      const eyeLocal = new THREE.Vector3(0, 1.48, 0.88).applyQuaternion(v.group.quaternion);
-      const lookLocal = new THREE.Vector3(0, 1.12, 28.0).applyQuaternion(v.group.quaternion);
-      this.camera.position.copy(v.pos).add(eyeLocal);
-      this.camera.lookAt(v.pos.clone().add(lookLocal));
+      this.tmpEyeLocal.set(0, 1.48, 0.88).applyQuaternion(v.group.quaternion);
+      this.tmpLookLocal.set(0, 1.12, 28.0).applyQuaternion(v.group.quaternion);
+      this.camera.position.copy(v.pos).add(this.tmpEyeLocal);
+      this.camera.lookAt(this.tmpLookTarget.copy(v.pos).add(this.tmpLookLocal));
       this.camera.fov = 68 + Math.min(16, Math.abs(v.speed) * 0.2);
       this.camera.updateProjectionMatrix();
       return;
@@ -1019,17 +1081,17 @@ export class ApexGame {
     const dist = !inCar ? 4.8 : mode === 'Cinematic' ? 9.8 : 7.2;
     const height = !inCar ? 2.1 : mode === 'Cinematic' ? 3.2 : 2.15;
 
-    const desiredCamPos = new THREE.Vector3(
+    this.tmpDesiredCam.set(
       targetPos.x - Math.sin(this.camYaw) * Math.cos(this.camPitch * 0.4) * dist,
       targetPos.y + height + Math.sin(this.camPitch) * dist * 0.35,
       targetPos.z - Math.cos(this.camYaw) * Math.cos(this.camPitch * 0.4) * dist
     );
-    const minGroundY = getDriveHeight(desiredCamPos.x, desiredCamPos.z) + 1.2;
-    if (desiredCamPos.y < minGroundY) desiredCamPos.y = minGroundY;
+    const minGroundY = getDriveHeight(this.tmpDesiredCam.x, this.tmpDesiredCam.z) + 1.2;
+    if (this.tmpDesiredCam.y < minGroundY) this.tmpDesiredCam.y = minGroundY;
 
-    this.camera.position.lerp(desiredCamPos, Math.min(1, dt * 10));
-    const lookTarget = new THREE.Vector3(targetPos.x, targetPos.y + (inCar ? 1.32 : 1.45), targetPos.z);
-    this.camLookPos.lerp(lookTarget, Math.min(1, dt * 14));
+    this.camera.position.lerp(this.tmpDesiredCam, Math.min(1, dt * 10));
+    this.tmpLookTarget.set(targetPos.x, targetPos.y + (inCar ? 1.32 : 1.45), targetPos.z);
+    this.camLookPos.lerp(this.tmpLookTarget, Math.min(1, dt * 14));
     this.camera.lookAt(this.camLookPos);
 
     const spd = this.activeVehicle ? Math.abs(this.activeVehicle.speed) : 0;

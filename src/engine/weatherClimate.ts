@@ -217,22 +217,22 @@ export function createWeatherSystem(
       renderer: THREE.WebGLRenderer,
       fogPassUniforms?: Record<string, { value: unknown }>
     ) {
-      // Target atmospheric profile per weather
-      let sunElev = 48; // crisp diagonal midday light
-      let sunAzimuth = 132;
-      let sunColHex = 0xfff3de;
-      let sunInt = 2.15;
-      let hemiSky = 0x99cbff;
-      let hemiGround = 0x4b5563;
-      let hemiInt = 0.82;
-      let fogColHex = 0x9ec0e2;
-      let fogDens = 0.00055;
-      let targetWet = 0.1;
+      // Crisp, high-contrast natural daylight profile (avoids flat washed-out grey!)
+      let sunElev = 34; // diagonal sun for rich shadows & sculpting
+      let sunAzimuth = 124;
+      let sunColHex = 0xfff0cc;
+      let sunInt = 2.85;
+      let hemiSky = 0x7cb8ff;
+      let hemiGround = 0x363029;
+      let hemiInt = 0.56;
+      let fogColHex = 0x8fb8e6;
+      let fogDens = 0.00036;
+      let targetWet = 0.06;
       let targetNight = 0.0;
-      let turbidity = 2.2;
-      let rayleigh = 1.35;
-      let rayIntensity = 0.03;
-      let mistHaze = 0.008;
+      let turbidity = 2.0;
+      let rayleigh = 1.6;
+      let rayIntensity = 0.04;
+      let mistHaze = 0.006;
 
       if (currentWeather === 'golden') {
         sunElev = 24;
@@ -482,7 +482,7 @@ export function createWeatherSystem(
           }
           scn.environment = cachedRT.texture;
           scn.environmentIntensity =
-            currentWeather === 'night' ? 0.34 : currentWeather === 'storm' ? 0.42 : 0.48;
+            currentWeather === 'night' ? 0.3 : currentWeather === 'storm' ? 0.45 : 0.62;
         }
       }
 
