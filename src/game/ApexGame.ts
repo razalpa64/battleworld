@@ -1156,25 +1156,19 @@ export class ApexGame {
     const minGroundY = getDriveHeight(this.tmpDesiredCam.x, this.tmpDesiredCam.z) + 1.2;
     if (this.tmpDesiredCam.y < minGroundY) this.tmpDesiredCam.y = minGroundY;
 
-    this.camera.position.lerp(this.tmpDesiredCam, Math.min(1, dt * 10));
-    if (this.cameraShake > 0.005) {
-      this.camera.position.x += (Math.random() - 0.5) * this.cameraShake;
-      this.camera.position.y += (Math.random() - 0.5) * this.cameraShake * 0.7;
-      this.cameraShake = Math.max(0, this.cameraShake - dt * 2.4);
+    this.camera.position.lerp(this.tmpDesiredCam, 1 - Math.exp(-dt * 9.5));
+    if (this.cameraShake > 0.008) {
+      this.camera.position.x += (Math.random() - 0.5) * this.cameraShake * 0.65;
+      this.camera.position.y += (Math.random() - 0.5) * this.cameraShake * 0.45;
+      this.cameraShake = Math.max(0, this.cameraShake - dt * 2.8);
     }
     this.tmpLookTarget.set(targetPos.x, targetPos.y + (inCar ? 1.32 : 1.45), targetPos.z);
-    this.camLookPos.lerp(this.tmpLookTarget, Math.min(1, dt * 14));
+    this.camLookPos.lerp(this.tmpLookTarget, 1 - Math.exp(-dt * 14));
     this.camera.lookAt(this.camLookPos);
 
     const spd = this.activeVehicle ? Math.abs(this.activeVehicle.speed) : 0;
-    // Dynamic speed-sense FOV kick + subtle nitro/high-speed tactile road feel
-    if (spd > 36 && inCar) {
-      const rumble = Math.min(0.035, (spd - 36) * 0.0008);
-      this.camera.position.x += Math.sin(this.elapsedTime * 38) * rumble;
-      this.camera.position.y += Math.cos(this.elapsedTime * 44) * rumble * 0.6;
-    }
-    const targetFov = 58 + Math.min(20, spd * 0.24) + (this.activeVehicle?.isBoosting ? 7 : 0);
-    this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 6);
+    const targetFov = 58 + Math.min(18, spd * 0.22) + (this.activeVehicle?.isBoosting ? 6 : 0);
+    this.camera.fov += (targetFov - this.camera.fov) * (1 - Math.exp(-dt * 6));
     this.camera.updateProjectionMatrix();
   }
 
