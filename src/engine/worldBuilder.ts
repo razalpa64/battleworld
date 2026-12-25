@@ -1416,7 +1416,7 @@ export function buildWorld(
   // 11. REALISTIC BLENDER BOTANICAL TREES + RECURSIVE 3D FRACTAL TREES (Alpha-Masking + Bark Displacement + SSS)
   const foliageMat = new THREE.MeshStandardMaterial({
     map: assets.foliage.oakAlpha,
-    alphaTest: 0.42,
+    alphaTest: 0.16,
     side: THREE.DoubleSide,
     color: 0xffffff,
     roughness: 0.76,
@@ -1546,10 +1546,15 @@ export function buildWorld(
         const mat = orig.clone();
         const isLeaf = /foliage|leaf|leaves/i.test(m.name + ' ' + (mat.name || ''));
         if (isLeaf) {
-          mat.alphaTest = 0.4;
+          // Low alphaTest prevents mipmaps from eroding distant tree canopies into bare black sticks!
+          mat.alphaTest = 0.14;
           mat.transparent = false;
+          mat.depthWrite = true;
           mat.side = THREE.DoubleSide;
+          if (mat.map) mat.map.generateMipmaps = false;
+          if (mat.map) mat.map.minFilter = THREE.LinearFilter;
           if (tintHex) mat.color.setHex(tintHex);
+          else mat.color.multiplyScalar(1.18); // richer sunlit canopy greens!
           blenderTreeMaterials.push(mat);
         }
         meshes.push({ geo: m.geometry, mat, localMatrix: m.matrixWorld.clone() });
@@ -1616,8 +1621,19 @@ export function buildWorld(
         : i % 2 === 0
         ? 'pine'
         : 'london';
-    const scaleBoost = reg === 'redwood' ? 1.38 : 1.0;
-    treeSpots.push({ x, y, z, scale: (0.95 + ((i * 19) % 12) * 0.06) * scaleBoost, kind });
+    const scaleBoost =
+      kind === 'pine'
+        ? reg === 'redwood'
+          ? 3.1
+          : 2.35
+        : kind === 'magnolia'
+        ? 2.5
+        : kind === 'coastal'
+        ? 2.15
+        : kind === 'london'
+        ? 2.05
+        : 1.85;
+    treeSpots.push({ x, y, z, scale: (0.85 + ((i * 19) % 10) * 0.065) * scaleBoost, kind });
   }
 
   // Downtown Boulevard London Plane & Magnolia Park Avenues flanking central blocks
@@ -1625,14 +1641,14 @@ export function buildWorld(
   for (let gx = -180; gx <= 180; gx += 45) {
     for (const gz of [-204, 204]) {
       if (queryRoadAt(gx, gz).distToRoad >= 12.5) {
-        boulevardSpots.push({ x: gx, y: getDriveHeight(gx, gz), z: gz, scale: 1.05 });
+        boulevardSpots.push({ x: gx, y: getDriveHeight(gx, gz), z: gz, scale: 1.55 });
       }
     }
   }
   for (const gx of [-204, 204]) {
     for (let gz = -150; gz <= 150; gz += 50) {
       if (queryRoadAt(gx, gz).distToRoad >= 12.5) {
-        boulevardSpots.push({ x: gx, y: getDriveHeight(gx, gz), z: gz, scale: 1.0 });
+        boulevardSpots.push({ x: gx, y: getDriveHeight(gx, gz), z: gz, scale: 1.5 });
       }
     }
   }

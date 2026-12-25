@@ -496,8 +496,8 @@ export async function preloadAllAssets(
       '/assets/textures/sparse_grass/sparse_grass_rough_1k.jpg',
       undefined,
       undefined,
-      160,
-      160
+      240,
+      240
     ).then((r) => {
       step('Terrain grass PBR ready');
       return r;

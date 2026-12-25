@@ -450,12 +450,19 @@ export function createWeatherSystem(
       const theta = THREE.MathUtils.degToRad(sunAzimuth);
       const sunVec = new THREE.Vector3().setFromSphericalCoords(1, phi, theta);
 
+      // Drive the Preetham Sky dome below the horizon smoothly at dusk/night
+      // so 21:00 looks like real starry twilight indigo (NOT a bright blue daytime sky!)
+      // while keeping sunLight angled from +34° as crisp moonlight for street readability.
+      const skyElev = THREE.MathUtils.lerp(Math.max(2, sunElev), -14, Math.pow(state.nightFactor, 0.85));
+      const skyPhi = THREE.MathUtils.degToRad(90 - skyElev);
+      const skySunVec = new THREE.Vector3().setFromSphericalCoords(1, skyPhi, theta);
+
       const skyUniforms = sky.material.uniforms;
       skyUniforms['rayleigh'].value = rayleigh;
       skyUniforms['mieCoefficient'].value =
         (currentWeather === 'mist' ? 0.01 : 0.0025) * (turbidity / 2.0);
       skyUniforms['mieDirectionalG'].value = 0.82;
-      skyUniforms['sunPosition'].value.copy(sunVec);
+      skyUniforms['sunPosition'].value.copy(skySunVec);
       if (skyUniforms['cloudCoverage']) {
         skyUniforms['cloudCoverage'].value =
           currentWeather === 'storm' ? 0.82 : state.nightFactor > 0.7 ? 0.25 : 0.42;

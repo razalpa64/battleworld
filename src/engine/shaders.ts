@@ -92,10 +92,13 @@ export function enhanceTerrainMaterial(
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-        // Dynamic snow blanket on upward slopes & high alpine elevation
+        // Slope-aware rock cliff splatting + high-altitude snow strictly on towering Alpine peaks!
         float slopeUp = clamp(vTerrainWorldNorm.y, 0.0, 1.0);
-        float altSnow = smoothstep(26.0, 44.0, vTerrainWorldPos.y);
-        float snowMask = clamp((uSnowAmount * 0.92 + altSnow * 0.75) * smoothstep(0.45, 0.85, slopeUp), 0.0, 1.0);
+        float cliffRock = 1.0 - smoothstep(0.62, 0.84, slopeUp);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.36, 0.34, 0.31), cliffRock * 0.65);
+
+        float altSnow = smoothstep(74.0, 102.0, vTerrainWorldPos.y);
+        float snowMask = clamp((uSnowAmount * 0.92 + altSnow * 0.85) * smoothstep(0.45, 0.82, slopeUp), 0.0, 1.0);
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.90, 0.94, 0.99), snowMask);
 
         // Wet shoreline & storm darkening
