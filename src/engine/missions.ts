@@ -133,7 +133,7 @@ export function createMissionController(
     snapshot: {
       id: 'freeroam',
       title: 'Free Roam Valley',
-      objective: 'Explore 4 biomes, hail traffic (G), or pick a mission!',
+      objective: 'Explore 6 regions, hail traffic (G), or pick a mission!',
       timer: 0,
       progressText: 'Open World',
     },

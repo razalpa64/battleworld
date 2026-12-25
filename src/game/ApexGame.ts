@@ -70,6 +70,7 @@ export interface HudState {
   score: number;
   combo: number;
   weather: WeatherMode;
+  timeLabel: string;
   season: SeasonMode;
   festival: boolean;
   cameraMode: CameraMode;
@@ -882,15 +883,17 @@ export class ApexGame {
         updateVehicleVisualLights(hv, this.elapsedTime, this.weather.nightFactor);
       }
 
-      // Automatic dynamic day/night & weather climate cycle (every 42s when enabled!)
+      // Smooth continuous 24h solar clock handles morning->noon->evening->night naturally!
+      // Only subtly vary weather climate overlay (Clear / Mist / Storm) independently every ~65s.
+      this.weather.setAutoCycle(this.autoClimateCycle);
       if (this.autoClimateCycle) {
         this.autoClimateTimer += dt;
-        if (this.autoClimateTimer >= 42) {
+        if (this.autoClimateTimer >= 65) {
           this.autoClimateTimer = 0;
-          const cycle: WeatherMode[] = ['sunny', 'golden', 'night', 'mist', 'storm', 'sunny'];
-          this.autoClimateIdx = (this.autoClimateIdx + 1) % cycle.length;
-          this.weather.setWeather(cycle[this.autoClimateIdx]);
-          this.showToast(`Climate Shift: ${cycle[this.autoClimateIdx].toUpperCase()}`);
+          const weatherCycle: WeatherMode[] = ['sunny', 'sunny', 'mist', 'storm', 'sunny'];
+          this.autoClimateIdx = (this.autoClimateIdx + 1) % weatherCycle.length;
+          this.weather.setWeather(weatherCycle[this.autoClimateIdx], false);
+          this.showToast(`Weather Shift: ${weatherCycle[this.autoClimateIdx].toUpperCase()}`);
         }
       }
 
@@ -1079,6 +1082,7 @@ export class ApexGame {
       score: this.score,
       combo: this.combo,
       weather: this.weather.weather,
+      timeLabel: this.weather.timeLabel,
       season: this.weather.season,
       festival: this.weather.festival,
       cameraMode: CAMERA_MODES[this.cameraModeIdx],

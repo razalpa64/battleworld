@@ -13,10 +13,15 @@ export interface WeatherSystem {
   festival: boolean;
   nightFactor: number;
   wetness: number;
+  timeOfDay: number; // 0..24 continuous solar clock!
+  autoCycle: boolean;
+  timeLabel: string;
   sunMesh: THREE.Mesh;
-  setWeather: (w: WeatherMode) => void;
+  setWeather: (w: WeatherMode, jumpClock?: boolean) => void;
   setSeason: (s: SeasonMode) => void;
   setFestival: (on: boolean) => void;
+  setTimeOfDay: (hour: number) => void;
+  setAutoCycle: (on: boolean) => void;
   setParticleScale: (scale: number) => void;
   setIblEnabled: (enabled: boolean) => void;
   update: (
@@ -170,6 +175,108 @@ export function createWeatherSystem(
   let envDirty = true;
   let lightningFlash = 0;
 
+  // Smooth continuous 24-hour clock: starts at 9:30 AM (bright crisp morning!)
+  // Full 24h cycle = 240 seconds (4 minutes) -> silky natural transitions!
+  let timeOfDay = 9.5;
+  let autoCycle = true;
+
+  // Reusable local warm streetlamp glow pool that follows the player at night (readable streets!)
+  const nightLampLight = new THREE.PointLight(0xffcb80, 0, 52, 1.35);
+  scene.add(nightLampLight);
+
+  const curSunCol = new THREE.Color(0xfff0cc);
+  const curHemiSky = new THREE.Color(0x7cb8ff);
+  const curHemiGnd = new THREE.Color(0x363029);
+  const curFogCol = new THREE.Color(0x7fb2e8);
+  const tmpColA = new THREE.Color();
+  const tmpColB = new THREE.Color();
+  const tmpColC = new THREE.Color();
+  const tmpColD = new THREE.Color();
+
+  const formatClock = (h: number): string => {
+    const wrapped = ((h % 24) + 24) % 24;
+    const hh = Math.floor(wrapped);
+    const mm = Math.floor((wrapped - hh) * 60);
+    const phase =
+      wrapped >= 5 && wrapped < 7.5
+        ? 'DAWN'
+        : wrapped >= 7.5 && wrapped < 11.5
+        ? 'MORNING'
+        : wrapped >= 11.5 && wrapped < 15.5
+        ? 'NOON'
+        : wrapped >= 15.5 && wrapped < 18.0
+        ? 'AFTERNOON'
+        : wrapped >= 18.0 && wrapped < 20.0
+        ? 'EVENING'
+        : 'NIGHT';
+    return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} · ${phase}`;
+  };
+
+  interface TimeKeyframe {
+    hour: number;
+    elev: number;
+    azimuth: number;
+    sun: number;
+    sunInt: number;
+    hemiSky: number;
+    hemiGnd: number;
+    hemiInt: number;
+    fog: number;
+    fogDens: number;
+    night: number;
+    turbidity: number;
+    rayleigh: number;
+  }
+
+  const SOLAR_KEYFRAMES: TimeKeyframe[] = [
+    // Deep readable moonlit night (NEVER pitch black!)
+    { hour: 0.0,  elev: 34, azimuth: 165, sun: 0x8cb8ff, sunInt: 1.05, hemiSky: 0x354f85, hemiGnd: 0x1e2636, hemiInt: 0.72, fog: 0x1c2b48, fogDens: 0.00048, night: 1.0, turbidity: 2.0, rayleigh: 0.45 },
+    { hour: 4.5,  elev: 28, azimuth: 130, sun: 0x84a8e8, sunInt: 0.95, hemiSky: 0x2e4578, hemiGnd: 0x1b2230, hemiInt: 0.68, fog: 0x22304f, fogDens: 0.0005,  night: 0.95, turbidity: 2.4, rayleigh: 0.65 },
+    // Dawn / Sunrise
+    { hour: 6.2,  elev: 8,  azimuth: 92,  sun: 0xffa97a, sunInt: 1.85, hemiSky: 0x9987c2, hemiGnd: 0x3d3336, hemiInt: 0.62, fog: 0xc9968c, fogDens: 0.00042, night: 0.35, turbidity: 4.8, rayleigh: 2.1 },
+    // Morning
+    { hour: 9.0,  elev: 30, azimuth: 112, sun: 0xfff0cc, sunInt: 2.95, hemiSky: 0x7cb8ff, hemiGnd: 0x38322b, hemiInt: 0.56, fog: 0x8cb8e8, fogDens: 0.00022, night: 0.0, turbidity: 2.0, rayleigh: 1.65 },
+    // Bright Noon
+    { hour: 12.5, elev: 58, azimuth: 152, sun: 0xfff7e6, sunInt: 3.3,  hemiSky: 0x6ea8ff, hemiGnd: 0x3d3830, hemiInt: 0.54, fog: 0x7fb2e8, fogDens: 0.00018, night: 0.0, turbidity: 1.7, rayleigh: 1.5 },
+    // Golden Afternoon
+    { hour: 16.5, elev: 28, azimuth: 215, sun: 0xffd59c, sunInt: 3.05, hemiSky: 0x8fb0e8, hemiGnd: 0x3d342c, hemiInt: 0.58, fog: 0xbda38e, fogDens: 0.00026, night: 0.05, turbidity: 3.4, rayleigh: 1.9 },
+    // Evening / Sunset
+    { hour: 18.7, elev: 7,  azimuth: 248, sun: 0xff9452, sunInt: 2.05, hemiSky: 0x8c6fa8, hemiGnd: 0x342a30, hemiInt: 0.64, fog: 0xba7c6e, fogDens: 0.00042, night: 0.42, turbidity: 5.5, rayleigh: 2.4 },
+    // Dusk into Night
+    { hour: 20.5, elev: 24, azimuth: 210, sun: 0x8cb8ff, sunInt: 1.1,  hemiSky: 0x38528a, hemiGnd: 0x1e2636, hemiInt: 0.72, fog: 0x1e2d4d, fogDens: 0.00048, night: 0.92, turbidity: 2.2, rayleigh: 0.55 },
+    { hour: 24.0, elev: 34, azimuth: 165, sun: 0x8cb8ff, sunInt: 1.05, hemiSky: 0x354f85, hemiGnd: 0x1e2636, hemiInt: 0.72, fog: 0x1c2b48, fogDens: 0.00048, night: 1.0, turbidity: 2.0, rayleigh: 0.45 },
+  ];
+
+  const sampleSolar = (hour: number) => {
+    const h = ((hour % 24) + 24) % 24;
+    let a = SOLAR_KEYFRAMES[0];
+    let b = SOLAR_KEYFRAMES[SOLAR_KEYFRAMES.length - 1];
+    for (let i = 0; i < SOLAR_KEYFRAMES.length - 1; i++) {
+      if (h >= SOLAR_KEYFRAMES[i].hour && h <= SOLAR_KEYFRAMES[i + 1].hour) {
+        a = SOLAR_KEYFRAMES[i];
+        b = SOLAR_KEYFRAMES[i + 1];
+        break;
+      }
+    }
+    const span = Math.max(0.001, b.hour - a.hour);
+    const tRaw = (h - a.hour) / span;
+    const t = tRaw * tRaw * (3 - 2 * tRaw); // smoothstep interpolation
+    return {
+      elev: THREE.MathUtils.lerp(a.elev, b.elev, t),
+      azimuth: THREE.MathUtils.lerp(a.azimuth, b.azimuth, t),
+      sun: tmpColA.setHex(a.sun).lerp(tmpColB.setHex(b.sun), t),
+      sunInt: THREE.MathUtils.lerp(a.sunInt, b.sunInt, t),
+      hemiSky: tmpColC.setHex(a.hemiSky).lerp(new THREE.Color(b.hemiSky), t),
+      hemiGnd: tmpColD.setHex(a.hemiGnd).lerp(new THREE.Color(b.hemiGnd), t),
+      hemiInt: THREE.MathUtils.lerp(a.hemiInt, b.hemiInt, t),
+      fog: new THREE.Color(a.fog).lerp(new THREE.Color(b.fog), t),
+      fogDens: THREE.MathUtils.lerp(a.fogDens, b.fogDens, t),
+      night: THREE.MathUtils.lerp(a.night, b.night, t),
+      turbidity: THREE.MathUtils.lerp(a.turbidity, b.turbidity, t),
+      rayleigh: THREE.MathUtils.lerp(a.rayleigh, b.rayleigh, t),
+    };
+  };
+
   const pmrem = { gen: null as THREE.PMREMGenerator | null };
   const envRTCache = new Map<string, THREE.WebGLRenderTarget>();
   const dummy = new THREE.Object3D();
@@ -215,12 +322,33 @@ export function createWeatherSystem(
     season: currentSeason,
     festival: festivalActive,
     nightFactor: 0.0,
-    wetness: 0.1,
+    wetness: 0.06,
+    timeOfDay,
+    autoCycle,
+    timeLabel: formatClock(timeOfDay),
     sunMesh,
-    setWeather(w: WeatherMode) {
+    setWeather(w: WeatherMode, jumpClock = true) {
       currentWeather = w;
       state.weather = w;
+      // Only jump solar clock when user manually clicks a time-of-day preset in Settings!
+      if (jumpClock) {
+        if (w === 'night') timeOfDay = 22.0;
+        else if (w === 'golden') timeOfDay = 17.5;
+        else if (w === 'sunny') timeOfDay = 10.5;
+      }
+      state.timeOfDay = timeOfDay;
+      state.timeLabel = formatClock(timeOfDay);
       envDirty = true;
+    },
+    setTimeOfDay(hour: number) {
+      timeOfDay = ((hour % 24) + 24) % 24;
+      state.timeOfDay = timeOfDay;
+      state.timeLabel = formatClock(timeOfDay);
+      envDirty = true;
+    },
+    setAutoCycle(on: boolean) {
+      autoCycle = on;
+      state.autoCycle = on;
     },
     setSeason(s: SeasonMode) {
       currentSeason = s;
@@ -254,136 +382,90 @@ export function createWeatherSystem(
       renderer: THREE.WebGLRenderer,
       fogPassUniforms?: Record<string, { value: unknown }>
     ) {
-      // Photorealistic high-contrast natural daylight (NO milky Roblox fog!)
-      let sunElev = 32; // crisp diagonal golden-white sun
-      let sunAzimuth = 124;
-      let sunColHex = 0xfff0cc;
-      let sunInt = 3.25;
-      let hemiSky = 0x6ea8ff;
-      let hemiGround = 0x2c2822;
-      let hemiInt = 0.44;
-      let fogColHex = 0x7fb2e8;
-      let fogDens = 0.00018;
-      let targetWet = 0.04;
-      let targetNight = 0.0;
-      let turbidity = 1.8;
-      let rayleigh = 1.65;
+      // Advance smooth 24-hour solar clock (1 full day = 240s when autoCycle ON)
+      if (autoCycle) {
+        timeOfDay = (timeOfDay + dt * (24 / 240)) % 24;
+        state.timeOfDay = timeOfDay;
+      }
+      state.timeLabel = formatClock(timeOfDay);
+
+      // Smoothly interpolate sun, sky, fog, and moonlit night lighting from the 24h solar curve!
+      const solar = sampleSolar(timeOfDay);
+      let sunElev = solar.elev;
+      const sunAzimuth = solar.azimuth;
+      curSunCol.copy(solar.sun);
+      let sunInt = solar.sunInt;
+      curHemiSky.copy(solar.hemiSky);
+      curHemiGnd.copy(solar.hemiGnd);
+      let hemiInt = solar.hemiInt;
+      curFogCol.copy(solar.fog);
+      let fogDens = solar.fogDens;
+      let targetWet = 0.05;
+      const targetNight = solar.night;
+      let turbidity = solar.turbidity;
+      let rayleigh = solar.rayleigh;
       let rayIntensity = 0.05;
       let mistHaze = 0.004;
 
-      if (currentWeather === 'golden') {
-        sunElev = 24;
-        sunAzimuth = 62;
-        sunColHex = 0xffcf96;
-        sunInt = 2.85;
-        hemiSky = 0xffd2b0;
-        hemiGround = 0x453d4f;
-        hemiInt = 1.05;
-        fogColHex = 0xc99c82;
-        fogDens = 0.00072;
-        targetWet = 0.16;
-        targetNight = 0.14;
-        turbidity = 4.5;
-        rayleigh = 2.0;
-        rayIntensity = 0.14;
-        mistHaze = 0.04;
-      } else if (currentWeather === 'mist') {
-        sunElev = 20;
-        sunAzimuth = 115;
-        sunColHex = 0xdbeafe;
-        sunInt = 1.85;
-        hemiSky = 0xcbd5e1;
-        hemiGround = 0x475569;
-        hemiInt = 0.85;
-        fogColHex = 0xb4c7d9;
-        fogDens = 0.0024;
+      // Apply weather climate overlays smoothly ON TOP of time-of-day (never snaps to sudden night!)
+      if (currentWeather === 'mist') {
+        sunInt *= 0.72;
+        hemiInt *= 1.08;
+        curFogCol.lerp(new THREE.Color(0xaec2d4), 0.55);
+        fogDens = Math.max(fogDens, 0.0014);
         targetWet = 0.35;
-        targetNight = 0.1;
-        turbidity = 10;
-        rayleigh = 1.2;
-        rayIntensity = 0.15;
-        mistHaze = 0.14;
-      } else if (currentWeather === 'storm') {
-        sunElev = 18;
-        sunAzimuth = 135;
-        sunColHex = 0x94a3b8;
-        sunInt = 1.15;
-        hemiSky = 0x475569;
-        hemiGround = 0x1e293b;
-        hemiInt = 0.65;
-        fogColHex = 0x3b4c5e;
-        fogDens = 0.0024;
-        targetWet = 0.96;
-        targetNight = 0.58;
-        turbidity = 14;
-        rayleigh = 0.8;
-        rayIntensity = 0.06;
-        mistHaze = 0.18;
-
-        // Occasional lightning flash
-        if (Math.random() < dt * 0.22) {
-          lightningFlash = 1.0;
-        }
-        lightningFlash = Math.max(0, lightningFlash - dt * 5.2);
-        sunInt += lightningFlash * 6.5;
-      } else if (currentWeather === 'snow') {
-        sunElev = 22;
-        sunAzimuth = 125;
-        sunColHex = 0xe2e8f0;
-        sunInt = 1.9;
-        hemiSky = 0xdbeafe;
-        hemiGround = 0x94a3b8;
-        hemiInt = 0.95;
-        fogColHex = 0xcbd5e1;
-        fogDens = 0.0025;
-        targetWet = 0.25;
-        targetNight = 0.12;
         turbidity = 9;
-        rayleigh = 1.1;
-        rayIntensity = 0.12;
-        mistHaze = 0.2;
-      } else if (currentWeather === 'night') {
-        sunElev = -4;
-        sunAzimuth = 160;
-        sunColHex = 0x7aa2f7;
-        sunInt = 0.55;
-        hemiSky = 0x1e2b4d;
-        hemiGround = 0x0b1120;
-        hemiInt = 0.45;
-        fogColHex = 0x0d152b;
-        fogDens = 0.00145;
-        targetWet = 0.3;
-        targetNight = 1.0;
-        turbidity = 2.0;
-        rayleigh = 0.4;
-        rayIntensity = 0.02;
-        mistHaze = 0.06;
+        mistHaze = 0.12;
+      } else if (currentWeather === 'storm') {
+        sunInt *= 0.52;
+        hemiInt *= 0.85;
+        curFogCol.lerp(new THREE.Color(0x3a4a5e), 0.65);
+        fogDens = Math.max(fogDens, 0.0015);
+        targetWet = 0.96;
+        turbidity = 12;
+        rayleigh = 0.8;
+        mistHaze = 0.14;
+        if (Math.random() < dt * 0.2) lightningFlash = 1.0;
+        lightningFlash = Math.max(0, lightningFlash - dt * 5.2);
+        sunInt += lightningFlash * 4.5;
+      } else if (currentWeather === 'snow') {
+        sunInt *= 0.78;
+        hemiInt *= 1.1;
+        curFogCol.lerp(new THREE.Color(0xcbd5e1), 0.55);
+        fogDens = Math.max(fogDens, 0.0013);
+        targetWet = 0.25;
+        turbidity = 8;
+        mistHaze = 0.16;
       }
 
-      // Smoothly interpolate
-      state.wetness += (targetWet - state.wetness) * Math.min(1, dt * 2.5);
-      state.nightFactor += (targetNight - state.nightFactor) * Math.min(1, dt * 2.5);
+      // Smoothly update dynamic wetness & nightFactor
+      state.wetness += (targetWet - state.wetness) * Math.min(1, dt * 1.6);
+      state.nightFactor += (targetNight - state.nightFactor) * Math.min(1, dt * 2.2);
 
-      const phi = THREE.MathUtils.degToRad(90 - sunElev);
+      // Subtle warm golden streetlamp pool following the player at dusk/night so streets stay richly readable!
+      nightLampLight.position.set(playerPos.x, playerPos.y + 8.5, playerPos.z);
+      nightLampLight.intensity = state.nightFactor * 42;
+
+      const phi = THREE.MathUtils.degToRad(90 - Math.max(4, sunElev));
       const theta = THREE.MathUtils.degToRad(sunAzimuth);
       const sunVec = new THREE.Vector3().setFromSphericalCoords(1, phi, theta);
 
       const skyUniforms = sky.material.uniforms;
       skyUniforms['rayleigh'].value = rayleigh;
       skyUniforms['mieCoefficient'].value =
-        (currentWeather === 'mist' ? 0.012 : 0.0025) * (turbidity / 2.0);
+        (currentWeather === 'mist' ? 0.01 : 0.0025) * (turbidity / 2.0);
       skyUniforms['mieDirectionalG'].value = 0.82;
       skyUniforms['sunPosition'].value.copy(sunVec);
       if (skyUniforms['cloudCoverage']) {
         skyUniforms['cloudCoverage'].value =
-          currentWeather === 'storm' ? 0.82 : currentWeather === 'night' ? 0.25 : 0.45;
+          currentWeather === 'storm' ? 0.82 : state.nightFactor > 0.7 ? 0.25 : 0.42;
         skyUniforms['cloudDensity'].value =
-          currentWeather === 'storm' ? 0.85 : 0.42;
+          currentWeather === 'storm' ? 0.82 : 0.4;
       }
 
       shared.uSunDir.value.copy(sunVec).normalize();
-      shared.uSunColor.value.lerp(new THREE.Color(sunColHex), dt * 3);
-      shared.uFogColor.value.lerp(new THREE.Color(fogColHex), dt * 3);
+      shared.uSunColor.value.copy(curSunCol);
+      shared.uFogColor.value.copy(curFogCol);
       shared.uFogDensity.value = fogDens;
       shared.uWetness.value = state.wetness;
 
@@ -391,28 +473,28 @@ export function createWeatherSystem(
         currentSeason === 'winter' ? (currentWeather === 'snow' ? 1.0 : 0.78) : currentWeather === 'snow' ? 0.65 : 0.0;
       shared.uSnowAmount.value += (targetSnow - shared.uSnowAmount.value) * Math.min(1, dt * 1.5);
 
-      fog.color.copy(shared.uFogColor.value);
+      fog.color.copy(curFogCol);
       fog.density = fogDens;
 
-      // Keep sun shadow frustum centered on player for crisp shadows everywhere in the huge world!
+      // Keep sun shadow frustum centered on player for crisp shadows everywhere!
       const shadowSunOffset = sunVec.clone().multiplyScalar(140);
-      if (shadowSunOffset.y < 18) shadowSunOffset.y = 35; // moonlight angle at night
+      if (shadowSunOffset.y < 22) shadowSunOffset.y = 40;
       sunLight.position.copy(playerPos).add(shadowSunOffset);
       sunLight.target.position.copy(playerPos);
       sunLight.target.updateMatrixWorld();
-      sunLight.color.copy(shared.uSunColor.value);
+      sunLight.color.copy(curSunCol);
       sunLight.intensity = sunInt;
 
-      hemiLight.color.lerp(new THREE.Color(hemiSky), dt * 3);
-      hemiLight.groundColor.lerp(new THREE.Color(hemiGround), dt * 3);
-      hemiLight.intensity = iblEnabled ? hemiInt : hemiInt * 1.28;
+      hemiLight.color.copy(curHemiSky);
+      hemiLight.groundColor.copy(curHemiGnd);
+      hemiLight.intensity = iblEnabled ? hemiInt : hemiInt * 1.25;
 
       // Update world season & night lights
       world.updateSeasonColors(currentSeason, state.nightFactor);
 
       sunMesh.position.copy(playerPos).addScaledVector(sunVec, 950);
-      sunMesh.visible = sunVec.y > -0.02 && currentWeather !== 'night';
-      (sunMesh.material as THREE.MeshBasicMaterial).color.copy(shared.uSunColor.value);
+      sunMesh.visible = state.nightFactor < 0.75;
+      (sunMesh.material as THREE.MeshBasicMaterial).color.copy(curSunCol);
 
       // Update optional legacy Volumetric Fog / God Rays Post-Process uniforms
       if (fogPassUniforms) {
@@ -478,11 +560,11 @@ export function createWeatherSystem(
                 new THREE.ShaderMaterial({
                   side: THREE.BackSide,
                   uniforms: {
-                    uTop: { value: new THREE.Color(hemiSky) },
-                    uHoriz: { value: new THREE.Color(fogColHex) },
-                    uGround: { value: new THREE.Color(hemiGround) },
+                    uTop: { value: curHemiSky.clone() },
+                    uHoriz: { value: curFogCol.clone() },
+                    uGround: { value: curHemiGnd.clone() },
                     uSunDir: { value: sunVec.clone().normalize() },
-                    uSunCol: { value: new THREE.Color(sunColHex) },
+                    uSunCol: { value: curSunCol.clone() },
                   },
                   vertexShader: `
                     varying vec3 vDir;

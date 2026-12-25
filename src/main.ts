@@ -90,7 +90,7 @@ function updateHudDom(hud: HudState): void {
   latestHud = hud;
   titleCash.textContent = `$${hud.cash.toLocaleString()}`;
   elRegion.textContent = hud.regionName;
-  elWeatherBadge.textContent = `${hud.weather.toUpperCase()} · ${hud.season.toUpperCase()}`;
+  elWeatherBadge.textContent = hud.timeLabel;
   elFps.textContent = `${hud.fps} FPS`;
   elCam.textContent = hud.cameraMode.toUpperCase();
 
