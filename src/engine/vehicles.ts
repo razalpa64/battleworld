@@ -869,20 +869,17 @@ function buildNormalizedGLB(
           const cloned = (mat as THREE.MeshStandardMaterial).clone();
           cloned.color?.setHex(spec.color);
           cloned.side = THREE.DoubleSide;
-          if ('metalness' in cloned) cloned.metalness = Math.max(isHero ? 0.54 : 0.42, Math.min(0.74, cloned.metalness ?? 0.6));
+          if ('metalness' in cloned) cloned.metalness = Math.max(isHero ? 0.58 : 0.45, Math.min(0.78, cloned.metalness ?? 0.62));
           // CRITICAL FIX: NEVER allow roughness === 0 (causes pitch-black rear & specular singularities on BMW M4!)
-          if ('roughness' in cloned) cloned.roughness = THREE.MathUtils.clamp(isHero ? 0.22 : 0.32, 0.16, 0.65);
-          if (isHero) {
-            if ((cloned as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial) {
-              const phys = cloned as THREE.MeshPhysicalMaterial;
-              phys.clearcoat = 1.0;
-              phys.clearcoatRoughness = 0.07;
-              enhanceVehicleFresnelMaterial(phys, shared, 0.52);
-            } else {
-              enhanceVehicleFresnelMaterial(cloned, shared, 0.46);
-            }
-          } else if ((cloned as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial) {
-            (cloned as THREE.MeshPhysicalMaterial).clearcoat = 0.0;
+          if ('roughness' in cloned) cloned.roughness = THREE.MathUtils.clamp(isHero ? 0.19 : 0.28, 0.14, 0.62);
+          // Automotive Clearcoat Metallic Flake + Pearl Flip + Orange-Peel + Dynamic Reflection on ALL cars!
+          if ((cloned as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial) {
+            const phys = cloned as THREE.MeshPhysicalMaterial;
+            phys.clearcoat = 1.0;
+            phys.clearcoatRoughness = isHero ? 0.055 : 0.09;
+            enhanceVehicleFresnelMaterial(phys, shared, isHero ? 0.62 : 0.36, isHero ? 1.15 : 0.72);
+          } else {
+            enhanceVehicleFresnelMaterial(cloned, shared, isHero ? 0.58 : 0.32, isHero ? 1.05 : 0.65);
           }
           paintMats.push(cloned);
           ownedMats.push(cloned);
@@ -1340,7 +1337,7 @@ export function createVehicleMesh(
     clearcoat: 1.0,
     clearcoatRoughness: 0.06,
   });
-  enhanceVehicleFresnelMaterial(paintMat, shared, 0.52);
+  enhanceVehicleFresnelMaterial(paintMat, shared, 0.62, 1.1);
   ownedMats.push(paintMat);
 
   const carbonMat = new THREE.MeshStandardMaterial({

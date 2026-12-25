@@ -4,10 +4,21 @@ import { loadCoreAssetsWithProgress, LoadedAssets, loadCustomGLBFile } from '../
 import { SoundEngine } from '../engine/audio';
 import { CameraMode, CameraRig } from '../engine/cameraRig';
 import { HumanOutfitId } from '../engine/characters';
+import { CSMShadowSystem } from '../engine/csmShadows';
+import { DynamicReflectionSystem } from '../engine/dynamicReflection';
+import {
+  DEFAULT_WORLD_MAP_VIEW,
+  renderSolaraMinimap,
+  renderSolaraWorldMap,
+  screenToWorld,
+  WorldMapViewState,
+} from '../engine/mapRenderer';
+import { VelocityObjectEntry } from '../engine/motionBlur';
 import { MissionDef, MISSION_CATALOG, MissionCompletionSummary, MissionManager, MissionProgress } from '../engine/missions';
 import { FIXED_DT, PhysicsWorld, VehicleControlsInput, VehicleTelemetry } from '../engine/physicsWorld';
 import { AAAPostPipeline } from '../engine/postProcessing';
 import { createPlayerCharacter, PlayerCharacter, stepPlayerOnFoot } from '../engine/playerController';
+import { RippleSimulationSystem } from '../engine/rippleSimulation';
 import { createSharedUniforms, SharedShaderUniforms } from '../engine/shaders';
 import { ShowroomScene } from '../engine/showroomScene';
 import {
@@ -167,11 +178,21 @@ export class ApexGame {
   private ai!: CityAISystem;
   private missions!: MissionManager;
   public vfx!: VFXSystem;
-  private showroom = new ShowroomScene();
+  private showroom!: ShowroomScene;
   private input = new InputManager();
   private postPipeline!: AAAPostPipeline;
+  private csmShadows: CSMShadowSystem | null = null;
+  private dynamicReflection: DynamicReflectionSystem | null = null;
+  private rippleSim: RippleSimulationSystem | null = null;
   private sunScreenPos = new THREE.Vector2(0.5, 0.5);
   private sunColorScratch = new THREE.Color(0xfff5e0);
+  private exhaustSmokeTimer = 0;
+  private coastalRippleTimer = 0;
+  private waterfallRippleTimer = 0;
+  private worldMapView: WorldMapViewState = { ...DEFAULT_WORLD_MAP_VIEW };
+  private customWaypoint: { x: number; z: number; label?: string } | null = null;
+  private minimapHeadingUp = false;
+  private vehicleVelScratch = new THREE.Vector3();
 
   // GTA-style On-Foot Weapons & Combat state
   private weaponAmmo: Record<WeaponId, { mag: number; magMax: number; reserve: number }> = {
@@ -305,18 +326,12 @@ export class ApexGame {
     this.ambientLight = new THREE.AmbientLight(0xdbeafe, 0.28);
     this.sunLight = new THREE.DirectionalLight(0xfff5e0, 2.35);
     this.sunLight.position.set(85, 130, 65);
-    this.sunLight.castShadow = this.activeGraphicsConfig.shadowsEnabled;
-    const sRes = Math.max(512, this.activeGraphicsConfig.shadowMapSize || 512);
-    this.sunLight.shadow.mapSize.set(sRes, sRes);
-    this.sunLight.shadow.camera.near = 20;
-    this.sunLight.shadow.camera.far = Math.max(300, this.activeGraphicsConfig.shadowDistance * 2.6);
-    const sHalf = Math.min(120, Math.max(50, this.activeGraphicsConfig.shadowDistance * 0.85));
-    this.sunLight.shadow.camera.left = -sHalf;
-    this.sunLight.shadow.camera.right = sHalf;
-    this.sunLight.shadow.camera.top = sHalf;
-    this.sunLight.shadow.camera.bottom = -sHalf;
-    this.sunLight.shadow.bias = -0.0005;
+    // Authoritative directional sunlight & Cascaded Shadow Maps are managed by WeatherClimateSystem + CSMShadowSystem
+    this.sunLight.castShadow = false;
+    this.sunLight.intensity = 0;
     this.scene.add(this.hemiLight, this.ambientLight, this.sunLight, this.sunLight.target);
+
+    this.showroom = new ShowroomScene(this.renderer);
 
     this.activeCustomConfig = this.saveSystem.getVehicleCustom(this.saveSystem.state.equippedVehicleId);
 
@@ -395,6 +410,42 @@ export class ApexGame {
       this.applyTimeAndWeatherFromSettings();
 
       this.postPipeline = new AAAPostPipeline(this.renderer, this.scene, this.camera);
+
+      // Initialize AAA Rendering Modules: Cascaded Shadow Maps, Dynamic Reflections, GPU Ripple Simulation
+      try {
+        this.csmShadows = new CSMShadowSystem(this.scene, this.camera, this.weather.sunLight, {
+          cascades: 3,
+          maxFar: 320,
+          shadowMapSize: this.activeGraphicsConfig.preset === 'ultra' ? 2048 : 1536,
+          lightMargin: 140,
+        });
+      } catch {
+        this.csmShadows = null;
+      }
+
+      try {
+        this.dynamicReflection = new DynamicReflectionSystem(this.renderer, this.scene, {
+          cubeSize: 128,
+          updateIntervalMs: 420,
+        });
+        this.weather.setDynamicEnvManaged(this.activeGraphicsConfig.dynamicReflectionEnabled);
+      } catch {
+        this.dynamicReflection = null;
+      }
+
+      try {
+        this.rippleSim = new RippleSimulationSystem(this.renderer, this.shared);
+        // Seed initial live coastal surf & waterfall ripple rings
+        this.rippleSim.triggerCoastalSplash(415, -25, 0.72);
+        this.rippleSim.triggerCoastalSplash(432, 55, 0.65);
+        if (this.world?.waterfallImpactPos) {
+          const wf = this.world.waterfallImpactPos;
+          this.rippleSim.addRipple(wf.x, wf.z, 0.85, 2.8, 8.5);
+        }
+      } catch {
+        this.rippleSim = null;
+      }
+
       this.applyPostPipelineConfig();
 
       const equippedSpec = VEHICLE_MAP[this.saveSystem.state.equippedVehicleId] ?? VEHICLE_MAP.veloce_gt;
@@ -430,6 +481,11 @@ export class ApexGame {
       this.playerChar.group.visible = false;
       this.scene.add(this.playerChar.group);
 
+      // Register all scene PBR materials with 3-Cascade CSM Shadows (non-destructively preserving POM, Clearcoat Flake & Leaf Translucency!)
+      if (this.csmShadows) {
+        this.csmShadows.registerObject(this.scene);
+      }
+
       this.resetPlayerToSpawn(PLAYER_START_SPAWN.x, PLAYER_START_SPAWN.z, PLAYER_START_SPAWN.heading, false);
 
       const rmGeo = new THREE.ConeGeometry(1.4, 3.0, 4);
@@ -463,20 +519,147 @@ export class ApexGame {
   }
 
   private applyPostPipelineConfig(): void {
-    if (!this.postPipeline) return;
-    const preset = this.activeGraphicsConfig.preset;
-    this.postPipeline.configure(this.activeGraphicsConfig, this.adaptiveScaleFactor, this.touchEnabled);
-    const w = this.renderer.domElement.clientWidth || window.innerWidth;
-    const h = this.renderer.domElement.clientHeight || window.innerHeight;
-    this.postPipeline.setSize(w, h);
+    const cfg = this.activeGraphicsConfig;
+    if (this.postPipeline) {
+      this.postPipeline.configure(cfg, this.adaptiveScaleFactor, this.touchEnabled);
+      const w = this.renderer.domElement.clientWidth || window.innerWidth;
+      const h = this.renderer.domElement.clientHeight || window.innerHeight;
+      this.postPipeline.setSize(w, h);
+    }
+    if (this.csmShadows) {
+      const csmOn = cfg.csmShadowsEnabled && !this.touchEnabled && this.adaptiveScaleFactor >= 0.72;
+      this.csmShadows.setQuality(csmOn ? cfg.preset : 'low');
+      if (!csmOn && this.weather) {
+        this.weather.sunLight.castShadow = cfg.shadowsEnabled;
+      }
+    }
+    if (this.dynamicReflection) {
+      const dynOn = cfg.dynamicReflectionEnabled && !this.touchEnabled && this.adaptiveScaleFactor >= 0.72;
+      this.dynamicReflection.setQuality(dynOn ? cfg.preset : 'low');
+      this.weather?.setDynamicEnvManaged(dynOn);
+    }
+    if (this.rippleSim) {
+      if (cfg.rippleSimulationEnabled) {
+        this.rippleSim.setQuality(cfg.preset);
+      } else {
+        this.shared.uHasRippleTex.value = 0;
+      }
+    }
+    // Live shader toggles for Parallax Occlusion Mapping & Leaf Translucency
+    this.shared.uPomQuality.value = cfg.parallaxOcclusionEnabled
+      ? cfg.preset === 'ultra'
+        ? 3.0
+        : cfg.preset === 'high'
+          ? 2.0
+          : 1.0
+      : 0.0;
+    this.shared.uLeafTranslucencyScale.value = cfg.leafTranslucencyEnabled ? 1.0 : 0.0;
     if (this.world) {
       const enablePlanar =
-        !this.touchEnabled && (preset === 'high' || preset === 'ultra' || (preset === 'medium' && this.adaptiveScaleFactor >= 0.82));
+        !this.touchEnabled && (cfg.preset === 'high' || cfg.preset === 'ultra' || (cfg.preset === 'medium' && this.adaptiveScaleFactor >= 0.82));
       this.world.setPlanarReflections(enablePlanar);
     }
   }
 
-  private renderWorldFrame(): void {
+  private collectMotionBlurEntries(focusPos: THREE.Vector3): VelocityObjectEntry[] {
+    const entries: VelocityObjectEntry[] = [];
+    if (!this.activeGraphicsConfig.perObjectMotionBlurEnabled) return entries;
+
+    if (this.inCar && this.playerVehicle?.group) {
+      const sp = this.fixedVel.length();
+      if (sp > 1.8 || this.lastTelemetry?.isDrifting || this.lastTelemetry?.isBoosting) {
+        entries.push({
+          object: this.playerVehicle.group,
+          velocity: this.fixedVel,
+          angularSpeed: this.lastTelemetry?.isDrifting ? 4.2 : 0,
+          speedBoost: this.lastTelemetry?.isBoosting ? 1.55 : this.lastTelemetry?.isDrifting ? 1.35 : 1.0,
+          radius: 2.35,
+          heightOffset: 0.78,
+        });
+      }
+    } else if (!this.inCar && this.playerChar?.group) {
+      this.vehicleVelScratch.set(Math.sin(this.playerChar.heading), 0, Math.cos(this.playerChar.heading));
+      const onFootSp = this.playerChar.isSprinting ? 6.8 : this.playerChar.isAiming ? 0 : 2.2;
+      if (this.playerChar.isSprinting) {
+        this.vehicleVelScratch.multiplyScalar(onFootSp);
+        entries.push({
+          object: this.playerChar.group,
+          velocity: this.vehicleVelScratch,
+          speedBoost: 1.35,
+          radius: 1.0,
+          heightOffset: 1.15,
+        });
+      }
+    }
+
+    // Nearby fast AI traffic vehicles for genuine per-object motion blur across traffic!
+    if (this.ai?.traffic) {
+      for (let i = 0; i < this.ai.traffic.length && entries.length < 14; i++) {
+        const tv = this.ai.traffic[i];
+        if (!tv || !tv.active || !tv.vehicle.group.visible) continue;
+        const dSq = tv.vehicle.pos.distanceToSquared(focusPos);
+        if (dSq > 65 * 65) continue;
+        const spd = Math.abs(tv.currentSpeed);
+        if (spd < 3.2) continue;
+        const hdg = tv.vehicle.heading;
+        this.vehicleVelScratch.set(Math.sin(hdg) * spd, 0, Math.cos(hdg) * spd);
+        entries.push({
+          object: tv.vehicle.group,
+          velocity: this.vehicleVelScratch.clone(),
+          speedBoost: 1.0,
+          radius: 2.1,
+          heightOffset: 0.75,
+        });
+      }
+    }
+
+    // Active mission rival racers
+    if (this.missions?.progress?.rivals?.length) {
+      const rivals = this.missions.getRivalInstances();
+      for (let i = 0; i < rivals.length && entries.length < 18; i++) {
+        const r = rivals[i];
+        if (r.vehicle.pos.distanceToSquared(focusPos) > 85 * 85) continue;
+        const hdg = r.vehicle.heading;
+        this.vehicleVelScratch.set(Math.sin(hdg) * r.speed, 0, Math.cos(hdg) * r.speed);
+        entries.push({
+          object: r.vehicle.group,
+          velocity: this.vehicleVelScratch.clone(),
+          speedBoost: 1.25,
+          radius: 2.2,
+          heightOffset: 0.75,
+        });
+      }
+    }
+
+    return entries;
+  }
+
+  private renderWorldFrame(dt = 1 / 60): void {
+    const focusPos =
+      this.screen === 'menu' && this.menuShowcaseVehicle
+        ? this.menuShowcaseVehicle.pos
+        : this.inCar && this.playerVehicle
+          ? this.playerVehicle.pos
+          : this.playerChar
+            ? this.playerChar.pos
+            : this.camera.position;
+
+    // 1. Update Cascaded Shadow Maps frustums & texel-snapped cascade positions
+    if (this.csmShadows && this.weather) {
+      this.csmShadows.setSunState(this.shared.uSunDir.value, this.weather.sunLight.color, this.weather.sunIntensity);
+      this.csmShadows.update(this.camera.position);
+    }
+
+    // 2. Update Dynamic Environment Reflection Probe around active vehicle/player
+    if (this.dynamicReflection && this.weather) {
+      this.dynamicReflection.setLightingState(this.weather.nightFactor, this.weather.wetness);
+      this.shared.uDynamicReflStrength.value = this.dynamicReflection.getDynamicStrength();
+      const hideList: THREE.Object3D[] = [];
+      if (this.inCar && this.playerVehicle?.group) hideList.push(this.playerVehicle.group);
+      if (this.screen === 'menu' && this.menuShowcaseVehicle?.group) hideList.push(this.menuShowcaseVehicle.group);
+      this.dynamicReflection.update(performance.now(), focusPos, hideList);
+    }
+
     const doFinalRender = () => {
       if (this.postPipeline && this.weather) {
         this.tmpScratchA.copy(this.shared.uSunDir.value).normalize();
@@ -485,6 +668,36 @@ export class ApexGame {
           this.scene.fog instanceof THREE.FogExp2
             ? this.scene.fog.color
             : this.shared.uSkyHorizonColor.value;
+        const heatSources = this.vfx?.getHeatSources() ?? [];
+        const focusHeatSources: Array<{ worldPos: THREE.Vector3; radius: number; intensity: number }> = [...heatSources];
+        // Add live exhaust/nitro thermal shimmer source behind player vehicle when revving or boosting!
+        if (this.inCar && this.playerVehicle && this.screen === 'playing') {
+          const rpmFrac = (this.lastTelemetry?.rpm ?? 0) / Math.max(4000, this.playerVehicle.spec.physics.redlineRpm);
+          const load = this.lastTelemetry?.isBoosting ? 1.65 : Math.max(0, rpmFrac - 0.45) * 1.25;
+          if (load > 0.12) {
+            const hdg = this.playerVehicle.heading;
+            focusHeatSources.push({
+              worldPos: new THREE.Vector3(
+                this.playerVehicle.pos.x - Math.sin(hdg) * 2.35,
+                this.playerVehicle.pos.y + 0.55,
+                this.playerVehicle.pos.z - Math.cos(hdg) * 2.35
+              ),
+              radius: this.lastTelemetry?.isBoosting ? 2.8 : 1.85,
+              intensity: load,
+            });
+          }
+        }
+
+        const sunHeatFactor =
+          this.weather.weather === 'clear' ? 0.72 : this.weather.weather === 'partly_cloudy' ? 0.35 : 0.05;
+        const heatIntensity = (0.0019 + sunHeatFactor * 0.0016) * (this.activeGraphicsConfig.heatHazeEnabled ? 1.0 : 0.0);
+        this.shared.uHeatIntensity.value = heatIntensity;
+
+        const velocityEntries =
+          this.screen === 'playing' || this.screen === 'menu'
+            ? this.collectMotionBlurEntries(focusPos)
+            : [];
+
         this.postPipeline.render(
           this.scene,
           this.camera,
@@ -493,7 +706,16 @@ export class ApexGame {
           fogCol,
           this.weather.nightFactor,
           this.scene.fog instanceof THREE.FogExp2 ? this.scene.fog.density : 0.001,
-          this.elapsedTime
+          this.elapsedTime,
+          {
+            dt,
+            heatIntensity,
+            heatSources: focusHeatSources,
+            sunHeatFactor,
+            windDir: this.weather.windDir,
+            velocityEntries,
+            wetness: this.weather.wetness,
+          }
         );
       } else {
         this.renderer.render(this.scene, this.camera);
@@ -647,8 +869,44 @@ export class ApexGame {
         () => this.audio.playHonk()
       );
 
+      // GPU 2D Wave-Equation Ripple Simulation (Ocean surf, Sierra Falls cascade & Rain ripples!)
+      if (this.rippleSim) {
+        this.rippleSim.setRainIntensity(this.weather.getRainIntensity());
+        const waterSurfX = 418 + Math.sin(this.elapsedTime * 0.4) * 18;
+        const waterSurfZ = -35 + Math.cos(this.elapsedTime * 0.31) * 85;
+        this.coastalRippleTimer += dt;
+        if (this.coastalRippleTimer >= 1.15) {
+          this.coastalRippleTimer = 0;
+          this.rippleSim.addRipple(waterSurfX, waterSurfZ, 0.55 + Math.random() * 0.25, 2.2, 9.5);
+        }
+        // Sierra Falls waterfall plunge pool ripples when nearby
+        if (this.world?.waterfallImpactPos) {
+          const wf = this.world.waterfallImpactPos;
+          if (Math.hypot(focusPos.x - wf.x, focusPos.z - wf.z) < 160) {
+            this.waterfallRippleTimer += dt;
+            if (this.waterfallRippleTimer >= 0.45) {
+              this.waterfallRippleTimer = 0;
+              this.rippleSim.addRipple(
+                wf.x + (Math.random() - 0.5) * 3.5,
+                wf.z + (Math.random() - 0.5) * 2.5,
+                0.78,
+                2.4,
+                8.2
+              );
+            }
+          }
+        }
+        this.rippleSim.update(dt, focusPos.x, focusPos.z, 420);
+      }
+
       if (isSimRunning) {
-        this.vfx.update(simDt);
+        this.vfx.update(
+          simDt,
+          this.elapsedTime,
+          this.shared.uSunDir.value,
+          this.shared.uSunColor.value,
+          this.weather.windDir
+        );
       }
 
       if (this.inCar) {
@@ -676,7 +934,7 @@ export class ApexGame {
         );
       }
 
-      this.renderWorldFrame();
+      this.renderWorldFrame(dt);
       const renderMs = performance.now() - rStart;
 
       const distLabel = getDistrictLabel(focusPos.x, focusPos.z);
@@ -735,7 +993,9 @@ export class ApexGame {
     this.cameraRig.updateMenuCinematic(this.camera, this.elapsedTime);
 
     const r0 = performance.now();
-    this.renderWorldFrame();
+    this.vfx?.update(dt, this.elapsedTime, this.shared.uSunDir.value, this.shared.uSunColor.value, this.weather.windDir);
+    this.rippleSim?.update(dt, this.menuShowcaseVehicle.pos.x, this.menuShowcaseVehicle.pos.z, 420);
+    this.renderWorldFrame(dt);
     const renderMs = performance.now() - r0;
 
     this.audio.updateContinuousAudio(
@@ -845,6 +1105,21 @@ export class ApexGame {
       );
       if (this.weather.wetness > 0.25 && speedAbs > 7 && this.activeGraphicsConfig.particleScale > 0.2) {
         this.vfx.emitWaterSpray(this.tmpScratchA, this.fixedVel, this.weather.wetness);
+        if (this.rippleSim && Math.random() < 0.35) {
+          this.rippleSim.addRipple(this.tmpScratchA.x, this.tmpScratchA.z, 0.42, 1.8, 8.5);
+        }
+      }
+
+      // Volumetric FBM Exhaust Smoke + Nitro Heat Distortion Plume
+      this.exhaustSmokeTimer += dt;
+      const loadFactor = tel.isBoosting ? 1.0 : Math.min(1, tel.rpm / Math.max(4200, this.playerVehicle.spec.physics.redlineRpm));
+      if (this.exhaustSmokeTimer >= (tel.isBoosting ? 0.035 : 0.085) && this.activeGraphicsConfig.volumetricSmokeEnabled) {
+        this.exhaustSmokeTimer = 0;
+        const backDir = this.tmpScratchB.set(-Math.sin(this.playerVehicle.heading), 0, -Math.cos(this.playerVehicle.heading));
+        this.vfx.emitExhaustSmoke(this.tmpScratchA, backDir, loadFactor, tel.isBoosting);
+        if (tel.isBoosting && Math.random() < 0.45) {
+          this.vfx.emitBackfire(this.tmpScratchA, backDir, false);
+        }
       }
 
       let driftGain = 0;
@@ -1825,6 +2100,7 @@ export class ApexGame {
   public clearNavigationRoute(): void {
     this.activeRoutePts = [];
     this.activeRouteLabel = null;
+    this.customWaypoint = null;
     if (this.activeRouteWorldMarker) this.activeRouteWorldMarker.visible = false;
   }
 
@@ -2014,264 +2290,115 @@ export class ApexGame {
   }
 
   public renderMinimap(canvas: HTMLCanvasElement): void {
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    const w = canvas.width;
-    const h = canvas.height;
+    if (!this.ready) return;
     const focus = this.inCar ? this.playerVehicle.pos : this.playerChar.pos;
     const focusHdg = this.inCar ? this.playerVehicle.heading : this.playerChar.heading;
-    const viewRadius = 175;
-
-    const toMiniX = (wx: number) => w * 0.5 + ((wx - focus.x) / viewRadius) * (w * 0.5);
-    const toMiniY = (wz: number) => h * 0.5 + ((wz - focus.z) / viewRadius) * (h * 0.5);
-
-    ctx.clearRect(0, 0, w, h);
-    ctx.fillStyle = '#09131f';
-    ctx.fillRect(0, 0, w, h);
-
-    const drawZone = (x0: number, z0: number, x1: number, z1: number, fill: string) => {
-      ctx.fillStyle = fill;
-      const rx = toMiniX(x0);
-      const ry = toMiniY(z0);
-      ctx.fillRect(rx, ry, toMiniX(x1) - rx, toMiniY(z1) - ry);
-    };
-    drawZone(260, -740, 740, 740, '#0c3a57');
-    drawZone(-740, -740, 315, -205, '#1a2e22');
-    drawZone(-740, -155, -185, 360, '#193424');
-    drawZone(255, 125, 560, 390, '#292524');
-    drawZone(-185, -205, 260, 220, '#1e293b');
-
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    for (const seg of ROAD_SEGMENTS) {
-      const pts = getRoadSegmentSamples(seg);
-      if (pts.length < 2) continue;
-      ctx.beginPath();
-      ctx.moveTo(toMiniX(pts[0].x), toMiniY(pts[0].z));
-      for (let i = 1; i < pts.length; i++) {
-        ctx.lineTo(toMiniX(pts[i].x), toMiniY(pts[i].z));
-      }
-      ctx.strokeStyle = seg.isBridge ? '#38bdf8' : seg.kind === 'boulevard' || seg.kind === 'highway' ? '#cbd5e1' : '#64748b';
-      ctx.lineWidth = Math.max(1.5, (seg.width / viewRadius) * (w * 0.5) * 0.65);
-      ctx.stroke();
-    }
-
-    if (this.activeRoutePts.length > 1) {
-      ctx.beginPath();
-      ctx.moveTo(toMiniX(focus.x), toMiniY(focus.z));
-      for (const pt of this.activeRoutePts) {
-        ctx.lineTo(toMiniX(pt.x), toMiniY(pt.z));
-      }
-      ctx.strokeStyle = '#00e5ff';
-      ctx.lineWidth = 3;
-      ctx.stroke();
-    }
-
     const mProg = this.missions?.progress;
-    if (mProg && mProg.activeMission) {
-      const cps = mProg.activeMission.checkpoints;
-      for (let i = 0; i < cps.length; i++) {
-        const cx = toMiniX(cps[i].x);
-        const cy = toMiniY(cps[i].z);
-        ctx.fillStyle = i === mProg.checkpointIndex ? '#facc15' : i < mProg.checkpointIndex ? '#22c55e' : '#38bdf8';
-        ctx.beginPath();
-        ctx.arc(cx, cy, i === mProg.checkpointIndex ? 5 : 2.5, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.fillStyle = '#f97316';
-      for (const r of mProg.rivals) {
-        ctx.beginPath();
-        ctx.arc(toMiniX(r.pos.x), toMiniY(r.pos.z), 3, 0, Math.PI * 2);
-        ctx.fill();
+    const trafficBlips: { x: number; z: number; hostile?: boolean }[] = [];
+    if (this.ai?.traffic) {
+      for (let i = 0; i < this.ai.traffic.length; i++) {
+        const tv = this.ai.traffic[i];
+        if (!tv || !tv.active || !tv.vehicle.group.visible) continue;
+        if (Math.hypot(tv.vehicle.pos.x - focus.x, tv.vehicle.pos.z - focus.z) < 165) {
+          trafficBlips.push({ x: tv.vehicle.pos.x, z: tv.vehicle.pos.z });
+        }
       }
     }
-
-    for (const st of SERVICE_STATIONS) {
-      const sx = toMiniX(st.x);
-      const sy = toMiniY(st.z);
-      ctx.fillStyle = st.type === 'service' ? '#22d3ee' : '#fbbf24';
-      ctx.fillRect(sx - 3, sy - 3, 6, 6);
-    }
-
-    ctx.fillStyle = '#34d399';
-    for (const lm of LANDMARKS) {
-      const lx = toMiniX(lm.x);
-      const ly = toMiniY(lm.z);
-      ctx.fillRect(lx - 2.5, ly - 2.5, 5, 5);
-    }
-
-    ctx.save();
-    ctx.translate(w * 0.5, h * 0.5);
-    ctx.rotate(-focusHdg + Math.PI);
-    ctx.fillStyle = '#ff3b5c';
-    ctx.beginPath();
-    ctx.moveTo(0, -8);
-    ctx.lineTo(5.5, 6);
-    ctx.lineTo(0, 3);
-    ctx.lineTo(-5.5, 6);
-    ctx.closePath();
-    ctx.fill();
-    ctx.restore();
-
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.5)';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(1, 1, w - 2, h - 2);
+    renderSolaraMinimap(canvas, {
+      playerX: focus.x,
+      playerZ: focus.z,
+      playerHeading: focusHdg,
+      inCar: this.inCar,
+      viewRadius: 175,
+      headingUp: this.minimapHeadingUp,
+      activeRoutePts: this.activeRoutePts,
+      customWaypoint: this.customWaypoint,
+      checkpoints: mProg?.activeMission ? mProg.activeMission.checkpoints : undefined,
+      checkpointIndex: mProg?.checkpointIndex,
+      rivals: mProg?.activeMission ? mProg.rivals.map((r) => ({ x: r.pos.x, z: r.pos.z })) : undefined,
+      trafficBlips,
+    });
   }
 
-  public renderFullWorldMap(canvas: HTMLCanvasElement, selectedEventId?: string): void {
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    const w = canvas.width;
-    const h = canvas.height;
-    const mapMinX = -580;
-    const mapMaxX = 585;
-    const mapMinZ = -570;
-    const mapMaxZ = 420;
-    const sx = w / (mapMaxX - mapMinX);
-    const sz = h / (mapMaxZ - mapMinZ);
-    const toX = (wx: number) => (wx - mapMinX) * sx;
-    const toY = (wz: number) => (wz - mapMinZ) * sz;
-
-    ctx.clearRect(0, 0, w, h);
-    ctx.fillStyle = '#07111d';
-    ctx.fillRect(0, 0, w, h);
-
-    const zones: [number, number, number, number, string, string][] = [
-      [260, -570, 585, 420, '#0b3552', 'PACIFIC OCEAN'],
-      [-580, -570, 310, -205, '#163024', 'SIERRA CREST PASS'],
-      [-580, -155, -185, 360, '#183b28', 'PALM HEIGHTS SUBURBS'],
-      [255, 125, 565, 405, '#272324', 'IRONWORKS DOCKS'],
-      [-185, -205, 255, 215, '#1c2838', 'AURORA BAY DOWNTOWN'],
-    ];
-    ctx.font = '700 11px "Inter", system-ui, sans-serif';
-    for (const [x0, z0, x1, z1, fill, label] of zones) {
-      const rx = toX(x0);
-      const ry = toY(z0);
-      const rw = toX(x1) - rx;
-      const rh = toY(z1) - ry;
-      ctx.fillStyle = fill;
-      ctx.fillRect(rx, ry, rw, rh);
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
-      ctx.strokeRect(rx, ry, rw, rh);
-      ctx.fillStyle = 'rgba(226, 232, 240, 0.72)';
-      ctx.fillText(label, rx + 8, ry + 16);
-    }
-
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    for (const seg of ROAD_SEGMENTS) {
-      const pts = getRoadSegmentSamples(seg);
-      if (pts.length < 2) continue;
-      ctx.beginPath();
-      ctx.moveTo(toX(pts[0].x), toY(pts[0].z));
-      for (let i = 1; i < pts.length; i++) {
-        ctx.lineTo(toX(pts[i].x), toY(pts[i].z));
-      }
-      ctx.strokeStyle = seg.isBridge
-        ? '#38bdf8'
-        : seg.kind === 'boulevard'
-          ? '#e2e8f0'
-          : seg.kind === 'mountain'
-            ? '#a7f3d0'
-            : '#94a3b8';
-      ctx.lineWidth = seg.isBridge ? 4.5 : seg.kind === 'boulevard' ? 3.0 : 2.0;
-      ctx.stroke();
-    }
-
-    if (selectedEventId) {
-      const mDef = MISSION_CATALOG.find((m) => m.id === selectedEventId);
-      if (mDef) {
-        ctx.beginPath();
-        ctx.moveTo(toX(mDef.startX), toY(mDef.startZ));
-        for (const cp of mDef.checkpoints) {
-          ctx.lineTo(toX(cp.x), toY(cp.z));
-        }
-        ctx.strokeStyle = '#facc15';
-        ctx.lineWidth = 3;
-        ctx.setLineDash([6, 4]);
-        ctx.stroke();
-        ctx.setLineDash([]);
-      }
-    }
-
+  public renderFullWorldMap(
+    canvas: HTMLCanvasElement,
+    selectedEventId?: string,
+    selectedLandmarkId?: string,
+    selectedStationId?: string
+  ): void {
+    if (!this.ready) return;
     const focus = this.inCar ? this.playerVehicle.pos : this.playerChar.pos;
-    if (this.activeRoutePts.length > 1) {
-      ctx.beginPath();
-      ctx.moveTo(toX(focus.x), toY(focus.z));
-      for (const pt of this.activeRoutePts) {
-        ctx.lineTo(toX(pt.x), toY(pt.z));
-      }
-      ctx.strokeStyle = '#00e5ff';
-      ctx.lineWidth = 3.2;
-      ctx.stroke();
-    }
-
-    const discovered = this.saveSystem.state.career.discoveredLandmarks;
-    for (const lm of LANDMARKS) {
-      const lx = toX(lm.x);
-      const ly = toY(lm.z);
-      const found = discovered.includes(lm.id);
-      ctx.fillStyle = found ? '#34d399' : '#94a3b8';
-      ctx.beginPath();
-      ctx.arc(lx, ly, 4, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#e2e8f0';
-      ctx.font = '600 10px "Inter", system-ui, sans-serif';
-      ctx.fillText(lm.name, lx + 6, ly + 3);
-    }
-
-    for (const st of SERVICE_STATIONS) {
-      const px = toX(st.x);
-      const py = toY(st.z);
-      ctx.fillStyle = st.type === 'service' ? '#22d3ee' : '#fbbf24';
-      ctx.fillRect(px - 5, py - 5, 10, 10);
-      ctx.strokeStyle = '#020617';
-      ctx.lineWidth = 1.5;
-      ctx.strokeRect(px - 5, py - 5, 10, 10);
-      ctx.fillStyle = st.type === 'service' ? '#67e8f9' : '#fde68a';
-      ctx.font = '700 10px "Inter", system-ui, sans-serif';
-      ctx.fillText(st.name, px + 8, py + 3);
-    }
-
-    for (const m of MISSION_CATALOG) {
-      const mx = toX(m.startX);
-      const my = toY(m.startZ);
-      ctx.fillStyle =
-        m.type === 'street_race'
-          ? '#ef4444'
-          : m.type === 'time_trial'
-            ? '#38bdf8'
-            : m.type === 'drift_challenge'
-              ? '#f97316'
-              : m.type === 'delivery'
-                ? '#22c55e'
-                : '#a855f7';
-      ctx.beginPath();
-      ctx.arc(mx, my, 5.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#ffffff';
-      ctx.font = '700 9px "Inter", system-ui, sans-serif';
-      ctx.fillText(m.title, mx + 7, my - 4);
-    }
-
-    const px = toX(focus.x);
-    const py = toY(focus.z);
     const hdg = this.inCar ? this.playerVehicle.heading : this.playerChar.heading;
-    ctx.save();
-    ctx.translate(px, py);
-    ctx.rotate(-hdg + Math.PI);
-    ctx.fillStyle = '#ff3b5c';
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(0, -10);
-    ctx.lineTo(7, 8);
-    ctx.lineTo(0, 4);
-    ctx.lineTo(-7, 8);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-    ctx.restore();
+    renderSolaraWorldMap(canvas, {
+      playerX: focus.x,
+      playerZ: focus.z,
+      playerHeading: hdg,
+      inCar: this.inCar,
+      discoveredLandmarks: this.saveSystem.state.career.discoveredLandmarks,
+      selectedEventId,
+      selectedLandmarkId,
+      selectedStationId,
+      customWaypoint: this.customWaypoint,
+      activeRoutePts: this.activeRoutePts,
+      missions: MISSION_CATALOG.map((m) => ({
+        id: m.id,
+        title: m.title,
+        type: m.type,
+        startX: m.startX,
+        startZ: m.startZ,
+        checkpoints: m.checkpoints,
+      })),
+      view: this.worldMapView,
+      timeSec: this.elapsedTime,
+      nightFactor: this.weather?.nightFactor ?? 0,
+    });
+  }
+
+  public getWorldMapView(): WorldMapViewState {
+    return { ...this.worldMapView };
+  }
+
+  public updateWorldMapView(patch: Partial<WorldMapViewState>): WorldMapViewState {
+    this.worldMapView = { ...this.worldMapView, ...patch };
+    return this.worldMapView;
+  }
+
+  public resetWorldMapView(): WorldMapViewState {
+    const focus = this.inCar ? this.playerVehicle.pos : this.playerChar.pos;
+    this.worldMapView = {
+      ...DEFAULT_WORLD_MAP_VIEW,
+      centerX: focus.x,
+      centerZ: focus.z,
+      zoom: 1.65,
+    };
+    return this.worldMapView;
+  }
+
+  public worldMapScreenToWorld(px: number, py: number, canvasW: number, canvasH: number): { x: number; z: number } {
+    return screenToWorld(px, py, this.worldMapView, canvasW, canvasH);
+  }
+
+  public setCustomWaypoint(x: number, z: number, label = 'Custom Waypoint'): void {
+    const focus = this.inCar ? this.playerVehicle.pos : this.playerChar.pos;
+    this.customWaypoint = { x, z, label };
+    this.activeRoutePts = findRoadRoute(focus.x, focus.z, x, z);
+    this.activeRouteLabel = label;
+    this.audio.playUiClick();
+    const dist = Math.round(Math.hypot(x - focus.x, z - focus.z));
+    this.callbacks.onToast?.(`Waypoint set (${dist}m away)`, 'info');
+    this.emitHudSnapshot();
+  }
+
+  public clearCustomWaypoint(): void {
+    this.customWaypoint = null;
+    this.clearNavigationRoute();
+    this.audio.playUiClick();
+  }
+
+  public toggleMinimapHeadingUp(): boolean {
+    this.minimapHeadingUp = !this.minimapHeadingUp;
+    this.callbacks.onToast?.(this.minimapHeadingUp ? 'Minimap: Heading-Up Mode' : 'Minimap: North-Up Mode', 'info');
+    return this.minimapHeadingUp;
   }
 
   public toggleDebugPanel(): void {
@@ -2327,6 +2454,24 @@ export class ApexGame {
         <div><span>JS HEAP</span><b>${heapText}</b></div>
         <div><span>PRESET</span><b>${snap.preset.toUpperCase()}</b></div>
         <div><span>RES SCALE</span><b>${Math.round(snap.resolutionScale * 100)}%</b></div>
+        <div><span>AAA SHADERS</span><b>${[
+          this.csmShadows?.isEnabled() ? 'CSM' : null,
+          this.dynamicReflection?.isEnabled() ? 'DynRefl' : null,
+          this.activeGraphicsConfig.parallaxOcclusionEnabled ? 'POM' : null,
+          this.activeGraphicsConfig.leafTranslucencyEnabled ? 'LeafSSS' : null,
+        ]
+          .filter(Boolean)
+          .join(' · ')}</b></div>
+        <div><span>AAA FX</span><b>${[
+          this.rippleSim ? 'Ripple' : null,
+          this.activeGraphicsConfig.volumetricSmokeEnabled ? 'VolSmoke' : null,
+          this.postPipeline?.isGodRaysActive() ? 'GodRays' : null,
+          this.postPipeline?.isHeatHazeActive() ? 'HeatHaze' : null,
+          this.postPipeline?.isPerObjectMotionBlurActive() ? 'ObjMB' : null,
+        ]
+          .filter(Boolean)
+          .join(' · ')}</b></div>
+        <div><span>PHOTO SCAN</span><b>${this.world?.getPhotoscannedPropCount() ?? 0} props</b></div>
       `;
     }
     if (this.debugGraphCanvas) {
@@ -2540,6 +2685,9 @@ export class ApexGame {
     this.showroom?.dispose();
     this.playerVehicle?.dispose();
     this.menuShowcaseVehicle?.dispose();
+    this.csmShadows?.dispose();
+    this.dynamicReflection?.dispose();
+    this.rippleSim?.dispose();
     this.weather?.dispose();
     this.postPipeline?.dispose();
     this.renderer.dispose();

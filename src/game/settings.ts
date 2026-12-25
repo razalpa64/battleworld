@@ -25,6 +25,15 @@ export interface PresetValues {
   reflectionQuality: 'off' | 'low' | 'high';
   particleScale: number;
   terrainDetail: 'low' | 'medium' | 'high';
+  csmShadows: boolean;
+  parallaxOcclusion: boolean;
+  dynamicReflection: boolean;
+  leafTranslucency: boolean;
+  rippleSimulation: boolean;
+  volumetricSmoke: boolean;
+  heatHaze: boolean;
+  godRays: boolean;
+  perObjectMotionBlur: boolean;
   targetFps: number;
 }
 
@@ -46,6 +55,15 @@ export const GRAPHICS_PRESETS: Record<GraphicsPreset, PresetValues> = {
     reflectionQuality: 'low',
     particleScale: 0.45,
     terrainDetail: 'low',
+    csmShadows: false,
+    parallaxOcclusion: false,
+    dynamicReflection: false,
+    leafTranslucency: true,
+    rippleSimulation: false,
+    volumetricSmoke: false,
+    heatHaze: false,
+    godRays: false,
+    perObjectMotionBlur: false,
     targetFps: 30,
   },
   medium: {
@@ -65,6 +83,15 @@ export const GRAPHICS_PRESETS: Record<GraphicsPreset, PresetValues> = {
     reflectionQuality: 'low',
     particleScale: 0.75,
     terrainDetail: 'medium',
+    csmShadows: true,
+    parallaxOcclusion: true,
+    dynamicReflection: true,
+    leafTranslucency: true,
+    rippleSimulation: true,
+    volumetricSmoke: true,
+    heatHaze: true,
+    godRays: true,
+    perObjectMotionBlur: true,
     targetFps: 60,
   },
   high: {
@@ -84,6 +111,15 @@ export const GRAPHICS_PRESETS: Record<GraphicsPreset, PresetValues> = {
     reflectionQuality: 'high',
     particleScale: 1.0,
     terrainDetail: 'high',
+    csmShadows: true,
+    parallaxOcclusion: true,
+    dynamicReflection: true,
+    leafTranslucency: true,
+    rippleSimulation: true,
+    volumetricSmoke: true,
+    heatHaze: true,
+    godRays: true,
+    perObjectMotionBlur: true,
     targetFps: 60,
   },
   ultra: {
@@ -103,6 +139,15 @@ export const GRAPHICS_PRESETS: Record<GraphicsPreset, PresetValues> = {
     reflectionQuality: 'high',
     particleScale: 1.2,
     terrainDetail: 'high',
+    csmShadows: true,
+    parallaxOcclusion: true,
+    dynamicReflection: true,
+    leafTranslucency: true,
+    rippleSimulation: true,
+    volumetricSmoke: true,
+    heatHaze: true,
+    godRays: true,
+    perObjectMotionBlur: true,
     targetFps: 60,
   },
 };
@@ -118,6 +163,16 @@ export interface GameSettings {
   effectsQuality: number; // 0.2..1.0
   antialiasing: boolean;
   motionBlur: boolean;
+  perObjectMotionBlurEnabled: boolean;
+  perObjectMotionBlurStrength: number; // 0.4..1.6
+  csmShadowsEnabled: boolean;
+  parallaxOcclusionEnabled: boolean;
+  dynamicReflectionEnabled: boolean;
+  leafTranslucencyEnabled: boolean;
+  rippleSimulationEnabled: boolean;
+  volumetricSmokeEnabled: boolean;
+  heatHazeEnabled: boolean;
+  godRaysEnabled: boolean;
   frameRateLimit: FrameRateLimit;
   showDebugOverlay: boolean;
   simplifiedHud: boolean;
@@ -153,6 +208,16 @@ export const DEFAULT_SETTINGS: GameSettings = {
   effectsQuality: 0.9,
   antialiasing: true,
   motionBlur: false,
+  perObjectMotionBlurEnabled: true,
+  perObjectMotionBlurStrength: 1.0,
+  csmShadowsEnabled: true,
+  parallaxOcclusionEnabled: true,
+  dynamicReflectionEnabled: true,
+  leafTranslucencyEnabled: true,
+  rippleSimulationEnabled: true,
+  volumetricSmokeEnabled: true,
+  heatHazeEnabled: true,
+  godRaysEnabled: true,
   frameRateLimit: 0,
   showDebugOverlay: false,
   simplifiedHud: false,
@@ -276,6 +341,15 @@ export function applyPresetToSettings(preset: GraphicsPreset, current: GameSetti
     effectsQuality: p.effectsQuality,
     antialiasing: p.antialiasing,
     motionBlur: preset === 'ultra' ? current.motionBlur : false,
+    perObjectMotionBlurEnabled: p.perObjectMotionBlur,
+    csmShadowsEnabled: p.csmShadows,
+    parallaxOcclusionEnabled: p.parallaxOcclusion,
+    dynamicReflectionEnabled: p.dynamicReflection,
+    leafTranslucencyEnabled: p.leafTranslucency,
+    rippleSimulationEnabled: p.rippleSimulation,
+    volumetricSmokeEnabled: p.volumetricSmoke,
+    heatHazeEnabled: p.heatHaze,
+    godRaysEnabled: p.godRays,
   };
 }
 
@@ -296,6 +370,16 @@ export interface ResolvedGraphicsConfig {
   particleScale: number;
   antialiasing: boolean;
   terrainDetail: 'low' | 'medium' | 'high';
+  csmShadowsEnabled: boolean;
+  parallaxOcclusionEnabled: boolean;
+  dynamicReflectionEnabled: boolean;
+  leafTranslucencyEnabled: boolean;
+  rippleSimulationEnabled: boolean;
+  volumetricSmokeEnabled: boolean;
+  heatHazeEnabled: boolean;
+  godRaysEnabled: boolean;
+  perObjectMotionBlurEnabled: boolean;
+  perObjectMotionBlurStrength: number;
 }
 
 export function resolveGraphicsConfig(
@@ -344,6 +428,16 @@ export function resolveGraphicsConfig(
     particleScale: p.particleScale * settings.effectsQuality,
     antialiasing: settings.antialiasing && p.antialiasing,
     terrainDetail: p.terrainDetail,
+    csmShadowsEnabled: shadowsEnabled && p.csmShadows && settings.csmShadowsEnabled,
+    parallaxOcclusionEnabled: p.parallaxOcclusion && settings.parallaxOcclusionEnabled,
+    dynamicReflectionEnabled: p.dynamicReflection && settings.dynamicReflectionEnabled,
+    leafTranslucencyEnabled: p.leafTranslucency && settings.leafTranslucencyEnabled,
+    rippleSimulationEnabled: p.rippleSimulation && settings.rippleSimulationEnabled,
+    volumetricSmokeEnabled: p.volumetricSmoke && settings.volumetricSmokeEnabled,
+    heatHazeEnabled: p.heatHaze && settings.heatHazeEnabled,
+    godRaysEnabled: p.godRays && settings.godRaysEnabled,
+    perObjectMotionBlurEnabled: p.perObjectMotionBlur && settings.perObjectMotionBlurEnabled,
+    perObjectMotionBlurStrength: Math.max(0.3, Math.min(1.6, settings.perObjectMotionBlurStrength)),
   };
 }
 
@@ -370,6 +464,16 @@ export function sanitizeSettings(raw: unknown): GameSettings {
     effectsQuality: clamp(r.effectsQuality, 0.2, 1.0, base.effectsQuality),
     antialiasing: typeof r.antialiasing === 'boolean' ? r.antialiasing : base.antialiasing,
     motionBlur: typeof r.motionBlur === 'boolean' ? r.motionBlur : base.motionBlur,
+    perObjectMotionBlurEnabled: typeof r.perObjectMotionBlurEnabled === 'boolean' ? r.perObjectMotionBlurEnabled : base.perObjectMotionBlurEnabled,
+    perObjectMotionBlurStrength: clamp(r.perObjectMotionBlurStrength, 0.3, 1.6, base.perObjectMotionBlurStrength),
+    csmShadowsEnabled: typeof r.csmShadowsEnabled === 'boolean' ? r.csmShadowsEnabled : base.csmShadowsEnabled,
+    parallaxOcclusionEnabled: typeof r.parallaxOcclusionEnabled === 'boolean' ? r.parallaxOcclusionEnabled : base.parallaxOcclusionEnabled,
+    dynamicReflectionEnabled: typeof r.dynamicReflectionEnabled === 'boolean' ? r.dynamicReflectionEnabled : base.dynamicReflectionEnabled,
+    leafTranslucencyEnabled: typeof r.leafTranslucencyEnabled === 'boolean' ? r.leafTranslucencyEnabled : base.leafTranslucencyEnabled,
+    rippleSimulationEnabled: typeof r.rippleSimulationEnabled === 'boolean' ? r.rippleSimulationEnabled : base.rippleSimulationEnabled,
+    volumetricSmokeEnabled: typeof r.volumetricSmokeEnabled === 'boolean' ? r.volumetricSmokeEnabled : base.volumetricSmokeEnabled,
+    heatHazeEnabled: typeof r.heatHazeEnabled === 'boolean' ? r.heatHazeEnabled : base.heatHazeEnabled,
+    godRaysEnabled: typeof r.godRaysEnabled === 'boolean' ? r.godRaysEnabled : base.godRaysEnabled,
     frameRateLimit:
       r.frameRateLimit === 30 || r.frameRateLimit === 60 || r.frameRateLimit === 120 ? r.frameRateLimit : 0,
     showDebugOverlay: typeof r.showDebugOverlay === 'boolean' ? r.showDebugOverlay : base.showDebugOverlay,

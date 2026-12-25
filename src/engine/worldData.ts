@@ -181,6 +181,11 @@ export const ROAD_NODES: Record<string, RoadNode> = {
   mt_e1: { id: 'mt_e1', x: -20, z: -420, y: 29.0 }, // East Ridge Descent
   mt_e2: { id: 'mt_e2', x: 120, z: -320, y: 13.0 }, // Canyon Foothill Sweep
   mt_co: { id: 'mt_co', x: 290, z: -270, y: 5.0 }, // North Coastal Ridge -> Bayview Bridge
+
+  // --- EXPANDED SCENIC LANDMARK ROADS (Vineyard Ridge & North Coastal Lighthouse Cliffs) ---
+  vin_ridge: { id: 'vin_ridge', x: -475, z: -45, y: 5.8 }, // Vineyard Windmill Ridge
+  vin_gate: { id: 'vin_gate', x: -355, z: -85, y: 4.8 }, // Vineyard East Terrace Gate
+  co_cliff: { id: 'co_cliff', x: 392, z: -315, y: 6.8 }, // Solara Lighthouse Clifftop Point
 };
 
 export const ROAD_SEGMENTS: RoadSegment[] = [
@@ -384,6 +389,56 @@ export const ROAD_SEGMENTS: RoadSegment[] = [
   },
   { id: 'mt_10', a: 'mt_co', b: 'co_n', width: 16, kind: 'highway' },
   { id: 'mt_11', a: 'mt_e2', b: 'dt20', width: 15, kind: 'mountain', via: [{ x: 105, z: -245, y: 7.4 }] },
+
+  // --- NEW SCENIC ROADS: VINEYARD WINDMILL LOOP & LIGHTHOUSE COASTAL CLIFFS ---
+  {
+    id: 'vin_1',
+    a: 'sub_lk',
+    b: 'vin_ridge',
+    width: 13,
+    kind: 'street',
+    via: [{ x: -495, z: 38, y: 5.4 }],
+  },
+  {
+    id: 'vin_2',
+    a: 'vin_ridge',
+    b: 'vin_gate',
+    width: 13,
+    kind: 'street',
+    via: [{ x: -418, z: -72, y: 5.3 }],
+  },
+  {
+    id: 'vin_3',
+    a: 'vin_gate',
+    b: 'sub_w0',
+    width: 13,
+    kind: 'street',
+    via: [{ x: -332, z: -74, y: 4.1 }],
+  },
+  {
+    id: 'vin_4',
+    a: 'vin_gate',
+    b: 'mt_gate',
+    width: 13,
+    kind: 'mountain',
+    via: [{ x: -305, z: -128, y: 5.0 }],
+  },
+  {
+    id: 'co_cliff1',
+    a: 'mt_co',
+    b: 'co_cliff',
+    width: 14,
+    kind: 'highway',
+    via: [{ x: 345, z: -298, y: 6.0 }],
+  },
+  {
+    id: 'co_cliff2',
+    a: 'co_cliff',
+    b: 'co_n',
+    width: 14,
+    kind: 'highway',
+    via: [{ x: 352, z: -235, y: 4.8 }],
+  },
 ];
 
 // Precompute adjacency list for traffic AI & route pathfinding
@@ -541,6 +596,50 @@ export const LANDMARKS: Landmark[] = [
     desc: 'Scenic seawall drive where harbor docks meet the Pacific marina',
     heading: Math.PI,
   },
+  {
+    id: 'botanic-park',
+    name: 'Solara Botanic Park & Lake',
+    region: 'suburbs',
+    x: -215,
+    z: 265,
+    y: 4.1,
+    color: '#34d399',
+    desc: 'Lush parkland with reflective lake, leaf-translucent canopy and stone walkways',
+    heading: Math.PI / 2,
+  },
+  {
+    id: 'vineyard-windmill',
+    name: 'Vineyard Windmill Ridge',
+    region: 'suburbs',
+    x: -475,
+    z: -45,
+    y: 5.8,
+    color: '#eab308',
+    desc: 'Terraced coastal vineyards crowned by a classic rotating Mediterranean windmill',
+    heading: Math.PI,
+  },
+  {
+    id: 'solara-lighthouse',
+    name: 'Solara Headland Lighthouse',
+    region: 'coast',
+    x: 398,
+    z: -322,
+    y: 6.8,
+    color: '#f43f5e',
+    desc: 'Dramatic clifftop beacon overlooking the turquoise Pacific surf and Bayview Arch',
+    heading: Math.PI,
+  },
+  {
+    id: 'sierra-falls',
+    name: 'Sierra Falls Cascade',
+    region: 'mountain',
+    x: -335,
+    z: -355,
+    y: 25.0,
+    color: '#38bdf8',
+    desc: 'Photoscanned boulder waterfall feeding an alpine pool along the Sierra Crest pass',
+    heading: Math.PI / 2,
+  },
 ];
 
 // Recommended safe spawn point right on Downtown Grand Boulevard facing East toward the coast & skyline!
@@ -647,8 +746,9 @@ export function getRegionAt(x: number, z: number): RegionId {
   if (z < -205 && x < 315) return 'mountain';
   if (x > 255 && z > 125) return 'harbor';
   if (x > 235) return 'coast';
-  if (x < -185 && z > -155) return 'suburbs';
-  if (z > 230) return 'harbor';
+  if (x < -185 && z > -180) return 'suburbs';
+  if (z > 230 && x > -140) return 'harbor';
+  if (x < -140 && z > 200) return 'suburbs';
   return 'downtown';
 }
 
@@ -847,6 +947,11 @@ export function getNaturalTerrainHeight(x: number, z: number): number {
     Math.max(0, Math.min(1, (x - 285) / 25)) *
     Math.max(0, Math.min(1, (520 - x) / 25));
 
+  // 5c. Solid North Headland Promontory supporting Solara Lighthouse (x: 330..445, z: -365..-215)
+  const lighthouseHeadland =
+    Math.exp(-Math.pow((x - 385) / 68, 2)) *
+    Math.exp(-Math.pow((z + 305) / 92, 2));
+
   // 6. Southern Harbor Ocean, West Ridge & North Mountain Rim
   const harborSouthOcean = Math.max(0, Math.min(1, (z - 438) / 85)) * 11.0;
   const westRim = Math.max(0, (-x - 535) / 140) * 26.0;
@@ -866,6 +971,9 @@ export function getNaturalTerrainHeight(x: number, z: number): number {
 
   if (harborCauseway > 0.05) {
     h = Math.max(h, 2.85 * harborCauseway + h * (1 - harborCauseway));
+  }
+  if (lighthouseHeadland > 0.08 && z < -195) {
+    h = Math.max(h, 5.6 * lighthouseHeadland + h * (1 - lighthouseHeadland * 0.65));
   }
 
   return h;

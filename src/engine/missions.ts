@@ -247,6 +247,59 @@ export const MISSION_CATALOG: MissionDef[] = [
     ],
   },
   {
+    id: 'lighthouse_cliff_sprint',
+    title: 'Headland Lighthouse Run',
+    subtitle: 'Coastal Cliffs Street Race',
+    type: 'street_race',
+    district: 'North Headland & Marina',
+    rewardCredits: 1750,
+    rewardXp: 320,
+    unlockLevel: 1,
+    parTimeSec: 72,
+    maxTimeSec: 130,
+    hasRivals: true,
+    rivalCount: 2,
+    startX: 290,
+    startZ: -180,
+    blurb: 'Race along the newly opened North Headland Cliff Drive past Solara Lighthouse and descend via Sierra Foothills.',
+    checkpoints: [
+      { x: 352, z: -235, radius: 18, label: 'Coastal Cliff Rise' },
+      { x: 392, z: -315, radius: 20, label: 'Solara Lighthouse Point' },
+      { x: 345, z: -298, radius: 18, label: 'Headland Sweep' },
+      { x: 290, z: -270, radius: 18, label: 'North Coastal Ridge' },
+      { x: 210, z: -310, radius: 18, label: 'Foothill Descent' },
+      { x: 120, z: -320, radius: 18, label: 'Canyon Foothill Sweep' },
+      { x: 290, z: -180, radius: 20, label: 'Bayview Finish' },
+    ],
+  },
+  {
+    id: 'vineyard_falls_rally',
+    title: 'Vineyard & Sierra Falls Rally',
+    subtitle: 'Scenic Ridge Time Trial',
+    type: 'time_trial',
+    district: 'Vineyard Ridge -> Sierra Falls',
+    rewardCredits: 1800,
+    rewardXp: 330,
+    unlockLevel: 1,
+    parTimeSec: 78,
+    maxTimeSec: 140,
+    startX: -460,
+    startZ: 120,
+    blurb: 'Sweep past the rotating Mediterranean Windmill on Vineyard Ridge and climb straight up to Sierra Falls Cascade.',
+    checkpoints: [
+      { x: -495, z: 38, radius: 16, label: 'Vineyard South Curve' },
+      { x: -475, z: -45, radius: 18, label: 'Windmill Ridge' },
+      { x: -418, z: -72, radius: 16, label: 'Terrace Avenue' },
+      { x: -355, z: -85, radius: 16, label: 'Vineyard East Gate' },
+      { x: -305, z: -128, radius: 16, label: 'Pine Pass Approach' },
+      { x: -250, z: -170, radius: 18, label: 'Sierra West Gate' },
+      { x: -325, z: -210, radius: 18, label: 'Pine Forest Bend' },
+      { x: -390, z: -220, radius: 18, label: 'Lower Switchback' },
+      { x: -465, z: -265, radius: 18, label: 'Sierra Falls Overlook' },
+      { x: -470, z: -340, radius: 20, label: 'Cascade Finish' },
+    ],
+  },
+  {
     id: 'night_coastal_gp',
     title: 'Solara Bay Championship',
     subtitle: 'Pro Street Race',
@@ -675,6 +728,17 @@ export class MissionManager {
 
   public getActiveRivalCount(): number {
     return this.rivalVehicles.length;
+  }
+
+  public getRivalInstances(): { vehicle: VehicleInstance; speed: number }[] {
+    const out: { vehicle: VehicleInstance; speed: number }[] = [];
+    for (let i = 0; i < this.rivalVehicles.length; i++) {
+      const v = this.rivalVehicles[i];
+      if (v && v.group.visible) {
+        out.push({ vehicle: v, speed: this.rivalSpeeds[i] ?? 14 });
+      }
+    }
+    return out;
   }
 
   public dispose(): void {

@@ -1,3 +1,4 @@
+import { worldToScreen } from './engine/mapRenderer';
 import { MissionCompletionSummary } from './engine/missions';
 import { LANDMARKS, SERVICE_STATIONS } from './engine/worldData';
 import { ApexGame, AppScreen, HudSnapshot } from './game/ApexGame';
@@ -186,6 +187,11 @@ class BattleworldApp {
 
     // HUD Quick Actions
     this.el('btn-hud-minimap').addEventListener('click', () => this.game.openWorldMap());
+    this.el('btn-minimap-north').addEventListener('click', (e) => {
+      e.stopPropagation();
+      const headingUp = this.game.toggleMinimapHeadingUp();
+      this.el('btn-minimap-north').textContent = headingUp ? '▲' : 'N';
+    });
     this.el('hud-btn-garage').addEventListener('click', () => {
       this.selectedGarageId = this.currentSave.equippedVehicleId;
       this.game.openGarage(this.selectedGarageId, false);
@@ -260,13 +266,48 @@ class BattleworldApp {
       }
     });
 
-    // World Map Controls (including direct tap on canvas pins!)
+    // World Map Controls (interactive hillshaded topographic map: zoom, pan, layer filters & click-to-set GPS waypoint!)
     this.el('btn-map-close').addEventListener('click', () => this.game.closeOverlayScreen());
     this.el('btn-map-clear-route').addEventListener('click', () => {
-      this.game.clearNavigationRoute();
+      this.game.clearCustomWaypoint();
       this.showToast('GPS route cleared', 'info');
       this.renderWorldMap();
     });
+    this.el('btn-map-zoom-in').addEventListener('click', () => {
+      const view = this.game.getWorldMapView();
+      this.game.updateWorldMapView({ zoom: Math.min(3.6, view.zoom * 1.32) });
+      this.renderWorldMap();
+    });
+    this.el('btn-map-zoom-out').addEventListener('click', () => {
+      const view = this.game.getWorldMapView();
+      this.game.updateWorldMapView({ zoom: Math.max(1.0, view.zoom / 1.32) });
+      this.renderWorldMap();
+    });
+    this.el('btn-map-recenter').addEventListener('click', () => {
+      this.game.resetWorldMapView();
+      this.renderWorldMap();
+    });
+    this.el('btn-map-style-toggle').addEventListener('click', () => {
+      const view = this.game.getWorldMapView();
+      const nextStyle = view.topoStyle === 'satellite' ? 'tactical' : 'satellite';
+      this.game.updateWorldMapView({ topoStyle: nextStyle });
+      this.el('btn-map-style-toggle').textContent = nextStyle === 'satellite' ? 'SAT' : 'TAC';
+      this.renderWorldMap();
+    });
+    const bindLayerChip = (id: string, key: 'showLandmarks' | 'showEvents' | 'showStations') => {
+      const btn = this.el<HTMLButtonElement>(id);
+      btn.addEventListener('click', () => {
+        const view = this.game.getWorldMapView();
+        const next = !view[key];
+        this.game.updateWorldMapView({ [key]: next });
+        btn.classList.toggle('active', next);
+        this.renderWorldMap();
+      });
+    };
+    bindLayerChip('btn-layer-landmarks', 'showLandmarks');
+    bindLayerChip('btn-layer-events', 'showEvents');
+    bindLayerChip('btn-layer-stations', 'showStations');
+
     document.querySelectorAll<HTMLButtonElement>('[data-mtab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.mapTab = (btn.dataset.mtab as 'events' | 'stations' | 'landmarks') || 'events';
@@ -277,7 +318,68 @@ class BattleworldApp {
       });
     });
     const mapCanvas = this.el<HTMLCanvasElement>('worldmap-canvas');
-    mapCanvas.addEventListener('click', (e) => this.handleWorldMapCanvasTap(e, mapCanvas));
+    let isMapDragging = false;
+    let mapDragMoved = false;
+    let dragStartX = 0;
+    let dragStartY = 0;
+    let dragStartCenterX = 0;
+    let dragStartCenterZ = 0;
+    let dragStartZoom = 1;
+
+    mapCanvas.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const view = this.game.getWorldMapView();
+      const rect = mapCanvas.getBoundingClientRect();
+      const px = ((e.clientX - rect.left) / Math.max(1, rect.width)) * mapCanvas.width;
+      const py = ((e.clientY - rect.top) / Math.max(1, rect.height)) * mapCanvas.height;
+      const anchor = this.game.worldMapScreenToWorld(px, py, mapCanvas.width, mapCanvas.height);
+      const factor = e.deltaY < 0 ? 1.24 : 1 / 1.24;
+      const nextZoom = Math.min(3.6, Math.max(1.0, view.zoom * factor));
+      const ratio = view.zoom / nextZoom;
+      this.game.updateWorldMapView({
+        zoom: nextZoom,
+        centerX: anchor.x + (view.centerX - anchor.x) * ratio,
+        centerZ: anchor.z + (view.centerZ - anchor.z) * ratio,
+      });
+      this.renderWorldMap();
+    }, { passive: false });
+
+    mapCanvas.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      const view = this.game.getWorldMapView();
+      isMapDragging = true;
+      mapDragMoved = false;
+      dragStartX = e.clientX;
+      dragStartY = e.clientY;
+      dragStartCenterX = view.centerX;
+      dragStartCenterZ = view.centerZ;
+      dragStartZoom = view.zoom;
+      mapCanvas.setPointerCapture?.(e.pointerId);
+    });
+    mapCanvas.addEventListener('pointermove', (e) => {
+      if (!isMapDragging) return;
+      const dx = e.clientX - dragStartX;
+      const dy = e.clientY - dragStartY;
+      if (Math.hypot(dx, dy) > 6) mapDragMoved = true;
+      if (!mapDragMoved) return;
+      const rect = mapCanvas.getBoundingClientRect();
+      const scaleX = mapCanvas.width / Math.max(1, rect.width);
+      const scaleY = mapCanvas.height / Math.max(1, rect.height);
+      const worldPerPx = (1200 / mapCanvas.width) / dragStartZoom;
+      this.game.updateWorldMapView({
+        centerX: dragStartCenterX - dx * scaleX * worldPerPx,
+        centerZ: dragStartCenterZ - dy * scaleY * worldPerPx,
+      });
+      this.renderWorldMap();
+    });
+    mapCanvas.addEventListener('pointerup', (e) => {
+      if (!isMapDragging) return;
+      isMapDragging = false;
+      mapCanvas.releasePointerCapture?.(e.pointerId);
+      if (!mapDragMoved) {
+        this.handleWorldMapCanvasTap(e, mapCanvas);
+      }
+    });
 
     // Career Controls
     this.el('btn-career-close').addEventListener('click', () => this.game.closeOverlayScreen());
@@ -316,35 +418,40 @@ class BattleworldApp {
     const rect = canvas.getBoundingClientRect();
     const cx = ((e.clientX - rect.left) / Math.max(1, rect.width)) * canvas.width;
     const cy = ((e.clientY - rect.top) / Math.max(1, rect.height)) * canvas.height;
-    const mapMinX = -580;
-    const mapMaxX = 585;
-    const mapMinZ = -570;
-    const mapMaxZ = 420;
-    const toX = (wx: number) => ((wx - mapMinX) / (mapMaxX - mapMinX)) * canvas.width;
-    const toY = (wz: number) => ((wz - mapMinZ) / (mapMaxZ - mapMinZ)) * canvas.height;
+    const view = this.game.getWorldMapView();
+    const toPt = (wx: number, wz: number) => worldToScreen(wx, wz, view, canvas.width, canvas.height);
 
-    let bestDistSq = 36 * 36;
+    let bestDistSq = 28 * 28;
     let bestMatch: { tab: 'events' | 'stations' | 'landmarks'; id: string } | null = null;
 
-    for (const m of this.game.getMissionCatalog()) {
-      const dSq = (toX(m.startX) - cx) ** 2 + (toY(m.startZ) - cy) ** 2;
-      if (dSq < bestDistSq) {
-        bestDistSq = dSq;
-        bestMatch = { tab: 'events', id: m.id };
+    if (view.showEvents) {
+      for (const m of this.game.getMissionCatalog()) {
+        const p = toPt(m.startX, m.startZ);
+        const dSq = (p.x - cx) ** 2 + (p.y - cy) ** 2;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestMatch = { tab: 'events', id: m.id };
+        }
       }
     }
-    for (const st of SERVICE_STATIONS) {
-      const dSq = (toX(st.x) - cx) ** 2 + (toY(st.z) - cy) ** 2;
-      if (dSq < bestDistSq) {
-        bestDistSq = dSq;
-        bestMatch = { tab: 'stations', id: st.id };
+    if (view.showStations) {
+      for (const st of SERVICE_STATIONS) {
+        const p = toPt(st.x, st.z);
+        const dSq = (p.x - cx) ** 2 + (p.y - cy) ** 2;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestMatch = { tab: 'stations', id: st.id };
+        }
       }
     }
-    for (const lm of LANDMARKS) {
-      const dSq = (toX(lm.x) - cx) ** 2 + (toY(lm.z) - cy) ** 2;
-      if (dSq < bestDistSq) {
-        bestDistSq = dSq;
-        bestMatch = { tab: 'landmarks', id: lm.id };
+    if (view.showLandmarks) {
+      for (const lm of LANDMARKS) {
+        const p = toPt(lm.x, lm.z);
+        const dSq = (p.x - cx) ** 2 + (p.y - cy) ** 2;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestMatch = { tab: 'landmarks', id: lm.id };
+        }
       }
     }
 
@@ -355,6 +462,11 @@ class BattleworldApp {
       document.querySelectorAll<HTMLButtonElement>('[data-mtab]').forEach((b) =>
         b.classList.toggle('active', b.dataset.mtab === bestMatch!.tab)
       );
+      this.renderWorldMap();
+    } else {
+      // Clicked open road or map terrain: place a custom GPS waypoint right there!
+      const worldPt = this.game.worldMapScreenToWorld(cx, cy, canvas.width, canvas.height);
+      this.game.setCustomWaypoint(worldPt.x, worldPt.z, 'Custom Waypoint');
       this.renderWorldMap();
     }
   }
@@ -1067,7 +1179,12 @@ class BattleworldApp {
     }
 
     const mapCanvas = this.el<HTMLCanvasElement>('worldmap-canvas');
-    this.game.renderFullWorldMap(mapCanvas, this.selectedEventHighlight);
+    this.game.renderFullWorldMap(
+      mapCanvas,
+      this.selectedEventHighlight,
+      this.mapTab === 'landmarks' ? this.mapSelectedId ?? undefined : undefined,
+      this.mapTab === 'stations' ? this.mapSelectedId ?? undefined : undefined
+    );
   }
 
   // ==================== CAREER & EVENTS ====================
@@ -1234,8 +1351,35 @@ class BattleworldApp {
         </div>
         <div class="setting-row">
           <div class="setting-label">
+            <span class="setting-name">AAA Rendering Pipeline</span>
+            <span class="setting-desc">Photorealistic shaders, lighting, water simulation &amp; post-processing</span>
+          </div>
+          <div class="setting-control aaa-toggle-grid">
+            <button class="seg-btn ${s.csmShadowsEnabled ? 'active' : ''}" data-aaa="csmShadowsEnabled">CSM Shadows</button>
+            <button class="seg-btn ${s.parallaxOcclusionEnabled ? 'active' : ''}" data-aaa="parallaxOcclusionEnabled">Parallax POM</button>
+            <button class="seg-btn ${s.dynamicReflectionEnabled ? 'active' : ''}" data-aaa="dynamicReflectionEnabled">Dynamic Reflections</button>
+            <button class="seg-btn ${s.leafTranslucencyEnabled ? 'active' : ''}" data-aaa="leafTranslucencyEnabled">Leaf Translucency</button>
+            <button class="seg-btn ${s.rippleSimulationEnabled ? 'active' : ''}" data-aaa="rippleSimulationEnabled">Ripple Simulation</button>
+            <button class="seg-btn ${s.volumetricSmokeEnabled ? 'active' : ''}" data-aaa="volumetricSmokeEnabled">Volumetric Smoke</button>
+            <button class="seg-btn ${s.heatHazeEnabled ? 'active' : ''}" data-aaa="heatHazeEnabled">Heat Haze</button>
+            <button class="seg-btn ${s.godRaysEnabled ? 'active' : ''}" data-aaa="godRaysEnabled">God Rays</button>
+            <button class="seg-btn ${s.perObjectMotionBlurEnabled ? 'active' : ''}" data-aaa="perObjectMotionBlurEnabled">Per-Object Motion Blur</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label">
+            <span class="setting-name">Per-Object Motion Blur Strength</span>
+            <span class="setting-desc">Velocity-buffer blur intensity on speeding vehicles &amp; drifting tires</span>
+          </div>
+          <div class="setting-control">
+            <input id="set-mb-strength" type="range" min="0.0" max="1.6" step="0.1" value="${s.perObjectMotionBlurStrength}" />
+            <span id="val-mb-strength" class="setting-val">${Math.round(s.perObjectMotionBlurStrength * 100)}%</span>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label">
             <span class="setting-name">Live Telemetry Overlay [F3]</span>
-            <span class="setting-desc">Display unfaked FPS, frame ms, draw calls, triangles &amp; chunk stats</span>
+            <span class="setting-desc">Display unfaked FPS, frame ms, draw calls, triangles, AAA shaders &amp; photoscanned assets</span>
           </div>
           <div class="setting-control">
             <button id="set-debug" class="seg-btn ${s.showDebugOverlay ? 'active' : ''}">${s.showDebugOverlay ? 'VISIBLE' : 'HIDDEN'}</button>
@@ -1249,6 +1393,39 @@ class BattleworldApp {
           this.renderSettings();
         });
       });
+      const aaaKeys: (keyof Pick<
+        GameSettings,
+        | 'csmShadowsEnabled'
+        | 'parallaxOcclusionEnabled'
+        | 'dynamicReflectionEnabled'
+        | 'leafTranslucencyEnabled'
+        | 'rippleSimulationEnabled'
+        | 'volumetricSmokeEnabled'
+        | 'heatHazeEnabled'
+        | 'godRaysEnabled'
+        | 'perObjectMotionBlurEnabled'
+      >)[] = [
+        'csmShadowsEnabled',
+        'parallaxOcclusionEnabled',
+        'dynamicReflectionEnabled',
+        'leafTranslucencyEnabled',
+        'rippleSimulationEnabled',
+        'volumetricSmokeEnabled',
+        'heatHazeEnabled',
+        'godRaysEnabled',
+        'perObjectMotionBlurEnabled',
+      ];
+      body.querySelectorAll<HTMLButtonElement>('[data-aaa]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const key = b.dataset.aaa as (typeof aaaKeys)[number];
+          if (!aaaKeys.includes(key)) return;
+          update({ [key]: !s[key] } as Partial<GameSettings>);
+          this.renderSettings();
+        });
+      });
+      this.bindRange('set-mb-strength', 'val-mb-strength', (v) => Math.round(v * 100) + '%', (v) =>
+        update({ perObjectMotionBlurStrength: v })
+      );
       this.el('set-adaptive').addEventListener('click', () => {
         update({ adaptiveQuality: !s.adaptiveQuality });
         this.renderSettings();

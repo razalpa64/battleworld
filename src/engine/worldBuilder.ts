@@ -11,6 +11,7 @@ import {
 import {
   createEmissiveGlowSpriteData,
   enhanceArchitecturePBRMaterial,
+  enhanceParallaxOcclusionMaterial,
   enhanceSSSFresnelMaterial,
   enhanceTerrainMaterial,
   SharedShaderUniforms,
@@ -59,8 +60,10 @@ export interface WorldBuildResult {
   stationBeacons: StationBeaconVisual[];
   harborCraneAnchors: { x: number; y: number; z: number; rotY: number }[];
   harborContainerAnchors: { x: number; y: number; z: number; rotY: number }[];
+  waterfallImpactPos: THREE.Vector3;
   getLoadedChunkCount: () => number;
   getTotalChunkCount: () => number;
+  getPhotoscannedPropCount: () => number;
   updateStreaming: (playerPos: THREE.Vector3, cfg: ResolvedGraphicsConfig) => void;
   updateSeasonColors: (season: string, nightFactor: number) => void;
   updateAmbience: (time: number, cfg?: ResolvedGraphicsConfig) => void;
@@ -498,9 +501,19 @@ export async function buildSolaraBayWorld(
       roughnessMap: terrainDetailPBR.roughnessMap,
       aoMap: terrainDetailPBR.aoMap,
       aoMapIntensity: 0.72,
+      bumpMap: (terrainDetailPBR as { displacementMap?: THREE.Texture | null }).displacementMap ?? terrainDetailPBR.roughnessMap ?? null,
+      bumpScale: 0.06,
     })
   );
   enhanceTerrainMaterial(terrainMat, sharedUniforms);
+  const terrainDisp = (terrainDetailPBR as { displacementMap?: THREE.Texture | null }).displacementMap ?? terrainDetailPBR.roughnessMap ?? null;
+  if (terrainDisp) {
+    enhanceParallaxOcclusionMaterial(terrainMat, sharedUniforms, {
+      pomScale: 0.05,
+      aoStrength: 0.24,
+      rimStrength: 0.12,
+    });
+  }
 
   const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
   terrainMesh.receiveShadow = cfg.shadowsEnabled;
@@ -540,6 +553,8 @@ export async function buildSolaraBayWorld(
       roughnessMap: assets.pbr.asphaltFresh.roughnessMap ?? procAsphaltPBR.roughnessMap,
       aoMap: procAsphaltPBR.aoMap,
       aoMapIntensity: 0.65,
+      bumpMap: assets.pbr.asphaltFresh.displacementMap ?? null,
+      bumpScale: 0.038,
       roughness: 0.84,
       metalness: 0.06,
       side: THREE.DoubleSide,
@@ -554,11 +569,26 @@ export async function buildSolaraBayWorld(
       roughnessMap: assets.pbr.roadMarked.roughnessMap ?? procAsphaltPBR.roughnessMap,
       aoMap: procAsphaltPBR.aoMap,
       aoMapIntensity: 0.65,
+      bumpMap: assets.pbr.roadMarked.displacementMap ?? null,
+      bumpScale: 0.036,
       roughness: 0.82,
       metalness: 0.06,
       side: THREE.DoubleSide,
     })
   );
+  // True GLSL Parallax Occlusion Mapping (POM) + Wet-Road Ripple & Dynamic Reflection Shader!
+  enhanceParallaxOcclusionMaterial(roadMat, sharedUniforms, {
+    pomScale: 0.042,
+    aoStrength: 0.22,
+    rimStrength: 0.14,
+    enableWetRipples: true,
+  });
+  enhanceParallaxOcclusionMaterial(boulevardMat, sharedUniforms, {
+    pomScale: 0.038,
+    aoStrength: 0.2,
+    rimStrength: 0.14,
+    enableWetRipples: true,
+  });
   roadMaterials.push(roadMat, boulevardMat);
 
   const sidewalkMat = keepMat(
@@ -569,6 +599,8 @@ export async function buildSolaraBayWorld(
         normalMap: assets.pbr.pavement.normalMap,
         normalScale: new THREE.Vector2(0.95, 0.95),
         roughnessMap: assets.pbr.pavement.roughnessMap,
+        bumpMap: assets.pbr.pavement.displacementMap ?? null,
+        bumpScale: 0.04,
         roughness: 0.86,
         metalness: 0.03,
         side: THREE.DoubleSide,
@@ -577,12 +609,20 @@ export async function buildSolaraBayWorld(
       { aoStrength: 0.22, rimStrength: 0.16, noiseScale: 0.4 }
     )
   );
+  enhanceParallaxOcclusionMaterial(sidewalkMat, sharedUniforms, {
+    pomScale: 0.045,
+    aoStrength: 0.22,
+    rimStrength: 0.14,
+    enableWetRipples: true,
+  });
   const curbMat = keepMat(
     enhanceArchitecturePBRMaterial(
       new THREE.MeshStandardMaterial({
         color: 0xcbd5e1,
         map: assets.pbr.concrete.map,
         normalMap: assets.pbr.concrete.normalMap,
+        bumpMap: assets.pbr.concrete.displacementMap ?? null,
+        bumpScale: 0.03,
         roughness: 0.78,
         metalness: 0.04,
         side: THREE.DoubleSide,
@@ -591,6 +631,12 @@ export async function buildSolaraBayWorld(
       { aoStrength: 0.25, rimStrength: 0.14, noiseScale: 0.5 }
     )
   );
+  enhanceParallaxOcclusionMaterial(curbMat, sharedUniforms, {
+    pomScale: 0.032,
+    aoStrength: 0.22,
+    rimStrength: 0.12,
+    enableWetRipples: false,
+  });
   const stripeYellowMat = keepMat(new THREE.MeshStandardMaterial({ color: 0xf5c518, roughness: 0.48, side: THREE.DoubleSide }));
   const stripeWhiteMat = keepMat(new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.5, side: THREE.DoubleSide }));
   const concreteBridgeMat = keepMat(
@@ -1234,6 +1280,8 @@ export async function buildSolaraBayWorld(
         map: assets.pbr.redBrick.map,
         normalMap: assets.pbr.redBrick.normalMap,
         roughnessMap: assets.pbr.redBrick.roughnessMap,
+        bumpMap: assets.pbr.redBrick.displacementMap ?? null,
+        bumpScale: 0.045,
         roughness: 0.82,
         metalness: 0.04,
       }),
@@ -1241,6 +1289,7 @@ export async function buildSolaraBayWorld(
       { aoStrength: 0.32, rimStrength: 0.16, noiseScale: 0.4 }
     )
   );
+  enhanceParallaxOcclusionMaterial(brickMat, sharedUniforms, { pomScale: 0.055, aoStrength: 0.28, rimStrength: 0.16 });
   const concreteBldgMat = keepMat(
     enhanceArchitecturePBRMaterial(
       new THREE.MeshStandardMaterial({
@@ -1248,6 +1297,8 @@ export async function buildSolaraBayWorld(
         map: assets.pbr.precastWall.map,
         normalMap: assets.pbr.precastWall.normalMap,
         roughnessMap: assets.pbr.precastWall.roughnessMap,
+        bumpMap: assets.pbr.precastWall.displacementMap ?? null,
+        bumpScale: 0.035,
         roughness: 0.72,
         metalness: 0.08,
       }),
@@ -1255,6 +1306,7 @@ export async function buildSolaraBayWorld(
       { aoStrength: 0.28, rimStrength: 0.2, noiseScale: 0.35 }
     )
   );
+  enhanceParallaxOcclusionMaterial(concreteBldgMat, sharedUniforms, { pomScale: 0.04, aoStrength: 0.24, rimStrength: 0.18 });
   const stuccoWarmMat = keepMat(
     enhanceArchitecturePBRMaterial(
       new THREE.MeshStandardMaterial({
@@ -1722,7 +1774,7 @@ export async function buildSolaraBayWorld(
   pilingInst.instanceMatrix.needsUpdate = true;
   rootGroup.add(pilingInst);
 
-  // Iconic Red-and-White Solara Bay Lighthouse + Rotating Volumetric Beacon Beam!
+  // Iconic Red-and-White Solara Bay Pier Lighthouse
   const lighthouseGroup = new THREE.Group();
   lighthouseGroup.position.set(522, 3.32, 20);
   const lhBase = new THREE.Mesh(keepGeo(new THREE.CylinderGeometry(3.1, 3.9, 14.5, 16)), stuccoWarmMat);
@@ -1738,6 +1790,260 @@ export async function buildSolaraBayWorld(
   lighthouseGroup.add(lhBase, lhBand1, lhGallery, lhLamp, lhCap);
   rootGroup.add(lighthouseGroup);
   colliders.push({ x: 522, z: 20, halfW: 4.0, halfD: 4.0, height: 19 });
+
+  // =========================================================================
+  // 5E. EXPANDED MAP LANDMARKS: ROTATING FERRIS WHEEL, HEADLAND LIGHTHOUSE,
+  //     VINEYARD WINDMILL, SOLARA BOTANIC PARK & SIERRA FALLS WATERFALL!
+  // =========================================================================
+  const ferrisWheelGroup = new THREE.Group();
+  const ferrisRotor = new THREE.Group();
+  {
+    const fwX = 538;
+    const fwZ = 42;
+    const fwY = getTerrainHeight(fwX, fwZ);
+    ferrisWheelGroup.position.set(fwX, fwY, fwZ);
+    const legGeo = keepGeo(new THREE.CylinderGeometry(0.45, 0.55, 14, 10));
+    const legL = new THREE.Mesh(legGeo, archAccentMat);
+    legL.position.set(0, 6.4, -3.4);
+    legL.rotation.x = 0.25;
+    const legR = new THREE.Mesh(legGeo, archAccentMat);
+    legR.position.set(0, 6.4, 3.4);
+    legR.rotation.x = -0.25;
+    const axle = new THREE.Mesh(keepGeo(new THREE.CylinderGeometry(0.55, 0.55, 8.5, 12)), steelMat);
+    axle.position.set(0, 12.6, 0);
+    axle.rotation.x = Math.PI / 2;
+    ferrisWheelGroup.add(legL, legR, axle);
+
+    ferrisRotor.position.set(0, 12.6, 0);
+    const rimMat = keepMat(new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.6, roughness: 0.25 }));
+    const neonRimMat = keepMat(new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0ea5e9, emissiveIntensity: 1.8 }));
+    const rim1 = new THREE.Mesh(keepGeo(new THREE.TorusGeometry(9.6, 0.28, 10, 32)), neonRimMat);
+    rim1.position.z = -1.4;
+    const rim2 = new THREE.Mesh(keepGeo(new THREE.TorusGeometry(9.6, 0.28, 10, 32)), neonRimMat);
+    rim2.position.z = 1.4;
+    ferrisRotor.add(rim1, rim2);
+
+    const gondolaColors = [0xf43f5e, 0x38bdf8, 0xfacc15, 0x34d399, 0xa855f7];
+    const spokeGeo = keepGeo(new THREE.CylinderGeometry(0.12, 0.12, 9.5, 6));
+    const gondolaGeo = keepGeo(new THREE.BoxGeometry(1.5, 1.5, 1.9));
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * Math.PI * 2;
+      const spoke = new THREE.Mesh(spokeGeo, rimMat);
+      spoke.position.set(Math.cos(a) * 4.8, Math.sin(a) * 4.8, 0);
+      spoke.rotation.z = a + Math.PI / 2;
+      ferrisRotor.add(spoke);
+
+      const gMat = keepMat(
+        new THREE.MeshStandardMaterial({
+          color: gondolaColors[i % gondolaColors.length],
+          emissive: gondolaColors[i % gondolaColors.length],
+          emissiveIntensity: 0.65,
+          roughness: 0.28,
+        })
+      );
+      const gondola = new THREE.Mesh(gondolaGeo, gMat);
+      gondola.position.set(Math.cos(a) * 9.5, Math.sin(a) * 9.5, 0);
+      ferrisRotor.add(gondola);
+    }
+    ferrisWheelGroup.add(ferrisRotor);
+    rootGroup.add(ferrisWheelGroup);
+    colliders.push({ x: fwX, z: fwZ, halfW: 4.5, halfD: 4.5, height: 16 });
+  }
+
+  // Solara Headland Lighthouse (North Coastal Cliffs at 398, -322)
+  const headlandBeaconOrb = new THREE.Mesh(
+    keepGeo(new THREE.SphereGeometry(1.35, 12, 10)),
+    keepMat(new THREE.MeshStandardMaterial({ color: 0xfef08a, emissive: 0xf59e0b, emissiveIntensity: 2.8 }))
+  );
+  const headlandBeamGroup = new THREE.Group();
+  {
+    const hlX = 412;
+    const hlZ = -325;
+    const hlY = getTerrainHeight(hlX, hlZ);
+    const hlGroup = new THREE.Group();
+    hlGroup.position.set(hlX, hlY, hlZ);
+    const basePlinth = new THREE.Mesh(keepGeo(new THREE.CylinderGeometry(4.4, 5.2, 1.4, 16)), concreteBldgMat);
+    basePlinth.position.y = 0.7;
+    const tower = new THREE.Mesh(keepGeo(new THREE.CylinderGeometry(2.8, 4.1, 21, 16)), stuccoWarmMat);
+    tower.position.y = 11.1;
+    const stripeA = new THREE.Mesh(keepGeo(new THREE.CylinderGeometry(3.3, 3.6, 3.4, 16)), awningRedMat);
+    stripeA.position.y = 8.2;
+    const stripeB = new THREE.Mesh(keepGeo(new THREE.CylinderGeometry(2.95, 3.2, 3.2, 16)), awningRedMat);
+    stripeB.position.y = 15.8;
+    const lanternDeck = new THREE.Mesh(keepGeo(new THREE.CylinderGeometry(3.3, 3.3, 0.5, 16)), steelMat);
+    lanternDeck.position.y = 21.6;
+    headlandBeaconOrb.position.y = 23.1;
+    const roofCone = new THREE.Mesh(keepGeo(new THREE.ConeGeometry(2.9, 2.8, 16)), awningRedMat);
+    roofCone.position.y = 25.4;
+    hlGroup.add(basePlinth, tower, stripeA, stripeB, lanternDeck, headlandBeaconOrb, roofCone);
+
+    const beamGeo = keepGeo(new THREE.ConeGeometry(4.8, 34, 16, 1, true));
+    beamGeo.rotateZ(Math.PI / 2);
+    beamGeo.translate(17, 0, 0);
+    const beamMat = keepMat(
+      new THREE.MeshBasicMaterial({
+        color: 0xfef08a,
+        transparent: true,
+        opacity: 0.24,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      })
+    );
+    const beamMesh = new THREE.Mesh(beamGeo, beamMat);
+    headlandBeamGroup.position.set(0, 23.1, 0);
+    headlandBeamGroup.add(beamMesh);
+    hlGroup.add(headlandBeamGroup);
+    rootGroup.add(hlGroup);
+    colliders.push({ x: hlX, z: hlZ, halfW: 5.0, halfD: 5.0, height: 26 });
+  }
+
+  // Vineyard Windmill Ridge & Rotating Sails (-475, -45)
+  const windmillSails = new THREE.Group();
+  {
+    const wmX = -488;
+    const wmZ = -45;
+    const wmY = getTerrainHeight(wmX, wmZ);
+    const wmGroup = new THREE.Group();
+    wmGroup.position.set(wmX, wmY, wmZ);
+    const tower = new THREE.Mesh(keepGeo(new THREE.CylinderGeometry(2.8, 4.2, 12.5, 14)), stuccoWarmMat);
+    tower.position.y = 6.25;
+    const capRoof = new THREE.Mesh(keepGeo(new THREE.ConeGeometry(3.8, 3.6, 14)), roofTerracottaMat);
+    capRoof.position.y = 14.1;
+    wmGroup.add(tower, capRoof);
+
+    const hub = new THREE.Mesh(keepGeo(new THREE.CylinderGeometry(0.55, 0.55, 2.2, 10)), timberMat);
+    hub.rotation.x = Math.PI / 2;
+    windmillSails.position.set(0, 10.6, 2.6);
+    windmillSails.add(hub);
+    const armGeo = keepGeo(new THREE.BoxGeometry(0.32, 8.6, 0.24));
+    const sailGeo = keepGeo(new THREE.BoxGeometry(1.45, 5.4, 0.12));
+    const sailMat = keepMat(new THREE.MeshStandardMaterial({ color: 0xf5efe4, roughness: 0.78 }));
+    for (let i = 0; i < 4; i++) {
+      const blade = new THREE.Group();
+      blade.rotation.z = (i * Math.PI) / 2;
+      const arm = new THREE.Mesh(armGeo, timberMat);
+      arm.position.y = 4.2;
+      const canvasSail = new THREE.Mesh(sailGeo, sailMat);
+      canvasSail.position.set(0.65, 4.7, 0.1);
+      blade.add(arm, canvasSail);
+      windmillSails.add(blade);
+    }
+    wmGroup.add(windmillSails);
+    rootGroup.add(wmGroup);
+    colliders.push({ x: wmX, z: wmZ, halfW: 4.5, halfD: 4.5, height: 15 });
+
+    // Terraced sunlit vineyard rows flanking the windmill ridge (with leaf translucency!)
+    const vineLeafMat = keepMat(
+      enhanceSSSFresnelMaterial(
+        new THREE.MeshStandardMaterial({ color: 0x4a7c3a, roughness: 0.72 }),
+        sharedUniforms,
+        { sssColor: new THREE.Color(0x8ee062), sssStrength: 0.58, translucencyColor: new THREE.Color(0xcaf274), translucencyStrength: 0.82, rimStrength: 0.34, windSway: 0.14 }
+      )
+    );
+    const vineGeo = keepGeo(new THREE.BoxGeometry(1.2, 1.35, 24));
+    for (let r = 0; r < 6; r++) {
+      const vx = -448 + r * 8.5;
+      const vz = -34;
+      const vy = getTerrainHeight(vx, vz);
+      const vineRow = new THREE.Mesh(vineGeo, vineLeafMat);
+      vineRow.position.set(vx, vy + 0.75, vz);
+      vineRow.castShadow = cfg.shadowsEnabled;
+      rootGroup.add(vineRow);
+    }
+  }
+
+  // Solara Botanic Park & Reflective Lake (-215, 265)
+  {
+    const bpX = -212;
+    const bpZ = 268;
+    const bpY = getTerrainHeight(bpX, bpZ);
+    const pondRim = new THREE.Mesh(keepGeo(new THREE.CylinderGeometry(19.5, 20.6, 0.85, 28)), curbMat);
+    pondRim.position.set(bpX, bpY + 0.1, bpZ);
+    const pondWaterMat = keepMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x0f6f8a,
+        roughness: 0.08,
+        metalness: 0.35,
+        emissive: 0x062b3c,
+        emissiveIntensity: 0.25,
+      })
+    );
+    const pondWater = new THREE.Mesh(keepGeo(new THREE.CircleGeometry(18.2, 28)), pondWaterMat);
+    pondWater.rotation.x = -Math.PI / 2;
+    pondWater.position.set(bpX, bpY + 0.56, bpZ);
+    rootGroup.add(pondRim, pondWater);
+    colliders.push({ x: bpX, z: bpZ, halfW: 13.5, halfD: 10.5, height: 1.0 });
+  }
+
+  // Sierra Falls Waterfall Cascade & Alpine Plunge Pool (-335, -355)
+  const waterfallImpactPos = new THREE.Vector3(-325, getTerrainHeight(-325, -345) + 0.5, -345);
+  let waterfallMat: THREE.MeshStandardMaterial | null = null;
+  {
+    const wfX = -335;
+    const wfZ = -358;
+    const wfY = getTerrainHeight(wfX, wfZ);
+    // Rocky amphitheater cliff backdrop
+    const cliffMat = keepMat(
+      enhanceArchitecturePBRMaterial(
+        new THREE.MeshStandardMaterial({
+          color: 0x6b7280,
+          map: assets.pbr.concrete.map,
+          normalMap: assets.pbr.concrete.normalMap,
+          bumpMap: assets.pbr.concrete.displacementMap ?? null,
+          bumpScale: 0.08,
+          roughness: 0.92,
+        }),
+        sharedUniforms,
+        { aoStrength: 0.35, rimStrength: 0.16 }
+      )
+    );
+    const cliffBack = new THREE.Mesh(keepGeo(new THREE.BoxGeometry(24, 14, 7)), cliffMat);
+    cliffBack.position.set(wfX, wfY + 6.2, wfZ - 2.5);
+    cliffBack.castShadow = cfg.shadowsEnabled;
+    cliffBack.receiveShadow = cfg.shadowsEnabled;
+    rootGroup.add(cliffBack);
+    colliders.push({ x: wfX, z: wfZ - 2.5, halfW: 12, halfD: 4, height: 14 });
+
+    // Shimmering translucent animated waterfall sheet
+    waterfallMat = keepMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xdff6ff,
+        emissive: 0x38bdf8,
+        emissiveIntensity: 0.65,
+        roughness: 0.08,
+        metalness: 0.1,
+        transparent: true,
+        opacity: 0.78,
+        side: THREE.DoubleSide,
+      })
+    );
+    const fallSheet = new THREE.Mesh(keepGeo(new THREE.PlaneGeometry(10.5, 12.5)), waterfallMat);
+    fallSheet.position.set(wfX, wfY + 6.1, wfZ + 1.2);
+    rootGroup.add(fallSheet);
+
+    // Alpine plunge pool receiving the waterfall (live ripple surface!)
+    const poolMat = keepMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x0e7490,
+        emissive: 0x0c4a6e,
+        emissiveIntensity: 0.35,
+        roughness: 0.06,
+        metalness: 0.28,
+      })
+    );
+    enhanceParallaxOcclusionMaterial(poolMat, sharedUniforms, {
+      pomScale: 0.025,
+      enableWetRipples: true,
+      aoStrength: 0.14,
+      rimStrength: 0.22,
+    });
+    const plungePool = new THREE.Mesh(keepGeo(new THREE.CircleGeometry(11.5, 24)), poolMat);
+    plungePool.rotation.x = -Math.PI / 2;
+    plungePool.position.set(wfX + 4, wfY + 0.35, wfZ + 11);
+    rootGroup.add(plungePool);
+    waterfallImpactPos.set(wfX + 3.5, wfY + 0.45, wfZ + 7.5);
+  }
 
   // 5F. SIERRA CREST ROCK TUNNEL & SUMMIT OVERLOOK PAVILION (NO FLOATING RAMPS!)
   // Sculpted arched stone rock tunnel framing mt_tun (-360, -440, y=35) along the actual road alignment!
@@ -1879,30 +2185,60 @@ export async function buildSolaraBayWorld(
   if (londonParts) {
     keepGeo(londonParts.barkGeo); keepGeo(londonParts.foliageGeo);
     keepMat(londonParts.barkMat); keepMat(londonParts.foliageMat);
-    enhanceSSSFresnelMaterial(londonParts.foliageMat, sharedUniforms, { sssColor: new THREE.Color(0x74c566), sssStrength: 0.52, rimStrength: 0.38, windSway: 0.14 });
+    enhanceSSSFresnelMaterial(londonParts.foliageMat, sharedUniforms, {
+      sssColor: new THREE.Color(0x74c566),
+      sssStrength: 0.56,
+      translucencyColor: new THREE.Color(0xb4f06a),
+      translucencyStrength: 0.78,
+      rimStrength: 0.38,
+      windSway: 0.14,
+    });
   }
   if (pineParts) {
     keepGeo(pineParts.barkGeo); keepGeo(pineParts.foliageGeo);
     keepMat(pineParts.barkMat); keepMat(pineParts.foliageMat);
-    enhanceSSSFresnelMaterial(pineParts.foliageMat, sharedUniforms, { sssColor: new THREE.Color(0x4ea85b), sssStrength: 0.42, rimStrength: 0.32, windSway: 0.12 });
+    enhanceSSSFresnelMaterial(pineParts.foliageMat, sharedUniforms, {
+      sssColor: new THREE.Color(0x4ea85b),
+      sssStrength: 0.45,
+      translucencyColor: new THREE.Color(0x88d962),
+      translucencyStrength: 0.64,
+      rimStrength: 0.32,
+      windSway: 0.12,
+    });
   }
   if (magnoliaParts) {
     keepGeo(magnoliaParts.barkGeo); keepGeo(magnoliaParts.foliageGeo);
     keepMat(magnoliaParts.barkMat); keepMat(magnoliaParts.foliageMat);
-    enhanceSSSFresnelMaterial(magnoliaParts.foliageMat, sharedUniforms, { sssColor: new THREE.Color(0x6cc95e), sssStrength: 0.5, rimStrength: 0.36, windSway: 0.15 });
+    enhanceSSSFresnelMaterial(magnoliaParts.foliageMat, sharedUniforms, {
+      sssColor: new THREE.Color(0x6cc95e),
+      sssStrength: 0.54,
+      translucencyColor: new THREE.Color(0xc2f272),
+      translucencyStrength: 0.84,
+      rimStrength: 0.36,
+      windSway: 0.15,
+    });
   }
   if (coastalParts) {
     keepGeo(coastalParts.barkGeo); keepGeo(coastalParts.foliageGeo);
     keepMat(coastalParts.barkMat); keepMat(coastalParts.foliageMat);
-    enhanceSSSFresnelMaterial(coastalParts.foliageMat, sharedUniforms, { sssColor: new THREE.Color(0x7ac768), sssStrength: 0.48, rimStrength: 0.36, windSway: 0.16 });
+    enhanceSSSFresnelMaterial(coastalParts.foliageMat, sharedUniforms, {
+      sssColor: new THREE.Color(0x7ac768),
+      sssStrength: 0.52,
+      translucencyColor: new THREE.Color(0xb2f068),
+      translucencyStrength: 0.76,
+      rimStrength: 0.36,
+      windSway: 0.16,
+    });
   }
 
-  // Sculpted California Palm Tree (curved segmented trunk + arched multi-frond crown with palm_frond_sprite_alpha.png + SSS!)
+  // Sculpted California Palm Tree (curved segmented trunk + arched multi-frond crown with Leaf Translucency!)
   const palmBarkMat = keepMat(
     new THREE.MeshStandardMaterial({
       color: 0x7c5d43,
       map: assets.pbr.bark.map,
       normalMap: assets.pbr.bark.normalMap,
+      bumpMap: assets.pbr.bark.displacementMap ?? null,
+      bumpScale: 0.04,
       roughness: 0.9,
     })
   );
@@ -1912,13 +2248,15 @@ export async function buildSolaraBayWorld(
       map: assets.foliage.palmAlpha,
       alphaTest: 0.36,
       side: THREE.DoubleSide,
-      roughness: 0.68,
+      roughness: 0.64,
       metalness: 0.02,
     })
   );
   enhanceSSSFresnelMaterial(palmFrondMat, sharedUniforms, {
     sssColor: new THREE.Color(0x8be06d),
-    sssStrength: 0.58,
+    sssStrength: 0.62,
+    translucencyColor: new THREE.Color(0xd0f878),
+    translucencyStrength: 0.92,
     rimStrength: 0.42,
     windSway: 0.22,
     windFreq: 2.1,
@@ -1928,7 +2266,7 @@ export async function buildSolaraBayWorld(
   const palmCrownGeo = keepGeo(createSculptedPalmCrownGeometry());
   palmCrownGeo.translate(0, 6.75, 0);
 
-  // Lush 3D Instanced Grass Tufts with Subsurface Scattering + Wind Sway!
+  // Lush 3D Instanced Grass Tufts with Chlorophyll Leaf Translucency + Wind Sway!
   const grassBladeGeo = keepGeo(createGrassTuftGeometry());
   const grassBladeMat = keepMat(
     new THREE.MeshStandardMaterial({
@@ -1940,7 +2278,9 @@ export async function buildSolaraBayWorld(
   );
   enhanceSSSFresnelMaterial(grassBladeMat, sharedUniforms, {
     sssColor: new THREE.Color(0x96df6b),
-    sssStrength: 0.56,
+    sssStrength: 0.6,
+    translucencyColor: new THREE.Color(0xccf276),
+    translucencyStrength: 0.88,
     rimStrength: 0.34,
     windSway: 0.26,
     windFreq: 2.4,
@@ -2166,16 +2506,48 @@ export async function buildSolaraBayWorld(
     if (chunk.group.children.length === 0) chunk.group.visible = false;
   }
 
-  // Real Moss Rocks & Coastal Boulders along beach bluffs & Sierra slopes
+  // Solara Botanic Park Lush Leaf-Translucent Canopy Ring around Lake (-212, 268)
+  for (let i = 0; i < 18; i++) {
+    const a = (i / 18) * Math.PI * 2;
+    const rad = 26 + (i % 3) * 4.5;
+    const tx = -212 + Math.cos(a) * rad;
+    const tz = 268 + Math.sin(a) * (rad * 0.78);
+    const ty = getTerrainHeight(tx, tz);
+    if (i % 2 === 0) pushToChunk(magnoliaByChunk, tx, ty, tz, randRange(0.95, 1.32), rand() * Math.PI * 2);
+    else pushToChunk(londonByChunk, tx, ty, tz, randRange(0.88, 1.24), rand() * Math.PI * 2);
+  }
+
+  // Real CC0 Photoscanned Boulders (boulder_01 + rock_moss_set_01) across cliffs, Sierra Falls, Vineyard & Bay
+  let photoscannedPropCount = 0;
   const boulderSpots: { x: number; y: number; z: number; s: number; ry: number }[] = [];
-  for (let i = 0; i < 28; i++) {
-    const bx = i < 14 ? randRange(310, 336) : randRange(-510, -230);
-    const bz = i < 14 ? randRange(-165, 145) : randRange(-510, -225);
-    if (i < 14 && Math.abs(bz - 20) < 16) continue;
-    if (i >= 14 && mtnSamples.some((m) => Math.hypot(bx - m.x, bz - m.z) < m.r + 2)) continue;
+  const scannedBoulderSpots: [number, number, number][] = [];
+  // Coastal bluffs & North Headland Lighthouse cliffs
+  for (let i = 0; i < 16; i++) {
+    const bx = i < 8 ? randRange(312, 338) : randRange(356, 428);
+    const bz = i < 8 ? randRange(-155, 145) : randRange(-365, -240);
+    if (i < 8 && Math.abs(bz - 20) < 16) continue;
     const by = getTerrainHeight(bx, bz);
-    if (by < 0.2) continue;
-    boulderSpots.push({ x: bx, y: by, z: bz, s: randRange(0.9, 2.2), ry: rand() * Math.PI * 2 });
+    if (by < 0.4) continue;
+    boulderSpots.push({ x: bx, y: by, z: bz, s: randRange(0.9, 2.0), ry: rand() * Math.PI * 2 });
+    scannedBoulderSpots.push([bx, bz, rand() * Math.PI * 2]);
+  }
+  // Sierra Crest switchbacks & Sierra Falls waterfall rocks
+  const isOnRoadXZ = (x: number, z: number) => {
+    for (const s of ROAD_SEGMENTS) {
+      const pts = getRoadSegmentSamples(s);
+      for (const p of pts) if (Math.hypot(x - p.x, z - p.z) < s.width * 0.5 + 3.5) return true;
+    }
+    return false;
+  };
+  for (let i = 0; i < 18; i++) {
+    const nearFalls = i < 7;
+    const bx = nearFalls ? -335 + randRange(-18, 18) : randRange(-510, -220);
+    const bz = nearFalls ? -352 + randRange(-6, 18) : randRange(-500, -225);
+    if (!nearFalls && mtnSamples.some((m) => Math.hypot(bx - m.x, bz - m.z) < m.r + 2.5)) continue;
+    if (isOnRoadXZ(bx, bz)) continue;
+    const by = getTerrainHeight(bx, bz);
+    if (by < 1.5) continue;
+    scannedBoulderSpots.push([bx, bz, rand() * Math.PI * 2]);
   }
   placeBlenderPropInstanced(
     assets.models.mossRocks,
@@ -2183,6 +2555,141 @@ export async function buildSolaraBayWorld(
     boulderSpots.map((b) => [b.x, b.z, b.ry]),
     0x64748b
   );
+  photoscannedPropCount += boulderSpots.length;
+  if (assets.models.boulder && scannedBoulderSpots.length > 0) {
+    placeBlenderPropInstanced(assets.models.boulder, 1.65, scannedBoulderSpots, 0x7b828c);
+    photoscannedPropCount += scannedBoulderSpots.length;
+  }
+
+  // Real CC0 Photoscanned Cheiridopsis Succulents along Pacific Marina Promenade, Solaris Pier & Headland Cliffs
+  if (assets.models.succulent) {
+    const succulentSpots: [number, number, number][] = [];
+    for (let z = -145; z <= 155; z += 22) {
+      if (Math.abs(z - 20) < 14) continue;
+      succulentSpots.push([308.5, z, rand() * Math.PI * 2]);
+      succulentSpots.push([317.5, z + 5, rand() * Math.PI * 2]);
+    }
+    succulentSpots.push([506, -4, 0.4], [508, 44, 1.8], [532, 10, 2.3], [534, 68, 0.9]);
+    succulentSpots.push([384, -310, 1.1], [392, -304, 2.4], [405, -308, 0.6]);
+    placeBlenderPropInstanced(assets.models.succulent, 0.52, succulentSpots, 0x5e8a4e);
+    photoscannedPropCount += succulentSpots.length;
+  }
+
+  // Real CC0 Photoscanned Ferns around Sierra Falls, Botanic Park & Sierra Pine Forest
+  if (assets.models.fern) {
+    const fernSpots: [number, number, number][] = [];
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * Math.PI * 2;
+      fernSpots.push([-335 + Math.cos(a) * 14, -348 + Math.sin(a) * 12, a]);
+    }
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      fernSpots.push([-212 + Math.cos(a) * 22, 268 + Math.sin(a) * 18, a]);
+    }
+    placeBlenderPropInstanced(assets.models.fern, 0.78, fernSpots, 0x478245);
+    photoscannedPropCount += fernSpots.length;
+  }
+
+  // Real CC0 Photoscanned Concrete Road Barriers along Sierra Crest overlooks & Lighthouse cliff road
+  if (assets.models.barrier01) {
+    const barrierSpots: [number, number, number][] = [
+      [-192, -494, 0], [-178, -494, 0], [-206, -494, 0],
+      [392, -336, Math.PI / 2], [404, -336, Math.PI / 2], [416, -336, Math.PI / 2],
+      [338, -286, 0.8], [352, -250, 0.5], [-472, -292, -0.4],
+    ];
+    placeBlenderPropInstanced(assets.models.barrier01, 0.92, barrierSpots, 0xcbd5e1);
+    photoscannedPropCount += barrierSpots.length;
+  }
+
+  // Real CC0 Photoscanned Asphalt Damage Patches & Cast-Iron Manhole Cover Decals on Solara Bay roads!
+  if (assets.decals.asphaltDamage) {
+    const dmgGeo = keepGeo(new THREE.PlaneGeometry(4.6, 4.6));
+    dmgGeo.rotateX(-Math.PI / 2);
+    const dmgMat = keepMat(
+      new THREE.MeshStandardMaterial({
+        map: assets.decals.asphaltDamage,
+        alphaTest: 0.08,
+        transparent: true,
+        roughness: 0.9,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -3,
+        polygonOffsetUnits: -3,
+      })
+    );
+    const dmgPts: [number, number, number][] = [
+      [-102, -60, 0.2], [22, -58, 1.1], [144, -62, 2.0], [-44, 120, 0.5],
+      [80, -120, 1.4], [200, -120, 2.6], [290, -10, 0.1], [290, 110, 1.8],
+      [348, 240, 0.7], [412, 240, 2.2], [-328, 122, 0.9], [-188, 180, 1.3],
+    ];
+    const dmgInst = new THREE.InstancedMesh(dmgGeo, dmgMat, dmgPts.length);
+    for (let i = 0; i < dmgPts.length; i++) {
+      const [dx, dz, rot] = dmgPts[i];
+      dummy.position.set(dx, getDriveHeight(dx, dz) + 0.032, dz);
+      dummy.rotation.set(0, rot, 0);
+      dummy.scale.set(1.0 + (i % 3) * 0.28, 1, 1.0 + ((i + 1) % 3) * 0.22);
+      dummy.updateMatrix();
+      dmgInst.setMatrixAt(i, dummy.matrix);
+    }
+    dmgInst.instanceMatrix.needsUpdate = true;
+    dmgInst.receiveShadow = true;
+    rootGroup.add(dmgInst);
+    photoscannedPropCount += dmgPts.length;
+  }
+
+  if (assets.decals.manhole01) {
+    const mhGeo = keepGeo(new THREE.CircleGeometry(0.68, 18));
+    mhGeo.rotateX(-Math.PI / 2);
+    const mhMat1 = keepMat(
+      new THREE.MeshStandardMaterial({
+        map: assets.decals.manhole01,
+        alphaTest: 0.08,
+        transparent: true,
+        metalness: 0.72,
+        roughness: 0.45,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -4,
+      })
+    );
+    const mhMat2 = keepMat(
+      new THREE.MeshStandardMaterial({
+        map: assets.decals.manhole02 ?? assets.decals.manhole01,
+        alphaTest: 0.08,
+        transparent: true,
+        metalness: 0.74,
+        roughness: 0.42,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -4,
+      })
+    );
+    const mhPts: [number, number][] = [
+      [-100, -64], [-10, -56], [58, -64], [138, -56], [240, -62],
+      [-104, 56], [-14, 64], [62, 56], [142, 64], [236, 58],
+      [-56, -110], [-36, 4], [76, -118], [84, 122], [196, -112], [204, 8],
+      [286, -120], [294, 0], [286, 118], [334, 244], [416, 236],
+    ];
+    const mh1Inst = new THREE.InstancedMesh(mhGeo, mhMat1, Math.ceil(mhPts.length / 2));
+    const mh2Inst = new THREE.InstancedMesh(mhGeo, mhMat2, Math.floor(mhPts.length / 2));
+    let i1 = 0;
+    let i2 = 0;
+    for (let i = 0; i < mhPts.length; i++) {
+      const [mx, mz] = mhPts[i];
+      dummy.position.set(mx, getDriveHeight(mx, mz) + 0.036, mz);
+      dummy.rotation.set(0, i * 1.1, 0);
+      dummy.scale.setScalar(1);
+      dummy.updateMatrix();
+      if (i % 2 === 0) mh1Inst.setMatrixAt(i1++, dummy.matrix);
+      else mh2Inst.setMatrixAt(i2++, dummy.matrix);
+    }
+    mh1Inst.instanceMatrix.needsUpdate = true;
+    mh2Inst.instanceMatrix.needsUpdate = true;
+    rootGroup.add(mh1Inst, mh2Inst);
+    photoscannedPropCount += mhPts.length;
+  }
 
   // Landmark Discovery Beacons (subtle glowing rotating diamonds)
   const landmarkGeo = keepGeo(new THREE.OctahedronGeometry(0.95, 0));
@@ -2232,8 +2739,10 @@ export async function buildSolaraBayWorld(
     stationBeacons,
     harborCraneAnchors,
     harborContainerAnchors,
+    waterfallImpactPos,
     getLoadedChunkCount: () => loadedChunkCount,
     getTotalChunkCount: () => chunks.filter((c) => c.group.children.length > 0).length,
+    getPhotoscannedPropCount: () => photoscannedPropCount,
     updateStreaming,
     setPlanarReflections: (enabled: boolean) => {
       oceanSystem.setUsePlanarReflection(enabled);
@@ -2264,6 +2773,13 @@ export async function buildSolaraBayWorld(
       }
       orb.rotation.y = time * 0.9;
       orb.position.y = BASE_Y + 11.9 + Math.sin(time * 2.2) * 0.22;
+      // Animate expanded scenic landmarks
+      ferrisRotor.rotation.z = time * 0.24;
+      windmillSails.rotation.z = time * 0.85;
+      headlandBeamGroup.rotation.y = time * 0.65;
+      if (waterfallMat) {
+        waterfallMat.emissiveIntensity = 0.55 + Math.sin(time * 7.5) * 0.16 + Math.cos(time * 13.2) * 0.08;
+      }
     },
     setWetness: (wetness: number) => {
       for (let i = 0; i < roadMaterials.length; i++) {

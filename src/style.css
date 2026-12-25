@@ -674,6 +674,18 @@ kbd {
   flex-shrink: 0;
 }
 
+.minimap-canvas-btn {
+  display: block;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  position: relative;
+  width: 104px;
+  height: 104px;
+}
+
 .minimap-wrap canvas {
   display: block;
   width: 104px;
@@ -682,7 +694,7 @@ kbd {
 
 .minimap-north {
   position: absolute;
-  top: 4px;
+  top: 3px;
   left: 50%;
   transform: translateX(-50%);
   font-family: var(--font-mono);
@@ -690,6 +702,17 @@ kbd {
   font-weight: 800;
   color: var(--cyan);
   text-shadow: 0 1px 4px #000;
+  background: rgba(7, 17, 29, 0.72);
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  border-radius: 6px;
+  padding: 1px 6px;
+  cursor: pointer;
+  z-index: 2;
+}
+
+.minimap-north:hover {
+  background: rgba(56, 189, 248, 0.25);
+  color: #fff;
 }
 
 .district-meta {
@@ -2531,6 +2554,7 @@ body.layout-lefty .touch-zone-pedals {
 }
 
 .worldmap-canvas-wrap {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -2544,7 +2568,85 @@ body.layout-lefty .touch-zone-pedals {
   border-radius: 12px;
   border: 1px solid rgba(56, 189, 248, 0.28);
   background: #07111d;
-  cursor: crosshair;
+  cursor: grab;
+  touch-action: none;
+}
+
+#worldmap-canvas:active {
+  cursor: grabbing;
+}
+
+.map-controls-bar {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: flex;
+  gap: 5px;
+  z-index: 3;
+}
+
+.map-ctrl-btn {
+  min-width: 32px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: rgba(7, 17, 29, 0.84);
+  color: #e2e8f0;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 800;
+  cursor: pointer;
+  backdrop-filter: blur(6px);
+}
+
+.map-ctrl-btn.wide {
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: var(--cyan);
+}
+
+.map-ctrl-btn:hover {
+  background: rgba(56, 189, 248, 0.26);
+  border-color: var(--cyan);
+  color: #fff;
+}
+
+.map-layer-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.map-chip {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: rgba(15, 23, 42, 0.72);
+  color: #94a3b8;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.map-chip.active {
+  border-color: rgba(56, 189, 248, 0.65);
+  background: rgba(14, 165, 233, 0.22);
+  color: #e0f2fe;
+}
+
+.map-hint-tag {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: #94a3b8;
+}
+
+.aaa-toggle-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
 }
 
 .map-legend {

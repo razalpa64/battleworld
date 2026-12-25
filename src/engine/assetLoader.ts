@@ -9,7 +9,7 @@ export interface PBRTextureBundle {
   normalMap?: THREE.Texture;
   roughnessMap?: THREE.Texture;
   aoMap?: THREE.Texture;
-  displacementMap?: THREE.Texture;
+  displacementMap?: THREE.Texture | null;
 }
 
 export interface AnimatedGLTF {
@@ -32,6 +32,12 @@ export interface LoadedAssets {
   facades: {
     curtainwall: THREE.Texture;
     storefront: THREE.Texture;
+  };
+  decals: {
+    asphaltDamage: THREE.Texture | null;
+    asphaltDamageDisp: THREE.Texture | null;
+    manhole01: THREE.Texture | null;
+    manhole02: THREE.Texture | null;
   };
   foliage: {
     oakAlpha: THREE.Texture;
@@ -77,6 +83,7 @@ export interface LoadedAssets {
     coveredCar: THREE.Group | null;
     fern: THREE.Group | null;
     boulder: THREE.Group | null;
+    succulent: THREE.Group | null;
     mossRocks: THREE.Group | null;
     streetLamp01: THREE.Group | null;
     streetLamp02: THREE.Group | null;
@@ -397,13 +404,13 @@ export async function preloadAllAssets(
   onProgress?: (pct: number, label: string) => void
 ): Promise<LoadedAssets> {
   let done = 0;
-  const totalSteps = 26;
+  const totalSteps = 31;
   const step = (label: string) => {
     done++;
     onProgress?.(Math.min(100, Math.round((done / totalSteps) * 100)), label);
   };
 
-  onProgress?.(4, 'Streaming textures, vehicles, NPCs & world assets in parallel...');
+  onProgress?.(4, 'Streaming photoscanned PBR textures, vehicles, NPCs & world assets...');
 
   // Launch ALL critical assets simultaneously in parallel instead of 5 slow serial waterfalls!
   const texturesPromise = Promise.all([
@@ -412,23 +419,23 @@ export async function preloadAllAssets(
       '/assets/textures/Road012A/Road012A_1K-JPG_NormalGL.jpg',
       '/assets/textures/Road012A/Road012A_1K-JPG_Roughness.jpg',
       '/assets/textures/Road012A/Road012A_1K-JPG_AmbientOcclusion.jpg',
-      undefined,
+      '/assets/textures/Road012A/Road012A_1K-JPG_Displacement.jpg',
       1,
       1
     ).then((r) => {
-      step('Road PBR ready');
+      step('Road PBR + POM displacement ready');
       return r;
     }),
     loadPBR(
       '/assets/textures/Asphalt033/Asphalt033_1K-JPG_Color.jpg',
       '/assets/textures/Asphalt033/Asphalt033_1K-JPG_NormalGL.jpg',
       '/assets/textures/Asphalt033/Asphalt033_1K-JPG_Roughness.jpg',
-      undefined,
-      undefined,
+      '/assets/textures/Asphalt033/Asphalt033_1K-JPG_AmbientOcclusion.jpg',
+      '/assets/textures/Asphalt033/Asphalt033_1K-JPG_Displacement.jpg',
       4,
       4
     ).then((r) => {
-      step('Highway asphalt PBR ready');
+      step('Highway asphalt PBR + POM ready');
       return r;
     }),
     loadPBR(
@@ -436,23 +443,23 @@ export async function preloadAllAssets(
       '/assets/textures/pavement_02/pavement_02_nor_gl_1k.jpg',
       '/assets/textures/pavement_02/pavement_02_rough_1k.jpg',
       undefined,
-      undefined,
+      '/assets/textures/pavement_02/pavement_02_disp_1k.jpg',
       12,
       12
     ).then((r) => {
-      step('Sidewalk PBR ready');
+      step('Sidewalk PBR + POM ready');
       return r;
     }),
     loadPBR(
       '/assets/textures/Concrete049/Concrete049_1K-JPG_Color.jpg',
       '/assets/textures/Concrete049/Concrete049_1K-JPG_NormalGL.jpg',
       '/assets/textures/Concrete049/Concrete049_1K-JPG_Roughness.jpg',
-      undefined,
-      undefined,
+      '/assets/textures/Concrete049/Concrete049_1K-JPG_AmbientOcclusion.jpg',
+      '/assets/textures/Concrete049/Concrete049_1K-JPG_Displacement.jpg',
       4,
       4
     ).then((r) => {
-      step('Concrete PBR ready');
+      step('Concrete PBR + POM ready');
       return r;
     }),
     loadPBR(
@@ -460,11 +467,11 @@ export async function preloadAllAssets(
       '/assets/textures/precast_concrete_wall/precast_concrete_wall_nor_gl_1k.jpg',
       '/assets/textures/precast_concrete_wall/precast_concrete_wall_rough_1k.jpg',
       undefined,
-      undefined,
+      '/assets/textures/precast_concrete_wall/precast_concrete_wall_disp_1k.jpg',
       3,
       3
     ).then((r) => {
-      step('Precast concrete ready');
+      step('Precast concrete + POM ready');
       return r;
     }),
     loadPBR(
@@ -472,11 +479,11 @@ export async function preloadAllAssets(
       '/assets/textures/red_brick/red_brick_nor_gl_1k.jpg',
       '/assets/textures/red_brick/red_brick_rough_1k.jpg',
       undefined,
-      undefined,
+      '/assets/textures/red_brick/red_brick_disp_1k.jpg',
       4,
       3
     ).then((r) => {
-      step('Masonry brick PBR ready');
+      step('Masonry brick PBR + POM ready');
       return r;
     }),
     loadPBR(
@@ -484,11 +491,11 @@ export async function preloadAllAssets(
       '/assets/textures/cobblestone_floor_02/cobblestone_floor_02_nor_gl_1k.jpg',
       '/assets/textures/cobblestone_floor_02/cobblestone_floor_02_rough_1k.jpg',
       '/assets/textures/cobblestone_floor_02/cobblestone_floor_02_ao_1k.jpg',
-      undefined,
+      '/assets/textures/cobblestone_floor_02/cobblestone_floor_02_disp_1k.jpg',
       14,
       14
     ).then((r) => {
-      step('Cobblestone PBR ready');
+      step('Cobblestone PBR + POM ready');
       return r;
     }),
     loadPBR(
@@ -496,11 +503,11 @@ export async function preloadAllAssets(
       '/assets/textures/bark_brown_02/bark_brown_02_nor_gl_1k.jpg',
       '/assets/textures/bark_brown_02/bark_brown_02_rough_1k.jpg',
       '/assets/textures/bark_brown_02/bark_brown_02_ao_1k.jpg',
-      undefined,
+      '/assets/textures/bark_brown_02/bark_brown_02_disp_1k.jpg',
       2,
       4
     ).then((r) => {
-      step('Bark PBR ready');
+      step('Bark PBR + POM ready');
       return r;
     }),
     loadPBR(
@@ -508,7 +515,7 @@ export async function preloadAllAssets(
       '/assets/textures/sparse_grass/sparse_grass_nor_gl_1k.jpg',
       '/assets/textures/sparse_grass/sparse_grass_rough_1k.jpg',
       undefined,
-      undefined,
+      '/assets/textures/sparse_grass/sparse_grass_disp_1k.jpg',
       240,
       240
     ).then((r) => {
@@ -523,6 +530,13 @@ export async function preloadAllAssets(
       step('Storefront facade ready');
       return r;
     }),
+    loadTex('/assets/decals/asphalt_damage_01.png', true, 1, 1).then((r) => {
+      step('Photoscanned asphalt decals ready');
+      return r;
+    }),
+    loadTex('/assets/decals/asphalt_damage_01_disp.jpg', false, 1, 1),
+    loadTex('/assets/decals/manhole_cover_01.png', true, 1, 1),
+    loadTex('/assets/decals/manhole_cover_02.png', true, 1, 1),
     loadTex('/assets/vegetation/oak_foliage_cluster_alpha.png', true, 1, 1).then((t) => {
       t.wrapS = THREE.ClampToEdgeWrapping;
       t.wrapT = THREE.ClampToEdgeWrapping;
@@ -612,6 +626,12 @@ export async function preloadAllAssets(
       () => loadGLTF('/assets/vegetation/fern_02/fern_02_1k.gltf'),
       () => loadGLTF('/assets/vegetation/rock_moss_set_01/rock_moss_set_01_1k.gltf'),
       () =>
+        loadGLTF('/assets/photoscanned/boulder_01/boulder_01_1k.gltf').then((m) => {
+          step('Photoscanned Boulder ready');
+          return m;
+        }),
+      () => loadGLTF('/assets/photoscanned/cheiridopsis_succulent/cheiridopsis_succulent_1k.gltf'),
+      () =>
         loadGLTF('/assets/props/street_lamp_01/street_lamp_01_1k.gltf').then((m) => {
           step('Street lamps ready');
           return m;
@@ -634,6 +654,10 @@ export async function preloadAllAssets(
       grass,
       curtainwall,
       storefront,
+      asphaltDamage,
+      asphaltDamageDisp,
+      manhole01,
+      manhole02,
       oakAlpha,
       palmAlpha,
       pineAlpha,
@@ -655,6 +679,8 @@ export async function preloadAllAssets(
       trashCan,
       fern,
       mossRocks,
+      boulder,
+      succulent,
       streetLamp01,
     ],
   ] = await Promise.all([texturesPromise, vehiclesPromise, charactersPromise, propsPromise]);
@@ -672,7 +698,6 @@ export async function preloadAllAssets(
   const barrel: THREE.Group | null = null;
   const wetFloorSign: THREE.Group | null = null;
   const coveredCar: THREE.Group | null = null;
-  const boulder: THREE.Group | null = null;
   const streetLamp02: THREE.Group | null = null;
   const bench: THREE.Group | null = null;
   const utilityBox: THREE.Group | null = null;
@@ -680,7 +705,7 @@ export async function preloadAllAssets(
   const fireEscape: THREE.Group | null = null;
 
   step('Building world & physics...');
-  onProgress?.(100, 'Initializing BATTLEWORLD Physics & Shaders...');
+  onProgress?.(100, 'Initializing BATTLEWORLD Physics & AAA Shaders...');
 
   return {
     pbr: {
@@ -695,6 +720,7 @@ export async function preloadAllAssets(
       grass,
     },
     facades: { curtainwall, storefront },
+    decals: { asphaltDamage, asphaltDamageDisp, manhole01, manhole02 },
     foliage: { oakAlpha, palmAlpha, pineAlpha },
     hdris: { noon, sunset, night, overcast },
     vehicles: {
@@ -735,6 +761,7 @@ export async function preloadAllAssets(
       coveredCar,
       fern,
       boulder,
+      succulent,
       mossRocks,
       streetLamp01,
       streetLamp02,
