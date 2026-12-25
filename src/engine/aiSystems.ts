@@ -313,8 +313,23 @@ export function createAISystem(
     if (attitude === 'gang') {
       const gun = buildWeaponMesh('pistol', assets);
       if (gun) {
-        gun.position.set(0.28, 1.12, 0.34);
-        root.add(gun);
+        let handBone: THREE.Object3D | null = null;
+        root.traverse((o) => {
+          if (!handBone && /righthand|hand_r|hand\.r/i.test(o.name || '')) handBone = o;
+        });
+        if (handBone) {
+          root.updateMatrixWorld(true);
+          const ws = new THREE.Vector3();
+          (handBone as THREE.Object3D).getWorldScale(ws);
+          const inv = 1 / Math.max(0.0005, ws.x);
+          gun.scale.setScalar(inv);
+          gun.position.set(0, 0.05 * inv, 0.04 * inv);
+          gun.rotation.set(Math.PI * 0.5, 0, Math.PI);
+          (handBone as THREE.Object3D).add(gun);
+        } else {
+          gun.position.set(0.28, 1.12, 0.34);
+          root.add(gun);
+        }
       }
     }
     scene.add(root);

@@ -160,9 +160,8 @@ export class PhysicsWorld {
 
   private sampleSurfaceY(x: number, z: number): number {
     const rq = queryRoadAt(x, z);
-    if (rq.onBridge) return rq.roadY + 0.09;
-    const base = Math.max(getDriveHeight(x, z), getTerrainHeight(x, z));
-    return base + (rq.onRoad ? 0.09 : 0.04);
+    if (rq.onBridge || rq.onRoad) return rq.roadY + 0.23;
+    return getTerrainHeight(x, z) + 0.04;
   }
 
   mountPlayerVehicle(

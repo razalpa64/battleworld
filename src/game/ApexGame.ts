@@ -235,7 +235,7 @@ export class ApexGame {
     // HIGH enables EffectComposer (Bloom + SSAO + GodRays + SMAA + Vignette + ACES Filmic).
     if (preset !== 'high') {
       this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      this.renderer.toneMappingExposure = preset === 'low' ? 1.04 : 1.08;
+      this.renderer.toneMappingExposure = preset === 'low' ? 0.84 : 0.86;
       return;
     }
 
@@ -577,6 +577,7 @@ export class ApexGame {
         this.vfx,
         this.audio
       );
+      this.playerChar.attackKind = isHeavy ? 'kick' : 'punch';
       this.playerChar.attackTimer = 0.24;
       this.cameraShake = Math.max(this.cameraShake, res.hits > 0 ? 0.22 : 0.04);
       if (res.hits > 0) {

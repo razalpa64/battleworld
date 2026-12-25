@@ -14,8 +14,18 @@ export interface PlayerCharacter {
   activeAnim: 'idle' | 'walk' | 'run';
   weaponId: WeaponId;
   weaponMount: THREE.Group;
+  modelRoot: THREE.Object3D | null;
+  rightHandBone: THREE.Object3D | null;
+  rightArmBone: THREE.Object3D | null;
+  leftArmBone: THREE.Object3D | null;
+  rightLegBone: THREE.Object3D | null;
+  leftLegBone: THREE.Object3D | null;
+  spineBone: THREE.Object3D | null;
   recoilKick: number;
   attackTimer: number;
+  attackKind: 'punch' | 'kick';
+  isSwimming: boolean;
+  swimPhase: number;
   setWeapon: (id: WeaponId) => void;
   // Optional fallback limbs if GLB is unavailable
   leftLeg?: THREE.Group;
@@ -48,17 +58,32 @@ export function createPlayerCharacter(
   let rightLeg: THREE.Group | undefined;
   let leftArm: THREE.Group | undefined;
   let rightArm: THREE.Group | undefined;
+  let modelRoot: THREE.Object3D | null = null;
+  let rightHandBone: THREE.Object3D | null = null;
+  let rightArmBone: THREE.Object3D | null = null;
+  let leftArmBone: THREE.Object3D | null = null;
+  let rightLegBone: THREE.Object3D | null = null;
+  let leftLegBone: THREE.Object3D | null = null;
+  let spineBone: THREE.Object3D | null = null;
 
   const animSrc = assets?.characters.soldier ?? assets?.characters.xbot;
 
   if (animSrc) {
     const model = SkeletonUtils.clone(animSrc.scene);
+    modelRoot = model;
     model.traverse((o) => {
       if ((o as THREE.Mesh).isMesh) {
         const m = o as THREE.Mesh;
         m.castShadow = true;
         m.receiveShadow = true;
       }
+      const n = (o.name || '').toLowerCase();
+      if (!rightHandBone && /righthand|hand_r|hand\.r/.test(n)) rightHandBone = o;
+      if (!rightArmBone && /rightarm|upperarm_r|arm_r/.test(n) && !/fore/.test(n)) rightArmBone = o;
+      if (!leftArmBone && /leftarm|upperarm_l|arm_l/.test(n) && !/fore/.test(n)) leftArmBone = o;
+      if (!rightLegBone && /rightupleg|thigh_r/.test(n)) rightLegBone = o;
+      if (!leftLegBone && /leftupleg|thigh_l/.test(n)) leftLegBone = o;
+      if (!spineBone && /spine1|spine2|^spine$/.test(n)) spineBone = o;
     });
     // Soldier.glb faces -Z while Xbot.glb faces +Z; normalize to +Z forward
     if (assets?.characters.soldier) {
@@ -140,8 +165,21 @@ export function createPlayerCharacter(
   group.position.set(startX, startY, startZ);
 
   const weaponMount = new THREE.Group();
-  weaponMount.position.set(0.32, 1.18, 0.36);
-  group.add(weaponMount);
+  const handBone = rightHandBone as THREE.Object3D | null;
+  const handParent = handBone ?? group;
+  handParent.add(weaponMount);
+  if (handBone) {
+    group.updateMatrixWorld(true);
+    const ws = new THREE.Vector3();
+    handBone.getWorldScale(ws);
+    const inv = 1 / Math.max(0.0005, ws.x);
+    weaponMount.scale.setScalar(inv);
+    // Seated cleanly inside Soldier/Xbot right hand palm facing forward!
+    weaponMount.position.set(0, 0.06 * inv, 0.04 * inv);
+    weaponMount.rotation.set(Math.PI * 0.5, 0, Math.PI);
+  } else {
+    weaponMount.position.set(0.32, 1.18, 0.36);
+  }
 
   const playerObj: PlayerCharacter = {
     group,
@@ -152,8 +190,18 @@ export function createPlayerCharacter(
     activeAnim: 'idle',
     weaponId: 'fists',
     weaponMount,
+    modelRoot,
+    rightHandBone,
+    rightArmBone,
+    leftArmBone,
+    rightLegBone,
+    leftLegBone,
+    spineBone,
     recoilKick: 0,
     attackTimer: 0,
+    attackKind: 'punch',
+    isSwimming: false,
+    swimPhase: 0,
     setWeapon(id: WeaponId) {
       playerObj.weaponId = id;
       while (weaponMount.children.length > 0) {
@@ -245,19 +293,62 @@ export function stepPlayerOnFoot(
     p.mixer.update(dt);
   }
 
-  // Smooth weapon recoil kick & melee attack forward lunge recovery
+  // Smooth weapon recoil kick & melee attack recovery
   if (p.recoilKick > 0.001) {
-    p.recoilKick = Math.max(0, p.recoilKick - dt * 4.2);
+    p.recoilKick = Math.max(0, p.recoilKick - dt * 4.5);
   }
   if (p.attackTimer > 0) {
     p.attackTimer = Math.max(0, p.attackTimer - dt);
   }
-  p.weaponMount.position.set(
-    0.32,
-    p.weaponId === 'rpg' ? 1.48 : 1.18,
-    0.36 - p.recoilKick * 0.24
-  );
-  p.weaponMount.rotation.x = -p.recoilKick * 0.45;
+
+  // Check swimming in deep lagoon / ocean water
+  const rawGround = getDriveHeight(p.pos.x, p.pos.z);
+  p.isSwimming = rawGround < WATER_LEVEL - 0.38;
+
+  // Procedural Skeletal Upper-Body / Limb Layering (Swimming, Aiming/Firing, Punching, Kicking!)
+  if (p.isSwimming) {
+    p.swimPhase += dt * (inputLen > 0.05 ? 6.2 : 2.6);
+    if (p.modelRoot) {
+      // Lean forward horizontally in freestyle swim posture
+      p.modelRoot.rotation.x = THREE.MathUtils.lerp(p.modelRoot.rotation.x, -1.18, Math.min(1, dt * 7));
+    }
+    if (p.rightArmBone) p.rightArmBone.rotation.x = -Math.PI * 0.75 + Math.sin(p.swimPhase) * 1.15;
+    if (p.leftArmBone) p.leftArmBone.rotation.x = -Math.PI * 0.75 - Math.sin(p.swimPhase) * 1.15;
+    if (p.rightLegBone) p.rightLegBone.rotation.x = Math.sin(p.swimPhase * 2.0) * 0.45;
+    if (p.leftLegBone) p.leftLegBone.rotation.x = -Math.sin(p.swimPhase * 2.0) * 0.45;
+  } else {
+    if (p.modelRoot && Math.abs(p.modelRoot.rotation.x) > 0.005) {
+      p.modelRoot.rotation.x = THREE.MathUtils.lerp(p.modelRoot.rotation.x, 0, Math.min(1, dt * 10));
+    }
+    if (p.attackTimer > 0) {
+      const atkPulse = Math.sin((p.attackTimer / 0.24) * Math.PI);
+      if (p.attackKind === 'kick') {
+        if (p.rightLegBone) p.rightLegBone.rotation.x -= atkPulse * 1.35;
+        if (p.spineBone) p.spineBone.rotation.x += atkPulse * 0.25;
+      } else {
+        if (p.rightArmBone) p.rightArmBone.rotation.x -= atkPulse * 1.45;
+        if (p.spineBone) p.spineBone.rotation.y += atkPulse * 0.48;
+      }
+    } else if (p.weaponId !== 'fists') {
+      // Raise right arm into crisp aiming posture with firing recoil kick!
+      if (p.rightArmBone) {
+        p.rightArmBone.rotation.x -= 1.25 + p.recoilKick * 0.35;
+      }
+      if (p.spineBone) {
+        p.spineBone.rotation.y += 0.14;
+      }
+    }
+  }
+
+  // Subtle weapon recoil fallback if bone isn't present
+  if (!p.rightHandBone) {
+    p.weaponMount.position.set(
+      0.32,
+      p.weaponId === 'rpg' ? 1.48 : 1.18,
+      0.36 - p.recoilKick * 0.24
+    );
+    p.weaponMount.rotation.x = -p.recoilKick * 0.45;
+  }
 
   p.pos.x = Math.max(-WORLD_HALF + 20, Math.min(WORLD_HALF - 20, p.pos.x));
   p.pos.z = Math.max(-WORLD_HALF + 20, Math.min(WORLD_HALF - 20, p.pos.z));
@@ -276,10 +367,10 @@ export function stepPlayerOnFoot(
     }
   }
 
-  // Gravity & jump / water wading
-  const groundY = Math.max(WATER_LEVEL - 0.65, getDriveHeight(p.pos.x, p.pos.z));
-  if (jump && p.onGround) {
-    p.velY = 8.0;
+  // Gravity & jump / water swimming buoyancy
+  const groundY = p.isSwimming ? WATER_LEVEL - 0.55 + Math.sin(p.swimPhase) * 0.08 : getDriveHeight(p.pos.x, p.pos.z);
+  if (jump && (p.onGround || p.isSwimming)) {
+    p.velY = p.isSwimming ? 4.5 : 8.0;
     p.onGround = false;
   }
   p.velY -= 22 * dt;

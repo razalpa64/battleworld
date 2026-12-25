@@ -541,11 +541,13 @@ export function queryRoadAt(x: number, z: number): RoadQueryResult {
 export function getTerrainHeight(x: number, z: number): number {
   const nat = getNaturalTerrainHeight(x, z);
   const rq = queryRoadAt(x, z);
-  // Keep full lagoon channel cleanly submerged under bridge spans (eliminates dirt pyramid mounds under piers!)
-  if (rq.onBridge || (x > 475 && x < 790 && z > -240 && z < 480)) {
+  // Keep full lagoon channel cleanly submerged strictly EAST of Harbor mainland (x > 495)!
+  if (rq.onBridge || (x > 495 && x < 790 && z > -240 && z < 480)) {
     return Math.min(nat, -4.5);
   }
-  return nat * (1 - rq.blend) + rq.roadY * rq.blend;
+  const blended = nat * (1 - rq.blend) + rq.roadY * rq.blend;
+  // Slightly recess terrain directly under road ribbons so coarse 20m grid NEVER pokes up & buries asphalt!
+  return rq.onRoad ? blended - 0.14 : blended;
 }
 
 export function getDriveHeight(x: number, z: number): number {

@@ -244,9 +244,9 @@ export function createWeatherSystem(
     // Dawn / Sunrise
     { hour: 6.2,  elev: 12, azimuth: 82,  sun: 0xffa870, sunInt: 1.75, hemiSky: 0x8a82bf, hemiGnd: 0x383032, hemiInt: 0.58, fog: 0xc29285, fogDens: 0.00032, night: 0.35, turbidity: 3.2, rayleigh: 1.65 },
     // Crisp Morning (rich blue sky, ZERO nuclear white glare!)
-    { hour: 9.0,  elev: 42, azimuth: 62,  sun: 0xfff2d6, sunInt: 2.35, hemiSky: 0x5ea2f2, hemiGnd: 0x38312a, hemiInt: 0.54, fog: 0x7cb0e6, fogDens: 0.00014, night: 0.0, turbidity: 1.2, rayleigh: 1.25 },
-    // Clear High Noon
-    { hour: 12.5, elev: 62, azimuth: 132, sun: 0xfff6e5, sunInt: 2.55, hemiSky: 0x559bf0, hemiGnd: 0x3b352c, hemiInt: 0.52, fog: 0x74aae3, fogDens: 0.00013, night: 0.0, turbidity: 1.15, rayleigh: 1.15 },
+    { hour: 9.0,  elev: 42, azimuth: 62,  sun: 0xfff2d6, sunInt: 2.25, hemiSky: 0x458de8, hemiGnd: 0x38312a, hemiInt: 0.48, fog: 0x6ba2e0, fogDens: 0.00013, night: 0.0, turbidity: 0.9, rayleigh: 1.9 },
+    // Clear High Noon (deep vivid blue sky, zero whiteout!)
+    { hour: 12.5, elev: 62, azimuth: 132, sun: 0xfff6e5, sunInt: 2.35, hemiSky: 0x3d84e3, hemiGnd: 0x3b352c, hemiInt: 0.46, fog: 0x629ad9, fogDens: 0.00012, night: 0.0, turbidity: 0.85, rayleigh: 1.95 },
     // Golden Afternoon
     { hour: 16.5, elev: 32, azimuth: 230, sun: 0xffcf8e, sunInt: 2.45, hemiSky: 0x7da4e0, hemiGnd: 0x3a322a, hemiInt: 0.54, fog: 0xb29882, fogDens: 0.0002, night: 0.05, turbidity: 2.2, rayleigh: 1.45 },
     // Evening / Sunset
@@ -469,8 +469,8 @@ export function createWeatherSystem(
       const skyUniforms = sky.material.uniforms;
       skyUniforms['rayleigh'].value = rayleigh;
       skyUniforms['mieCoefficient'].value =
-        (currentWeather === 'mist' ? 0.006 : 0.0011) * (turbidity / 1.5);
-      skyUniforms['mieDirectionalG'].value = 0.76;
+        (currentWeather === 'mist' ? 0.0045 : 0.00055) * (turbidity / 1.5);
+      skyUniforms['mieDirectionalG'].value = 0.72;
       skyUniforms['sunPosition'].value.copy(skySunVec);
       if (skyUniforms['cloudCoverage']) {
         skyUniforms['cloudCoverage'].value =

@@ -1251,13 +1251,12 @@ export function syncVehicleToRapier(
   v.braking = tel.brakingLights;
   v.reversing = tel.reverseLights;
 
-  // Ground-locked visual Y (prevents ANY sinking into roads, curbs, plazas, OR sloped grass
-  // AND eliminates Rapier per-frame heightfield jitter / "shaking"!)
+  // Ground-locked visual Y matched seamlessly to +0.22m asphalt roads & bridges!
   const rq = queryRoadAt(chassisPos.x, chassisPos.z);
-  const surfY = rq.onBridge
-    ? rq.roadY + 0.09
-    : Math.max(getDriveHeight(chassisPos.x, chassisPos.z), getTerrainHeight(chassisPos.x, chassisPos.z)) +
-      (rq.onRoad ? 0.09 : 0.04);
+  const surfY =
+    rq.onBridge || rq.onRoad
+      ? rq.roadY + 0.23
+      : getTerrainHeight(chassisPos.x, chassisPos.z) + 0.04;
 
   const rawAvgSusp =
     (tel.wheelSuspensionLen[0] +

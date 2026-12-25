@@ -240,7 +240,8 @@ export function buildWorld(
       const smoothT = t * t * (3 - 2 * t);
       const cx = a.x + dx * t;
       const cz = a.z + dz * t;
-      const cy = ((a.y ?? 2.6) + ((b.y ?? 2.6) - (a.y ?? 2.6)) * smoothT) + 0.08;
+      // +0.22m clearance guarantees coarse terrain triangles NEVER bury roads or bridges!
+      const cy = ((a.y ?? 3.0) + ((b.y ?? 3.0) - (a.y ?? 3.0)) * smoothT) + 0.22;
 
       positions.push(cx - perpX, cy, cz - perpZ);
       positions.push(cx + perpX, cy, cz + perpZ);
@@ -265,42 +266,110 @@ export function buildWorld(
     rMesh.receiveShadow = true;
     roadGroup.add(rMesh);
 
-    // Bridge concrete under-deck, guardrails (with physics colliders!), and support piers
+    // Curved Seamless Concrete Bridge Deck, Guardrails & Support Piers built from exact smoothT curve!
+    // (Eliminates the broken tilted floating BoxGeometry bridge caused by default XYZ Euler order!)
     if (seg.isBridge) {
-      const midX = (a.x + b.x) * 0.5;
-      const midZ = (a.z + b.z) * 0.5;
-      const midY = ((a.y ?? 2.6) + (b.y ?? 2.6)) * 0.5;
+      const deckPos: number[] = [];
+      const deckUvs: number[] = [];
+      const deckIdx: number[] = [];
+      const wallPos: number[] = [];
+      const wallUvs: number[] = [];
+      const wallIdx: number[] = [];
+      const halfDeck = seg.width * 0.5 + 0.9;
+      const pNx = -dz / len;
+      const pNz = dx / len;
+      const deckThick = 1.15;
+      const railH = 1.15;
+      const dy = (b.y ?? 3.0) - (a.y ?? 3.0);
       const angle = Math.atan2(dx, dz);
-      const dy = (b.y ?? 2.6) - (a.y ?? 2.6);
 
-      const span = new THREE.Mesh(new THREE.BoxGeometry(seg.width + 1.8, 0.8, len), bridgeDeckMat);
-      span.position.set(midX, midY - 0.4, midZ);
-      span.rotation.y = angle;
-      span.rotation.x = -Math.atan2(dy, len);
-      span.castShadow = true;
-      span.receiveShadow = true;
-      roadGroup.add(span);
+      for (let s = 0; s <= steps; s++) {
+        const t = s / steps;
+        const st = t * t * (3 - 2 * t);
+        const cx = a.x + dx * t;
+        const cz = a.z + dz * t;
+        const cy = (a.y ?? 3.0) + dy * st + 0.16;
+        const lx = cx - pNx * halfDeck;
+        const lz = cz - pNz * halfDeck;
+        const rx = cx + pNx * halfDeck;
+        const rz = cz + pNz * halfDeck;
+        const uV = (t * len) / 14;
 
-      for (const side of [-1, 1]) {
-        const rx = midX + (perpX / (seg.width * 0.5)) * (seg.width * 0.5 + 0.4) * side;
-        const rz = midZ + (perpZ / (seg.width * 0.5)) * (seg.width * 0.5 + 0.4) * side;
-        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.45, 1.1, len), bridgeDeckMat);
-        rail.position.set(rx, midY + 0.55, rz);
-        rail.rotation.y = angle;
-        rail.rotation.x = -Math.atan2(dy, len);
-        rail.castShadow = true;
-        roadGroup.add(rail);
-        physics?.addStaticBox(rx, midY + 0.55, rz, 0.3, 0.7, len * 0.5, angle);
+        // Under-deck box cross-section: 0=LT, 1=RT, 2=LB, 3=RB
+        deckPos.push(
+          lx, cy, lz,
+          rx, cy, rz,
+          lx, cy - deckThick, lz,
+          rx, cy - deckThick, rz
+        );
+        deckUvs.push(0, uV, 1, uV, 0, uV, 1, uV);
+        if (s < steps) {
+          const i0 = s * 4;
+          const i1 = i0 + 4;
+          // Left side face, Right side face, Bottom face
+          deckIdx.push(i0, i0 + 2, i1, i1, i0 + 2, i1 + 2);
+          deckIdx.push(i0 + 1, i1 + 1, i0 + 3, i0 + 3, i1 + 1, i1 + 3);
+          deckIdx.push(i0 + 2, i0 + 3, i1 + 2, i1 + 2, i0 + 3, i1 + 3);
+        }
+
+        // Raised concrete side guardrails along exact curve
+        for (const side of [-1, 1]) {
+          const gx = cx + pNx * (halfDeck - 0.25) * side;
+          const gz = cz + pNz * (halfDeck - 0.25) * side;
+          const base = wallPos.length / 3;
+          wallPos.push(
+            gx - pNx * 0.22, cy, gz - pNz * 0.22,
+            gx + pNx * 0.22, cy, gz + pNz * 0.22,
+            gx - pNx * 0.22, cy + railH, gz - pNz * 0.22,
+            gx + pNx * 0.22, cy + railH, gz + pNz * 0.22
+          );
+          wallUvs.push(0, uV, 1, uV, 0, uV, 1, uV);
+          if (s < steps) {
+            const p0 = base - 8;
+            wallIdx.push(p0, base, p0 + 2, p0 + 2, base, base + 2);
+            wallIdx.push(p0 + 1, p0 + 3, base + 1, base + 1, p0 + 3, base + 3);
+            wallIdx.push(p0 + 2, base + 2, p0 + 3, p0 + 3, base + 2, base + 3);
+          }
+        }
       }
 
-      for (let p = 0.25; p <= 0.76; p += 0.25) {
+      const dGeo = new THREE.BufferGeometry();
+      dGeo.setAttribute('position', new THREE.Float32BufferAttribute(deckPos, 3));
+      dGeo.setAttribute('uv', new THREE.Float32BufferAttribute(deckUvs, 2));
+      dGeo.setIndex(deckIdx);
+      dGeo.computeVertexNormals();
+      const dMesh = new THREE.Mesh(dGeo, bridgeDeckMat);
+      dMesh.receiveShadow = true;
+      roadGroup.add(dMesh);
+
+      const wGeo = new THREE.BufferGeometry();
+      wGeo.setAttribute('position', new THREE.Float32BufferAttribute(wallPos, 3));
+      wGeo.setAttribute('uv', new THREE.Float32BufferAttribute(wallUvs, 2));
+      wGeo.setIndex(wallIdx);
+      wGeo.computeVertexNormals();
+      const wMesh = new THREE.Mesh(wGeo, bridgeDeckMat);
+      wMesh.receiveShadow = true;
+      roadGroup.add(wMesh);
+
+      // Physics guardrails aligned seamlessly along bridge ends
+      for (const side of [-1, 1]) {
+        const mx = (a.x + b.x) * 0.5 + pNx * (halfDeck - 0.1) * side;
+        const mz = (a.z + b.z) * 0.5 + pNz * (halfDeck - 0.1) * side;
+        physics?.addStaticBox(mx, 0, mz, 0.35, 1.0, len * 0.5, angle);
+      }
+
+      // Solid concrete piers including BOTH end abutments (p = 0, 0.25, 0.5, 0.75, 1.0) so NOTHING ever floats!
+      for (const p of [0.0, 0.25, 0.5, 0.75, 1.0]) {
         const st = p * p * (3 - 2 * p);
         const px = a.x + dx * p;
         const pz = a.z + dz * p;
-        const py = (a.y ?? 2.6) + dy * st;
-        const pier = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 1.8, py + 8, 10), bridgeDeckMat);
-        pier.position.set(px, (py - 8) * 0.5, pz);
-        pier.castShadow = true;
+        const py = (a.y ?? 3.0) + dy * st + 0.05;
+        const pierH = Math.max(4, py + 12);
+        const pier = new THREE.Mesh(
+          new THREE.CylinderGeometry(p === 0 || p === 1 ? 2.6 : 1.5, p === 0 || p === 1 ? 3.2 : 1.9, pierH, 10),
+          bridgeDeckMat
+        );
+        pier.position.set(px, py - pierH * 0.5, pz);
         pier.receiveShadow = true;
         roadGroup.add(pier);
       }
@@ -330,16 +399,16 @@ export function buildWorld(
   stopBarGeo.rotateX(-Math.PI / 2);
 
   for (const node of Object.values(ROAD_NODES)) {
-    const baseY = node.y ?? 2.6;
+    const baseY = node.y ?? 3.0;
     const padSize = (nodeMaxWidth.get(node.id) ?? 16) + 0.3;
     const pad = new THREE.Mesh(nodePadGeo, junctionMat);
-    pad.position.set(node.x, baseY + 0.092, node.z);
+    pad.position.set(node.x, baseY + 0.232, node.z);
     pad.scale.set(padSize, 1, padSize);
     pad.receiveShadow = true;
     roadGroup.add(pad);
 
     if (TRAFFIC_SIGNAL_NODES.includes(node.id)) {
-      const y = baseY + 0.105;
+      const y = baseY + 0.245;
       const offset = padSize * 0.5 + 0.45;
       const barOff = offset + 1.85;
       for (let k = -2; k <= 2; k++) {
@@ -1316,7 +1385,7 @@ export function buildWorld(
       const st = t * t * (3 - 2 * t);
       const sx = a.x + dx * t;
       const sz = a.z + dz * t;
-      const sy = (a.y ?? 2.6) + ((b.y ?? 2.6) - (a.y ?? 2.6)) * st + 0.105;
+      const sy = (a.y ?? 3.0) + ((b.y ?? 3.0) - (a.y ?? 3.0)) * st + 0.245;
       studPositions.push([sx, sy, sz]);
     }
   }
@@ -1552,31 +1621,55 @@ export function buildWorld(
     scene.add(umbInst, uPoleInst);
   }
 
-  // Upgraded Harbor Gantry Cranes (with operator cab, spreader beam & aviation beacons!)
+  // Rebuilt Realistic Harbor Gantry Cranes (concrete footings, steel trusses, hoist cables — ZERO floating boxes!)
   const craneMat = new THREE.MeshStandardMaterial({ color: 0xea580c, metalness: 0.55, roughness: 0.42 });
+  const cableMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.8, roughness: 0.35 });
+  const hazardYellowMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.45 });
   const beaconRedMat = new THREE.MeshStandardMaterial({ color: 0xff2222, emissive: new THREE.Color(0xff0000), emissiveIntensity: 3.0 });
   for (const cz of [-100, 20, 120]) {
     const cg = new THREE.Group();
-    cg.position.set(395, 3.0, cz);
-    const leg1 = new THREE.Mesh(new THREE.BoxGeometry(1.4, 34, 1.4), craneMat);
-    leg1.position.set(-6, 17, -4);
-    const leg2 = leg1.clone();
-    leg2.position.set(-6, 17, 4);
-    const leg3 = leg1.clone();
-    leg3.position.set(6, 17, -4);
-    const leg4 = leg1.clone();
-    leg4.position.set(6, 17, 4);
-    const crossA = new THREE.Mesh(new THREE.BoxGeometry(12, 0.9, 8.8), craneMat);
-    crossA.position.set(0, 18, 0);
-    const boom = new THREE.Mesh(new THREE.BoxGeometry(58, 2.6, 4.2), craneMat);
-    boom.position.set(14, 34, 0);
-    const cab = new THREE.Mesh(new THREE.BoxGeometry(3.8, 2.8, 3.2), awningDarkMat);
-    cab.position.set(22, 31.2, 0);
-    const spreader = new THREE.Mesh(new THREE.BoxGeometry(3.2, 1.1, 8.2), awningDarkMat);
-    spreader.position.set(22, 18.5, 0);
+    const baseY = getDriveHeight(395, cz);
+    cg.position.set(395, baseY, cz);
+    // Grounded concrete rail footings
+    for (const fx of [-6, 6]) {
+      const foot = new THREE.Mesh(new THREE.BoxGeometry(3.2, 1.4, 11.2), precastMat);
+      foot.position.set(fx, 0.7, 0);
+      cg.add(foot);
+      for (const fz of [-4, 4]) {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(1.3, 26, 1.3), craneMat);
+        leg.position.set(fx, 13.5, fz);
+        cg.add(leg);
+      }
+    }
+    const crossMid = new THREE.Mesh(new THREE.BoxGeometry(13.2, 1.0, 9.2), craneMat);
+    crossMid.position.set(0, 13.5, 0);
+    const crossTop = new THREE.Mesh(new THREE.BoxGeometry(13.2, 1.4, 9.2), craneMat);
+    crossTop.position.set(0, 25.8, 0);
+    // Long cantilevered steel boom overhanging the dock & lagoon
+    const boom = new THREE.Mesh(new THREE.BoxGeometry(48, 2.2, 4.0), craneMat);
+    boom.position.set(14, 26.8, 0);
+    const apex = new THREE.Mesh(new THREE.BoxGeometry(1.2, 8.5, 1.2), craneMat);
+    apex.position.set(0, 31.2, 0);
+    // Forestay & backstay diagonal cables holding the boom
+    const stayF = new THREE.Mesh(new THREE.BoxGeometry(28, 0.25, 0.25), cableMat);
+    stayF.position.set(13, 31.0, 0);
+    stayF.rotation.z = -0.32;
+    const stayB = new THREE.Mesh(new THREE.BoxGeometry(14, 0.25, 0.25), cableMat);
+    stayB.position.set(-6, 31.2, 0);
+    stayB.rotation.z = 0.52;
+    // Trolley cab mounted directly beneath boom + steel hoist cables down to yellow spreader!
+    const cab = new THREE.Mesh(new THREE.BoxGeometry(3.6, 2.4, 3.0), awningDarkMat);
+    cab.position.set(19, 24.5, 0);
+    for (const czOff of [-2.4, 2.4]) {
+      const hoist = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 10.2, 5), cableMat);
+      hoist.position.set(19, 18.8, czOff);
+      cg.add(hoist);
+    }
+    const spreader = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.95, 6.8), hazardYellowMat);
+    spreader.position.set(19, 13.8, 0);
     const warn = new THREE.Mesh(new THREE.SphereGeometry(0.45, 8, 8), beaconRedMat);
-    warn.position.set(42, 36.2, 0);
-    cg.add(leg1, leg2, leg3, leg4, crossA, boom, cab, spreader, warn);
+    warn.position.set(38, 28.4, 0);
+    cg.add(crossMid, crossTop, boom, apex, stayF, stayB, cab, spreader, warn);
     scene.add(cg);
   }
 
