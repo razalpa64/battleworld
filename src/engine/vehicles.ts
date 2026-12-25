@@ -950,22 +950,50 @@ export function createVehicleMesh(
     bodyGroup.add(steeringWheelMesh);
   }
 
-  // Twin Nitro Exhaust Flames
+  // Realistic Multi-Layer Additive Plasma Nitro Exhaust Jets (soft radial gradient — NO blocky cones!)
   const nitroFlames: THREE.Mesh[] = [];
+  const makeFlameTex = (inner: string, outer: string) => {
+    const c = document.createElement('canvas');
+    c.width = 64;
+    c.height = 128;
+    const ctx = c.getContext('2d')!;
+    const g = ctx.createRadialGradient(32, 24, 2, 32, 46, 56);
+    g.addColorStop(0, inner);
+    g.addColorStop(0.28, outer);
+    g.addColorStop(0.75, 'rgba(0,140,255,0.18)');
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 64, 128);
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  };
+  const flameTexOuter = makeFlameTex('rgba(255,255,255,0.95)', 'rgba(0,200,255,0.85)');
   const flameMat = new THREE.MeshBasicMaterial({
-    color: 0x38bdf8,
+    map: flameTexOuter,
     transparent: true,
-    opacity: 0.9,
+    opacity: 0.92,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
+    side: THREE.DoubleSide,
   });
-  for (const s of [-0.44, 0.44]) {
-    const flame = new THREE.Mesh(new THREE.ConeGeometry(0.13, 1.15, 8), flameMat);
-    flame.rotation.x = -Math.PI / 2;
-    flame.position.set(s, 0.3 + lift, -2.65);
-    flame.visible = false;
-    bodyGroup.add(flame);
-    nitroFlames.push(flame);
+  // Align precisely to each vehicle's real Blender exhaust pipes!
+  const exhaustXs = spec.glbKey === 'ferrari' ? [-0.09, 0, 0.09] : [-0.46, 0.46];
+  const exhaustY = spec.glbKey === 'ferrari' ? 0.34 : 0.3 + lift;
+  const exhaustZ = spec.glbKey === 'ferrari' ? -2.42 : -2.55;
+  const flameGeo = new THREE.PlaneGeometry(spec.glbKey === 'ferrari' ? 0.16 : 0.28, 1.1);
+  flameGeo.translate(0, -0.5, 0);
+  flameGeo.rotateX(Math.PI / 2);
+  for (const ex of exhaustXs) {
+    const fH = new THREE.Mesh(flameGeo, flameMat);
+    fH.position.set(ex, exhaustY, exhaustZ);
+    fH.visible = false;
+    const fV = new THREE.Mesh(flameGeo, flameMat);
+    fV.rotation.z = Math.PI / 2;
+    fV.position.set(ex, exhaustY, exhaustZ);
+    fV.visible = false;
+    bodyGroup.add(fH, fV);
+    nitroFlames.push(fH, fV);
   }
 
   // Police Lightbar
@@ -1164,7 +1192,7 @@ export function syncVehicleToRapier(
   for (const f of v.nitroFlames) {
     f.visible = tel.isBoosting;
     if (tel.isBoosting) {
-      f.scale.set(1, 0.8 + Math.sin(time * 45) * 0.28, 1);
+      f.scale.set(0.85 + Math.random() * 0.25, 0.85 + Math.random() * 0.25, 0.85 + Math.sin(time * 55) * 0.32);
     }
   }
 }

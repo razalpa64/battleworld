@@ -31,6 +31,35 @@ export interface WeatherSystem {
   ) => void;
 }
 
+function createSoftDiscTex(kind: 'snow' | 'petal' | 'glow'): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const ctx = c.getContext('2d')!;
+  if (kind === 'petal') {
+    ctx.translate(32, 32);
+    ctx.rotate(-0.4);
+    const g = ctx.createRadialGradient(0, -2, 2, 0, 0, 22);
+    g.addColorStop(0, 'rgba(255,240,246,0.95)');
+    g.addColorStop(0.55, 'rgba(255,180,210,0.85)');
+    g.addColorStop(1, 'rgba(255,150,190,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 14, 22, 0, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    const g = ctx.createRadialGradient(32, 32, 1, 32, 32, 28);
+    g.addColorStop(0, 'rgba(255,255,255,1)');
+    g.addColorStop(0.4, kind === 'snow' ? 'rgba(235,244,255,0.75)' : 'rgba(255,240,210,0.55)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 64, 64);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
 export function createWeatherSystem(
   scene: THREE.Scene,
   shared: SharedShaderUniforms,
@@ -39,10 +68,10 @@ export function createWeatherSystem(
 ): WeatherSystem {
   // Physical Preetham Sky dome
   const sky = new Sky();
-  sky.scale.setScalar(4500);
+  sky.scale.setScalar(6500);
   scene.add(sky);
 
-  const fog = new THREE.FogExp2(0x9ab8d9, 0.0011);
+  const fog = new THREE.FogExp2(0x7fb2e8, 0.00018);
   scene.fog = fog;
 
   // Rain streaks particle system
@@ -78,10 +107,13 @@ export function createWeatherSystem(
   }
   snowGeo.setAttribute('position', new THREE.BufferAttribute(snowPos, 3));
   const snowMat = new THREE.PointsMaterial({
+    map: createSoftDiscTex('snow'),
     color: 0xf8fafc,
-    size: 0.35,
+    size: 0.42,
     transparent: true,
     opacity: 0.85,
+    depthWrite: false,
+    alphaTest: 0.01,
   });
   const snowPoints = new THREE.Points(snowGeo, snowMat);
   snowPoints.frustumCulled = false;
@@ -111,12 +143,14 @@ export function createWeatherSystem(
   fwGeo.setAttribute('position', new THREE.BufferAttribute(fwPos, 3));
   fwGeo.setAttribute('color', new THREE.BufferAttribute(fwCol, 3));
   const fwMat = new THREE.PointsMaterial({
-    size: 1.9,
+    map: createSoftDiscTex('glow'),
+    size: 2.8,
     vertexColors: true,
     transparent: true,
     opacity: 0.95,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
+    alphaTest: 0.01,
   });
   const fwPoints = new THREE.Points(fwGeo, fwMat);
   fwPoints.frustumCulled = false;
@@ -164,10 +198,13 @@ export function createWeatherSystem(
   }
   leafGeo.setAttribute('position', new THREE.BufferAttribute(leafPos, 3));
   const leafMat = new THREE.PointsMaterial({
+    map: createSoftDiscTex('petal'),
     color: 0xffb7d5,
-    size: 0.28,
+    size: 0.36,
     transparent: true,
-    opacity: 0.78,
+    opacity: 0.72,
+    depthWrite: false,
+    alphaTest: 0.01,
   });
   const leafPoints = new THREE.Points(leafGeo, leafMat);
   leafPoints.frustumCulled = false;
@@ -217,22 +254,22 @@ export function createWeatherSystem(
       renderer: THREE.WebGLRenderer,
       fogPassUniforms?: Record<string, { value: unknown }>
     ) {
-      // Crisp, high-contrast natural daylight profile (avoids flat washed-out grey!)
-      let sunElev = 34; // diagonal sun for rich shadows & sculpting
+      // Photorealistic high-contrast natural daylight (NO milky Roblox fog!)
+      let sunElev = 32; // crisp diagonal golden-white sun
       let sunAzimuth = 124;
       let sunColHex = 0xfff0cc;
-      let sunInt = 2.85;
-      let hemiSky = 0x7cb8ff;
-      let hemiGround = 0x363029;
-      let hemiInt = 0.56;
-      let fogColHex = 0x8fb8e6;
-      let fogDens = 0.00036;
-      let targetWet = 0.06;
+      let sunInt = 3.25;
+      let hemiSky = 0x6ea8ff;
+      let hemiGround = 0x2c2822;
+      let hemiInt = 0.44;
+      let fogColHex = 0x7fb2e8;
+      let fogDens = 0.00018;
+      let targetWet = 0.04;
       let targetNight = 0.0;
-      let turbidity = 2.0;
-      let rayleigh = 1.6;
-      let rayIntensity = 0.04;
-      let mistHaze = 0.006;
+      let turbidity = 1.8;
+      let rayleigh = 1.65;
+      let rayIntensity = 0.05;
+      let mistHaze = 0.004;
 
       if (currentWeather === 'golden') {
         sunElev = 24;

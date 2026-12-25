@@ -230,14 +230,14 @@ export class PhysicsWorld {
         .setCcdEnabled(true)
     );
 
-    // Low, planted center of mass with raised underbody clearance (bottom at y = +0.20)
-    // so the chassis NEVER snags on 5m heightfield ridges or pops wheelies under throttle!
+    // Ultra-clean frictionless skidplate underbody (bottom at y = +0.32) so the chassis
+    // NEVER snags on heightfield triangle seams, curbs, or slopes and stops dead!
     this.chassisCollider = this.world.createCollider(
-      RAPIER.ColliderDesc.cuboid(cfg.trackHalf + 0.04, 0.34, cfg.wheelBaseHalf + 0.65)
-        .setTranslation(0, 0.54, 0)
+      RAPIER.ColliderDesc.cuboid(cfg.trackHalf + 0.02, 0.30, cfg.wheelBaseHalf + 0.58)
+        .setTranslation(0, 0.62, 0)
         .setMass(cfg.massKg)
-        .setFriction(0.18)
-        .setRestitution(0.08),
+        .setFriction(0.02)
+        .setRestitution(0.05),
       this.chassisBody
     );
 
@@ -595,6 +595,12 @@ export class PhysicsWorld {
         }
         if (vc.wheelIsInContact(2) && vc.wheelIsInContact(3)) {
           rb.applyTorqueImpulse({ x: 0, y: 0, z: -rearRollDiff * subDt }, true);
+        }
+
+        // Low-speed anti-bog assist so the car always pulls away strongly on steep hills/bumps
+        if (input.throttle > 0.1 && input.brake < 0.05 && this.currentGear >= 1 && forwardSpeed >= -0.5 && forwardSpeed < 2.5) {
+          const assist = this.cfg.massKg * 5.2 * input.throttle * subDt;
+          rb.applyImpulse({ x: forwardVec.x * assist, y: 0, z: forwardVec.z * assist }, true);
         }
 
         // Upright stabilizer so aggressive ramps/curbs never flip the player upside down

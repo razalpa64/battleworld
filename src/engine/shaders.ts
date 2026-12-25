@@ -14,10 +14,10 @@ export interface SharedShaderUniforms {
 export function createSharedUniforms(): SharedShaderUniforms {
   return {
     uTime: { value: 0 },
-    uSunDir: { value: new THREE.Vector3(0.55, 0.58, 0.42).normalize() },
-    uSunColor: { value: new THREE.Color(0xfff1d6) },
-    uFogColor: { value: new THREE.Color(0x9ab8d9) },
-    uFogDensity: { value: 0.0014 },
+    uSunDir: { value: new THREE.Vector3(0.46, 0.54, 0.7).normalize() },
+    uSunColor: { value: new THREE.Color(0xfff0cc) },
+    uFogColor: { value: new THREE.Color(0x7fb2e8) },
+    uFogDensity: { value: 0.00018 },
     uWetness: { value: 0.15 },
     uWaterLevel: { value: 0.0 },
     uSnowAmount: { value: 0.0 },

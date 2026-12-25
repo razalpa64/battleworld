@@ -211,7 +211,7 @@ export class ApexGame {
   private rebuildPostProcessing(preset: GraphicsPreset): void {
     if (preset === 'low') {
       this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      this.renderer.toneMappingExposure = 0.96;
+      this.renderer.toneMappingExposure = 1.06;
       return;
     }
 
@@ -340,9 +340,9 @@ export class ApexGame {
       this.renderer.setPixelRatio(this.isSwiftShader ? 0.78 : 1.0);
       this.renderer.shadowMap.enabled = false;
       this.sunLight.castShadow = false;
-      this.weather?.setParticleScale(0.35);
-      this.weather?.setIblEnabled(false);
-      this.vfx?.setQualityScale(0.4);
+      this.weather?.setParticleScale(0.5);
+      this.weather?.setIblEnabled(true); // keep crisp clearcoat reflections even on Low!
+      this.vfx?.setQualityScale(0.5);
       this.trafficDensity = 10;
     } else if (preset === 'medium') {
       this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.25));
@@ -778,13 +778,14 @@ export class ApexGame {
               this.vfx.emitWaterSpray(new THREE.Vector3(rx, getDriveHeight(rx, rz) + 0.16, rz), v.vel, this.weather.wetness);
             }
           }
-          if (tel.gear > this.prevGearForVfx && tel.gear >= 2 && tel.speedKmh > 45) {
+          if (tel.gear > this.prevGearForVfx && tel.gear >= 2 && tel.speedKmh > 55) {
             const v = this.activeVehicle;
-            const backDir = new THREE.Vector3(-Math.sin(v.heading), 0.12, -Math.cos(v.heading));
+            const backDir = new THREE.Vector3(-Math.sin(v.heading), 0.04, -Math.cos(v.heading));
+            const exhaustDist = v.spec.glbKey === 'ferrari' ? 2.28 : 2.38;
             const exhaustPos = new THREE.Vector3(
-              v.pos.x + backDir.x * 2.25,
-              v.pos.y + 0.36,
-              v.pos.z + backDir.z * 2.25
+              v.pos.x + backDir.x * exhaustDist,
+              v.pos.y + 0.34,
+              v.pos.z + backDir.z * exhaustDist
             );
             this.vfx.emitBackfire(exhaustPos, backDir);
           }

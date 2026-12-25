@@ -2,15 +2,8 @@ import * as THREE from 'three';
 
 /**
  * Pooled Particle & Skid-Mark VFX System.
- * Inspired by Effekseer (MIT License) particle pooling & emitter concepts,
- * implemented natively in Three.js for zero extra WASM overhead and 60 FPS performance.
- *
- * Includes:
- * - Instanced drift / burnout tire smoke
- * - Persistent fading asphalt tire skid marks
- * - Wet-weather water spray behind tires
- * - Collision metal/concrete sparks
- * - Exhaust backfire / nitro burst sparks
+ * Inspired by Effekseer (MIT License) particle pooling & emitter concepts.
+ * EVERY PointsMaterial uses a soft procedural radial alpha texture — ZERO blocky squares!
  */
 
 interface Particle {
@@ -19,8 +12,6 @@ interface Particle {
   vel: THREE.Vector3;
   age: number;
   maxAge: number;
-  sizeStart: number;
-  sizeEnd: number;
   gravity: number;
   color: THREE.Color;
 }
@@ -36,15 +27,33 @@ export interface VFXSystem {
   dispose: () => void;
 }
 
+function createSoftGlowTexture(inner = 'rgba(255,255,255,1)', mid = 'rgba(255,200,120,0.45)'): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const ctx = c.getContext('2d')!;
+  const grad = ctx.createRadialGradient(32, 32, 1, 32, 32, 30);
+  grad.addColorStop(0, inner);
+  grad.addColorStop(0.32, mid);
+  grad.addColorStop(0.7, 'rgba(255,140,40,0.12)');
+  grad.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 64, 64);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
 function createSoftSmokeTexture(): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = 64;
   c.height = 64;
   const ctx = c.getContext('2d')!;
-  const grad = ctx.createRadialGradient(32, 32, 4, 32, 32, 30);
-  grad.addColorStop(0, 'rgba(255,255,255,0.85)');
-  grad.addColorStop(0.5, 'rgba(235,240,248,0.4)');
-  grad.addColorStop(1, 'rgba(220,228,238,0)');
+  const grad = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+  grad.addColorStop(0, 'rgba(245,248,252,0.55)');
+  grad.addColorStop(0.45, 'rgba(220,228,238,0.28)');
+  grad.addColorStop(0.8, 'rgba(200,210,225,0.08)');
+  grad.addColorStop(1, 'rgba(200,210,225,0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 64, 64);
   const t = new THREE.CanvasTexture(c);
@@ -57,30 +66,25 @@ function createSkidTexture(): THREE.CanvasTexture {
   c.width = 64;
   c.height = 32;
   const ctx = c.getContext('2d')!;
-  ctx.fillStyle = 'rgba(18, 18, 22, 0.0)';
-  ctx.fillRect(0, 0, 64, 32);
-  // Subtle rubber tread streaks
-  ctx.fillStyle = 'rgba(18, 18, 22, 0.72)';
-  ctx.fillRect(4, 2, 16, 28);
-  ctx.fillRect(24, 2, 16, 28);
-  ctx.fillRect(44, 2, 16, 28);
-  const t = new THREE.CanvasTexture(c);
-  return t;
+  ctx.clearRect(0, 0, 64, 32);
+  ctx.fillStyle = 'rgba(14, 14, 18, 0.7)';
+  ctx.fillRect(6, 2, 14, 28);
+  ctx.fillRect(25, 2, 14, 28);
+  ctx.fillRect(44, 2, 14, 28);
+  return new THREE.CanvasTexture(c);
 }
 
 export function createVFXSystem(scene: THREE.Scene): VFXSystem {
   let qualityScale = 1.0;
 
-  // --- 1. Pooled Smoke / Spray / Sparks via Points (single draw call each!) ---
-  const SMOKE_MAX = 180;
+  // --- 1. Soft Volumetric Drift Smoke & Water Spray ---
+  const SMOKE_MAX = 160;
   const smokePool: Particle[] = Array.from({ length: SMOKE_MAX }, () => ({
     active: false,
     pos: new THREE.Vector3(),
     vel: new THREE.Vector3(),
     age: 0,
     maxAge: 1,
-    sizeStart: 0.5,
-    sizeEnd: 2.0,
     gravity: -0.6,
     color: new THREE.Color(0xe2e8f0),
   }));
@@ -94,28 +98,27 @@ export function createVFXSystem(scene: THREE.Scene): VFXSystem {
   const smokeTex = createSoftSmokeTexture();
   const smokeMat = new THREE.PointsMaterial({
     map: smokeTex,
-    size: 2.4,
+    size: 2.6,
     vertexColors: true,
     transparent: true,
-    opacity: 0.5,
+    opacity: 0.42,
     depthWrite: false,
     sizeAttenuation: true,
+    alphaTest: 0.01,
   });
   const smokePoints = new THREE.Points(smokeGeo, smokeMat);
   smokePoints.frustumCulled = false;
   scene.add(smokePoints);
 
-  // --- 2. Sparks / Backfire (Additive single draw call) ---
+  // --- 2. Incandescent Soft-Glow Sparks & Exhaust Backfire (ZERO squares!) ---
   const SPARK_MAX = 96;
   const sparkPool: Particle[] = Array.from({ length: SPARK_MAX }, () => ({
     active: false,
     pos: new THREE.Vector3(),
     vel: new THREE.Vector3(),
     age: 0,
-    maxAge: 0.4,
-    sizeStart: 0.25,
-    sizeEnd: 0.05,
-    gravity: 15,
+    maxAge: 0.25,
+    gravity: 14,
     color: new THREE.Color(0xffb74d),
   }));
   let sparkCursor = 0;
@@ -125,21 +128,24 @@ export function createVFXSystem(scene: THREE.Scene): VFXSystem {
   const sparkGeo = new THREE.BufferGeometry();
   sparkGeo.setAttribute('position', new THREE.BufferAttribute(sparkPositions, 3));
   sparkGeo.setAttribute('color', new THREE.BufferAttribute(sparkColors, 3));
+  const sparkTex = createSoftGlowTexture('rgba(255,255,245,1)', 'rgba(255,180,75,0.65)');
   const sparkMat = new THREE.PointsMaterial({
-    size: 0.45,
+    map: sparkTex,
+    size: 0.34,
     vertexColors: true,
     transparent: true,
     opacity: 0.95,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     sizeAttenuation: true,
+    alphaTest: 0.01,
   });
   const sparkPoints = new THREE.Points(sparkGeo, sparkMat);
   sparkPoints.frustumCulled = false;
   scene.add(sparkPoints);
 
-  // --- 3. Persistent Tire Skid Marks (InstancedMesh ring buffer, single draw call!) ---
-  const SKID_MAX = 280;
+  // --- 3. Persistent Tire Skid Marks (InstancedMesh ring buffer) ---
+  const SKID_MAX = 260;
   const skidGeo = new THREE.PlaneGeometry(1, 1);
   skidGeo.rotateX(-Math.PI / 2);
   const skidTex = createSkidTexture();
@@ -147,7 +153,7 @@ export function createVFXSystem(scene: THREE.Scene): VFXSystem {
     map: skidTex,
     color: 0x0b0b0e,
     transparent: true,
-    opacity: 0.62,
+    opacity: 0.58,
     depthWrite: false,
     polygonOffset: true,
     polygonOffsetFactor: -4,
@@ -163,10 +169,7 @@ export function createVFXSystem(scene: THREE.Scene): VFXSystem {
 
   let skidCursor = 0;
   const tmpDummy = new THREE.Object3D();
-  const lastSkidPos: THREE.Vector3[] = [];
-  void lastSkidPos;
 
-  // Hide inactive points far below world
   for (let i = 0; i < SMOKE_MAX; i++) smokePositions[i * 3 + 1] = -9999;
   for (let i = 0; i < SPARK_MAX; i++) sparkPositions[i * 3 + 1] = -9999;
 
@@ -184,9 +187,9 @@ export function createVFXSystem(scene: THREE.Scene): VFXSystem {
           continue;
         }
         p.vel.y -= p.gravity * dt;
-        p.vel.multiplyScalar(Math.max(0, 1 - dt * 1.4));
+        p.vel.multiplyScalar(Math.max(0, 1 - dt * 1.6));
         p.pos.addScaledVector(p.vel, dt);
-        const fade = 1 - p.age / p.maxAge;
+        const fade = Math.pow(1 - p.age / p.maxAge, 1.4);
         smokePositions[i * 3] = p.pos.x;
         smokePositions[i * 3 + 1] = p.pos.y;
         smokePositions[i * 3 + 2] = p.pos.z;
@@ -235,15 +238,15 @@ export function createVFXSystem(scene: THREE.Scene): VFXSystem {
       p.age = 0;
       p.maxAge = 0.65 + Math.random() * 0.45;
       p.pos.copy(pos);
-      p.pos.x += (Math.random() - 0.5) * 0.3;
-      p.pos.z += (Math.random() - 0.5) * 0.3;
+      p.pos.x += (Math.random() - 0.5) * 0.28;
+      p.pos.z += (Math.random() - 0.5) * 0.28;
       p.vel.set(
-        carVel.x * 0.1 + (Math.random() - 0.5) * 1.6,
-        1.1 + Math.random() * 1.4,
-        carVel.z * 0.1 + (Math.random() - 0.5) * 1.6
+        carVel.x * 0.12 + (Math.random() - 0.5) * 1.4,
+        0.9 + Math.random() * 1.1,
+        carVel.z * 0.12 + (Math.random() - 0.5) * 1.4
       );
-      p.gravity = -0.8;
-      const shade = 0.82 + Math.random() * 0.16;
+      p.gravity = -0.6;
+      const shade = 0.85 + Math.random() * 0.12;
       p.color.setRGB(shade * intensity, shade * intensity, (shade + 0.02) * intensity);
     },
 
@@ -252,52 +255,53 @@ export function createVFXSystem(scene: THREE.Scene): VFXSystem {
       const p = smokePool[smokeCursor++ % SMOKE_MAX];
       p.active = true;
       p.age = 0;
-      p.maxAge = 0.35 + Math.random() * 0.2;
+      p.maxAge = 0.32 + Math.random() * 0.18;
       p.pos.copy(pos);
       p.vel.set(
-        carVel.x * 0.18 + (Math.random() - 0.5) * 2.2,
-        1.5 + Math.random() * 1.8,
-        carVel.z * 0.18 + (Math.random() - 0.5) * 2.2
+        carVel.x * 0.18 + (Math.random() - 0.5) * 2.0,
+        1.2 + Math.random() * 1.6,
+        carVel.z * 0.18 + (Math.random() - 0.5) * 2.0
       );
-      p.gravity = 4.5;
-      p.color.setRGB(0.75, 0.86, 0.96);
+      p.gravity = 4.2;
+      p.color.setRGB(0.76, 0.88, 0.98);
     },
 
-    emitSparks(pos: THREE.Vector3, normalDir?: THREE.Vector3, count = 12) {
+    emitSparks(pos: THREE.Vector3, normalDir?: THREE.Vector3, count = 10) {
       const n = Math.max(3, Math.round(count * qualityScale));
       for (let i = 0; i < n; i++) {
         const p = sparkPool[sparkCursor++ % SPARK_MAX];
         p.active = true;
         p.age = 0;
-        p.maxAge = 0.22 + Math.random() * 0.28;
+        p.maxAge = 0.18 + Math.random() * 0.2;
         p.pos.copy(pos);
         const nx = normalDir ? normalDir.x : 0;
-        const ny = normalDir ? Math.max(0.3, normalDir.y) : 0.7;
+        const ny = normalDir ? Math.max(0.3, normalDir.y) : 0.65;
         const nz = normalDir ? normalDir.z : 0;
         p.vel.set(
-          nx * 4 + (Math.random() - 0.5) * 9,
-          ny * 4 + Math.random() * 6,
-          nz * 4 + (Math.random() - 0.5) * 9
+          nx * 3.5 + (Math.random() - 0.5) * 7.5,
+          ny * 3.5 + Math.random() * 4.5,
+          nz * 3.5 + (Math.random() - 0.5) * 7.5
         );
-        p.gravity = 16;
-        p.color.setRGB(1.0, 0.65 + Math.random() * 0.3, 0.2);
+        p.gravity = 15;
+        p.color.setRGB(1.0, 0.68 + Math.random() * 0.26, 0.24);
       }
     },
 
     emitBackfire(pos: THREE.Vector3, backDir: THREE.Vector3) {
-      for (let i = 0; i < 6; i++) {
+      // Crisp, tight incandescent exhaust pop strictly at the exhaust pipe tips
+      for (let i = 0; i < 4; i++) {
         const p = sparkPool[sparkCursor++ % SPARK_MAX];
         p.active = true;
         p.age = 0;
-        p.maxAge = 0.1 + Math.random() * 0.08;
+        p.maxAge = 0.08 + Math.random() * 0.06;
         p.pos.copy(pos);
         p.vel.set(
-          backDir.x * (5 + Math.random() * 5) + (Math.random() - 0.5) * 1.4,
-          0.4 + Math.random() * 0.8,
-          backDir.z * (5 + Math.random() * 5) + (Math.random() - 0.5) * 1.4
+          backDir.x * (3.5 + Math.random() * 3.5) + (Math.random() - 0.5) * 0.45,
+          0.1 + Math.random() * 0.25,
+          backDir.z * (3.5 + Math.random() * 3.5) + (Math.random() - 0.5) * 0.45
         );
-        p.gravity = 2.0;
-        p.color.setRGB(1.0, 0.55 + Math.random() * 0.35, 0.15);
+        p.gravity = 1.0;
+        p.color.setRGB(1.0, 0.58 + Math.random() * 0.3, 0.2);
       }
     },
 
@@ -321,6 +325,7 @@ export function createVFXSystem(scene: THREE.Scene): VFXSystem {
       smokeTex.dispose();
       sparkGeo.dispose();
       sparkMat.dispose();
+      sparkTex.dispose();
       skidGeo.dispose();
       skidMat.dispose();
       skidTex.dispose();
