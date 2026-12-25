@@ -1,0 +1,627 @@
+import * as THREE from 'three';
+import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { LoadedAssets } from './assetLoader';
+import { PhysicsWorld } from './physicsWorld';
+import { SharedShaderUniforms } from './shaders';
+import {
+  createVehicleMesh,
+  stepVehiclePhysics,
+  updateVehicleVisualLights,
+  VEHICLE_SPECS,
+  VehicleInstance,
+} from './vehicles';
+import { BuildingCollider, getDriveHeight, getTerrainHeight, ROAD_NODES, ROAD_SEGMENTS, WATER_LEVEL } from './worldData';
+import { WorldObjects } from './worldBuilder';
+
+export interface TrafficAgent {
+  vehicle: VehicleInstance;
+  fromNode: string;
+  toNode: string;
+  progress: number;
+  laneOffset: number;
+  targetSpeed: number;
+  isPolice: boolean;
+  colliderIndex: number;
+}
+
+export interface PedestrianAgent {
+  group: THREE.Object3D;
+  mixer: THREE.AnimationMixer | null;
+  walkAction: THREE.AnimationAction | null;
+  idleAction: THREE.AnimationAction | null;
+  waypoints: THREE.Vector3[];
+  wpIndex: number;
+  speed: number;
+  paused: boolean;
+  phase: number;
+}
+
+export interface AnimalAgent {
+  group: THREE.Object3D;
+  mixer: THREE.AnimationMixer | null;
+  kind: 'horse' | 'stork';
+  center: THREE.Vector3;
+  radius: number;
+  angle: number;
+  speed: number;
+  altitude: number;
+}
+
+export interface SpatialAudioEmitter {
+  x: number;
+  y: number;
+  z: number;
+  kind: 'traffic' | 'siren' | 'pedestrian' | 'stork';
+  speed?: number;
+}
+
+export interface AIUpdateEvents {
+  playerHitPedestrian: boolean;
+  playerHitTraffic: boolean;
+  nearMissCount: number;
+  nearestCopDist: number;
+}
+
+export interface AISystem {
+  traffic: TrafficAgent[];
+  police: TrafficAgent[];
+  allVehicles: VehicleInstance[];
+  helicopter: THREE.Group;
+  pedestrians: PedestrianAgent[];
+  animals: AnimalAgent[];
+  hailNearestTraffic: (pos: THREE.Vector3) => boolean;
+  update: (
+    dt: number,
+    time: number,
+    playerPos: THREE.Vector3,
+    playerVel: THREE.Vector3,
+    playerVehicle: VehicleInstance | null,
+    wantedLevel: number,
+    nightFactor: number,
+    world: WorldObjects,
+    colliders: BuildingCollider[]
+  ) => AIUpdateEvents;
+  getAudioEmitters: () => SpatialAudioEmitter[];
+}
+
+export function createAISystem(
+  scene: THREE.Scene,
+  shared: SharedShaderUniforms,
+  assets: LoadedAssets,
+  physics?: PhysicsWorld
+): AISystem {
+  const traffic: TrafficAgent[] = [];
+  const pedestrians: PedestrianAgent[] = [];
+  const animals: AnimalAgent[] = [];
+
+  // 1. Realistic Blender/GLB Traffic & Police Fleet (smartly budgeted & distance-culled for 60 FPS)
+  const trafficPool = [
+    'bmw_m4',
+    'ford_focus_rs',
+    'city_cab',
+    'bmw_executive',
+    'ford_focus_rs',
+    'police_interceptor',
+  ];
+  const nodeIds = Object.keys(ROAD_NODES);
+
+  for (let i = 0; i < 6; i++) {
+    const isPol = i >= 5;
+    const specId = isPol ? 'police_interceptor' : trafficPool[i % (trafficPool.length - 1)];
+    const spec = VEHICLE_SPECS.find((s) => s.id === specId) || VEHICLE_SPECS[4];
+    const v = createVehicleMesh(spec, shared, false);
+    v.driverType = isPol ? 'police' : 'traffic';
+    v.sirenActive = false;
+
+    const startSeg = ROAD_SEGMENTS[(i * 3) % ROAD_SEGMENTS.length];
+    const fromNode = i % 2 === 0 ? startSeg.a : startSeg.b;
+    const toNode = i % 2 === 0 ? startSeg.b : startSeg.a;
+    const nA = ROAD_NODES[fromNode] || ROAD_NODES[nodeIds[0]];
+
+    v.pos.set(nA.x, nA.y ?? 2.6, nA.z);
+    v.group.position.copy(v.pos);
+    scene.add(v.group);
+
+    let colliderIndex = -1;
+    if (physics) {
+      physics.registerTrafficBody(i, v.pos.x, v.pos.y, v.pos.z);
+      colliderIndex = i;
+    }
+
+    traffic.push({
+      vehicle: v,
+      fromNode,
+      toNode,
+      progress: (i % 5) * 0.16,
+      laneOffset: 3.4,
+      targetSpeed: isPol ? 20 : 13 + (i % 4) * 2.5,
+      isPolice: isPol,
+      colliderIndex,
+    });
+  }
+
+  // 2. Skeletal Animated Pedestrians (Soldier & Xbot GLBs) Walking STRICTLY on Sidewalks & Plaza Loops
+  // Downtown road centerlines are at [-180, -60, 60, 180] (road half-width = 7m).
+  // Sidewalks sit inside each city block from +-9.2m to +-11.2m clear of asphalt!
+  const blockRanges: [number, number, number, number][] = [
+    [-168.5, -71.5, -168.5, -71.5],
+    [-48.5, 48.5, -168.5, -71.5],
+    [71.5, 168.5, -168.5, -71.5],
+    [-168.5, -71.5, -48.5, 48.5],
+    [71.5, 168.5, -48.5, 48.5],
+    [-168.5, -71.5, 71.5, 168.5],
+    [-48.5, 48.5, 71.5, 168.5],
+    [71.5, 168.5, 71.5, 168.5],
+    // Central Plaza inner pedestrian promenade around fountain
+    [-33.0, 33.0, -33.0, 33.0],
+  ];
+
+  const spawnPedestrian = (
+    waypoints: THREE.Vector3[],
+    startIdx: number,
+    useSoldier: boolean,
+    idx: number
+  ) => {
+    const animSource = useSoldier ? assets.characters.soldier : assets.characters.xbot;
+    const root = new THREE.Group();
+
+    let mixer: THREE.AnimationMixer | null = null;
+    let walkAction: THREE.AnimationAction | null = null;
+    let idleAction: THREE.AnimationAction | null = null;
+
+    if (animSource) {
+      const cloned = SkeletonUtils.clone(animSource.scene);
+      cloned.traverse((o) => {
+        if ((o as THREE.Mesh).isMesh) {
+          o.castShadow = true;
+          o.receiveShadow = true;
+        }
+      });
+      // Soldier.glb faces -Z while Xbot.glb faces +Z; normalize both to +Z forward!
+      if (useSoldier) cloned.rotation.y = Math.PI;
+      cloned.scale.setScalar(0.96 + (idx % 3) * 0.04);
+      root.add(cloned);
+
+      if (animSource.animations.length > 0) {
+        mixer = new THREE.AnimationMixer(cloned);
+        const walkClip =
+          animSource.animations.find((c) => /walk/i.test(c.name)) ||
+          animSource.animations.find((c) => /run/i.test(c.name)) ||
+          animSource.animations[0];
+        const idleClip = animSource.animations.find((c) => /idle/i.test(c.name));
+        if (walkClip) {
+          walkAction = mixer.clipAction(walkClip);
+          walkAction.time = (idx * 0.43) % Math.max(0.5, walkClip.duration);
+          walkAction.play();
+        }
+        if (idleClip) {
+          idleAction = mixer.clipAction(idleClip);
+        }
+      }
+    } else {
+      const capsule = new THREE.Mesh(
+        new THREE.CapsuleGeometry(0.24, 1.1, 4, 8),
+        new THREE.MeshStandardMaterial({ color: idx % 2 === 0 ? 0x3b82f6 : 0xf97316, roughness: 0.7 })
+      );
+      capsule.position.y = 0.85;
+      capsule.castShadow = true;
+      root.add(capsule);
+    }
+
+    const startPos = waypoints[startIdx % waypoints.length];
+    root.position.copy(startPos);
+    scene.add(root);
+
+    pedestrians.push({
+      group: root,
+      mixer,
+      walkAction,
+      idleAction,
+      waypoints,
+      wpIndex: (startIdx + 1) % waypoints.length,
+      speed: 1.55 + (idx % 5) * 0.16,
+      paused: false,
+      phase: idx * 0.7,
+    });
+  };
+
+  let pedIdx = 0;
+  for (let b = 0; b < blockRanges.length; b++) {
+    const [x0, x1, z0, z1] = blockRanges[b];
+    const inset = (b % 2) * 1.4;
+    const minX = x0 + inset;
+    const maxX = x1 - inset;
+    const minZ = z0 + inset;
+    const maxZ = z1 - inset;
+    const y = 2.86; // Curb sidewalk height
+
+    const ccwLoop = [
+      new THREE.Vector3(minX, y, minZ),
+      new THREE.Vector3(maxX, y, minZ),
+      new THREE.Vector3(maxX, y, maxZ),
+      new THREE.Vector3(minX, y, maxZ),
+    ];
+    const cwLoop = [...ccwLoop].reverse();
+
+    // 1 pedestrian per city block along sidewalks
+    for (let k = 0; k < 1; k++) {
+      const loop = b % 2 === 0 ? ccwLoop : cwLoop;
+      spawnPedestrian(loop, k, pedIdx % 4 !== 1, pedIdx);
+      pedIdx++;
+    }
+  }
+
+  // Harbor Boardwalk pedestrians strictly on pier boardwalk (x=295..325)
+  const boardwalkLoop = [
+    new THREE.Vector3(294, 2.75, -145),
+    new THREE.Vector3(316, 2.75, -145),
+    new THREE.Vector3(316, 2.75, -55),
+    new THREE.Vector3(294, 2.75, -55),
+  ];
+  for (let k = 0; k < 2; k++) {
+    spawnPedestrian(boardwalkLoop, k, true, pedIdx++);
+  }
+
+  // 3. Realistic Animated Wildlife (Horses in Sakura Valley + Storks soaring over Harbor & Plaza!)
+  if (assets.characters.horse) {
+    const horseSpots: [number, number, number][] = [
+      [-125, 420, 22],
+      [-20, 415, 26],
+      [95, 430, 24],
+      [-230, 350, 20],
+    ];
+    horseSpots.forEach(([hx, hz, rad], idx) => {
+      const cloned = SkeletonUtils.clone(assets.characters.horse!.scene);
+      cloned.scale.setScalar(0.014); // Three.js Horse.glb is in cm (~150 units -> ~2.1m)
+      cloned.traverse((o) => {
+        if ((o as THREE.Mesh).isMesh) o.castShadow = true;
+      });
+      scene.add(cloned);
+      const mixer = new THREE.AnimationMixer(cloned);
+      const clip = assets.characters.horse!.animations[0];
+      if (clip) {
+        const act = mixer.clipAction(clip);
+        act.timeScale = 0.85;
+        act.time = idx * 0.4;
+        act.play();
+      }
+      animals.push({
+        group: cloned,
+        mixer,
+        kind: 'horse',
+        center: new THREE.Vector3(hx, 0, hz),
+        radius: rad,
+        angle: idx * 1.5,
+        speed: 0.24 + idx * 0.03,
+        altitude: 0,
+      });
+    });
+  }
+
+  if (assets.characters.stork) {
+    const storkSpots: [number, number, number, number][] = [
+      [380, -80, 65, 28],
+      [440, 40, 80, 34],
+      [0, 0, 55, 42],
+      [-60, 460, 70, 30],
+      [310, -220, 60, 26],
+      [480, -190, 75, 36],
+    ];
+    storkSpots.forEach(([sx, sz, rad, alt], idx) => {
+      const cloned = SkeletonUtils.clone(assets.characters.stork!.scene);
+      cloned.scale.setScalar(0.022);
+      scene.add(cloned);
+      const mixer = new THREE.AnimationMixer(cloned);
+      const clip = assets.characters.stork!.animations[0];
+      if (clip) {
+        const act = mixer.clipAction(clip);
+        act.time = idx * 0.35;
+        act.play();
+      }
+      animals.push({
+        group: cloned,
+        mixer,
+        kind: 'stork',
+        center: new THREE.Vector3(sx, 0, sz),
+        radius: rad,
+        angle: idx * 1.1,
+        speed: 0.36 + (idx % 3) * 0.07,
+        altitude: alt,
+      });
+    });
+  }
+
+  // 4. Patrolling Metro Police Helicopter
+  const helicopter = new THREE.Group();
+  const heliBody = new THREE.Mesh(
+    new THREE.BoxGeometry(2.4, 2.0, 6.2),
+    new THREE.MeshPhysicalMaterial({ color: 0x0f172a, clearcoat: 0.9, metalness: 0.5, roughness: 0.2 })
+  );
+  const heliCab = new THREE.Mesh(
+    new THREE.BoxGeometry(2.1, 1.4, 2.6),
+    new THREE.MeshPhysicalMaterial({ color: 0x38bdf8, roughness: 0.08, metalness: 0.1 })
+  );
+  heliCab.position.set(0, 0.2, 2.2);
+  const heliTail = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.65, 5.2), heliBody.material);
+  heliTail.position.set(0, 0.4, -5.0);
+  const mainRotor = new THREE.Mesh(
+    new THREE.BoxGeometry(10.5, 0.08, 0.35),
+    new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.7 })
+  );
+  mainRotor.position.set(0, 1.35, 0);
+  const searchBeam = new THREE.Mesh(
+    new THREE.ConeGeometry(8, 36, 14, 1, true),
+    new THREE.MeshBasicMaterial({
+      color: 0xe0f2fe,
+      transparent: true,
+      opacity: 0.08,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+    })
+  );
+  searchBeam.position.set(0, -18, 2.5);
+  helicopter.add(heliBody, heliCab, heliTail, mainRotor, searchBeam);
+  helicopter.position.set(0, 48, 0);
+  scene.add(helicopter);
+
+  const pickNextNode = (current: string, previous: string): string => {
+    const neighbors: string[] = [];
+    for (const s of ROAD_SEGMENTS) {
+      if (s.a === current && s.b !== previous) neighbors.push(s.b);
+      else if (s.b === current && s.a !== previous) neighbors.push(s.a);
+    }
+    if (neighbors.length === 0) {
+      for (const s of ROAD_SEGMENTS) {
+        if (s.a === current) neighbors.push(s.b);
+        else if (s.b === current) neighbors.push(s.a);
+      }
+    }
+    return neighbors[Math.floor(Math.random() * neighbors.length)] || previous;
+  };
+
+  const tmpPos = new THREE.Vector3();
+  const police = traffic.filter((t) => t.isPolice);
+  const allVehicles = traffic.map((t) => t.vehicle);
+  let nearMissCooldown = 0;
+
+  return {
+    traffic,
+    police,
+    allVehicles,
+    helicopter,
+    pedestrians,
+    animals,
+    hailNearestTraffic(pos: THREE.Vector3) {
+      let best: TrafficAgent | null = null;
+      let bestD = 24;
+      for (const ag of traffic) {
+        const d = ag.vehicle.pos.distanceTo(pos);
+        if (d < bestD) {
+          bestD = d;
+          best = ag;
+        }
+      }
+      if (!best) return false;
+      best.targetSpeed = 0;
+      best.vehicle.speed = 0;
+      return true;
+    },
+    update(dt, time, playerPos, playerVel, playerVehicle, wantedLevel, nightFactor, world, colliders) {
+      let playerHitPedestrian = false;
+      let playerHitTraffic = false;
+      let nearMissCount = 0;
+      let nearestCopDist = 9999;
+      if (nearMissCooldown > 0) nearMissCooldown -= dt;
+      const playerSpeed = playerVel.length();
+
+      // A. Smart Traffic & Police Pursuit
+      for (let i = 0; i < traffic.length; i++) {
+        const ag = traffic[i];
+        const v = ag.vehicle;
+        if (v.occupiedByPlayer) continue;
+        const pursuing = ag.isPolice && wantedLevel > 0;
+        v.sirenActive = pursuing;
+
+        const dPlayer = v.pos.distanceTo(playerPos);
+        v.group.visible = dPlayer < 165;
+        if (ag.isPolice && dPlayer < nearestCopDist) nearestCopDist = dPlayer;
+        if (playerVehicle && dPlayer < 3.6 && playerSpeed > 8) {
+          playerHitTraffic = true;
+        } else if (playerVehicle && dPlayer < 5.8 && playerSpeed > 26 && nearMissCooldown <= 0) {
+          nearMissCount++;
+          nearMissCooldown = 1.4;
+        }
+
+        const nFrom = ROAD_NODES[ag.fromNode];
+        const nTo = ROAD_NODES[ag.toNode];
+        if (!nFrom || !nTo) continue;
+
+        const dx = nTo.x - nFrom.x;
+        const dz = nTo.z - nFrom.z;
+        const segLen = Math.max(1, Math.hypot(dx, dz));
+        const dirX = dx / segLen;
+        const dirZ = dz / segLen;
+        const rightX = -dirZ;
+        const rightZ = dirX;
+
+        const targetX = pursuing ? playerPos.x : nFrom.x + dx * Math.min(1, ag.progress + 0.18) + rightX * ag.laneOffset;
+        const targetZ = pursuing ? playerPos.z : nFrom.z + dz * Math.min(1, ag.progress + 0.18) + rightZ * ag.laneOffset;
+
+        const toTx = targetX - v.pos.x;
+        const toTz = targetZ - v.pos.z;
+        const desiredHeading = Math.atan2(toTx, toTz);
+        let diff = desiredHeading - v.heading;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+
+        const steerCmd = THREE.MathUtils.clamp(diff * 1.9, -1, 1);
+
+        let mustStop = false;
+        if (!pursuing) {
+          const distToNode = Math.hypot(nTo.x - v.pos.x, nTo.z - v.pos.z);
+          if (distToNode < 16 && distToNode > 7) {
+            const axis: 'ns' | 'ew' = Math.abs(dz) >= Math.abs(dx) ? 'ns' : 'ew';
+            const sig = world.getSignalState(ag.toNode, axis, time);
+            if (sig === 'red' || sig === 'yellow') mustStop = true;
+          }
+          if (Math.hypot(playerPos.x - v.pos.x, playerPos.z - v.pos.z) < 11) {
+            const dotFwd =
+              (playerPos.x - v.pos.x) * Math.sin(v.heading) +
+              (playerPos.z - v.pos.z) * Math.cos(v.heading);
+            if (dotFwd > 0) mustStop = true;
+          }
+          // Smart inter-traffic forward collision avoidance
+          for (let j = 0; j < traffic.length; j++) {
+            if (i === j) continue;
+            const other = traffic[j].vehicle;
+            const ox = other.pos.x - v.pos.x;
+            const oz = other.pos.z - v.pos.z;
+            const dSq = ox * ox + oz * oz;
+            if (dSq < 110) {
+              const fwdDot = ox * Math.sin(v.heading) + oz * Math.cos(v.heading);
+              const sideDot = Math.abs(ox * Math.cos(v.heading) - oz * Math.sin(v.heading));
+              if (fwdDot > 0 && sideDot < 2.6) {
+                mustStop = true;
+                break;
+              }
+            }
+          }
+        }
+
+        const desiredSpd = pursuing ? 30 + wantedLevel * 3.5 : mustStop ? 0 : ag.targetSpeed;
+        const throttle = v.speed < desiredSpd - 1 ? 0.68 : v.speed > desiredSpd + 1.5 ? -0.75 : 0.1;
+
+        stepVehiclePhysics(v, throttle, steerCmd, mustStop, false, dt, colliders);
+        updateVehicleVisualLights(v, time, nightFactor);
+
+        if (physics && ag.colliderIndex >= 0) {
+          physics.syncTrafficBody(ag.colliderIndex, v.pos, v.heading);
+        }
+
+        if (!pursuing) {
+          const along = ((v.pos.x - nFrom.x) * dirX + (v.pos.z - nFrom.z) * dirZ) / segLen;
+          ag.progress = along;
+          if (along >= 0.88) {
+            const next = pickNextNode(ag.toNode, ag.fromNode);
+            ag.fromNode = ag.toNode;
+            ag.toNode = next;
+            ag.progress = 0.05;
+          }
+        }
+      }
+
+      // B. Helicopter Patrol
+      const hAng = time * 0.22;
+      const hTargetX = wantedLevel > 0 ? playerPos.x + Math.cos(hAng * 2) * 35 : Math.cos(hAng) * 190;
+      const hTargetZ = wantedLevel > 0 ? playerPos.z + Math.sin(hAng * 2) * 35 : Math.sin(hAng) * 190;
+      helicopter.position.x += (hTargetX - helicopter.position.x) * dt * 1.4;
+      helicopter.position.z += (hTargetZ - helicopter.position.z) * dt * 1.4;
+      helicopter.position.y = 46 + Math.sin(time * 1.8) * 2.2;
+      helicopter.lookAt(hTargetX, helicopter.position.y - 4, hTargetZ);
+      mainRotor.rotation.y += dt * 36;
+      searchBeam.visible = nightFactor > 0.2 || wantedLevel > 0;
+
+      // C. Skeletal Sidewalk Pedestrians (Yield/Alert if player drives onto sidewalk!)
+      for (const p of pedestrians) {
+        const distToPlayer = Math.hypot(playerPos.x - p.group.position.x, playerPos.z - p.group.position.z);
+        p.group.visible = distToPlayer < 120;
+        if (p.mixer && p.group.visible) p.mixer.update(dt);
+
+        if (playerVehicle && distToPlayer < 2.2 && playerSpeed > 6) {
+          playerHitPedestrian = true;
+        }
+        const alarmed = distToPlayer < 7.5;
+
+        if (alarmed) {
+          if (!p.paused && p.walkAction && p.idleAction) {
+            p.walkAction.fadeOut(0.15);
+            p.idleAction.reset().fadeIn(0.15).play();
+            p.paused = true;
+          }
+          // Face away/toward car cautiously
+          const awayAngle = Math.atan2(p.group.position.x - playerPos.x, p.group.position.z - playerPos.z);
+          p.group.rotation.y = awayAngle;
+        } else {
+          if (p.paused && p.walkAction && p.idleAction) {
+            p.idleAction.fadeOut(0.15);
+            p.walkAction.reset().fadeIn(0.15).play();
+            p.paused = false;
+          }
+          const target = p.waypoints[p.wpIndex];
+          tmpPos.subVectors(target, p.group.position);
+          tmpPos.y = 0;
+          const dist = tmpPos.length();
+          if (dist < 0.8) {
+            p.wpIndex = (p.wpIndex + 1) % p.waypoints.length;
+          } else {
+            tmpPos.normalize();
+            p.group.position.x += tmpPos.x * p.speed * dt;
+            p.group.position.z += tmpPos.z * p.speed * dt;
+            p.group.position.y = getDriveHeight(p.group.position.x, p.group.position.z) + 0.14;
+            p.group.rotation.y = Math.atan2(tmpPos.x, tmpPos.z);
+          }
+        }
+      }
+
+      // D. Wildlife (Horses + Soaring Storks)
+      for (const a of animals) {
+        const dA = Math.hypot(playerPos.x - a.group.position.x, playerPos.z - a.group.position.z);
+        a.group.visible = dA < 220;
+        if (a.mixer && a.group.visible) a.mixer.update(dt);
+        a.angle += a.speed * dt;
+        const ax = a.center.x + Math.cos(a.angle) * a.radius;
+        const az = a.center.z + Math.sin(a.angle) * a.radius;
+        const nextAx = a.center.x + Math.cos(a.angle + 0.08) * a.radius;
+        const nextAz = a.center.z + Math.sin(a.angle + 0.08) * a.radius;
+        if (a.kind === 'horse') {
+          const ay = Math.max(WATER_LEVEL + 0.5, getTerrainHeight(ax, az));
+          a.group.position.set(ax, ay, az);
+          a.group.rotation.y = Math.atan2(nextAx - ax, nextAz - az);
+        } else {
+          const sy = a.altitude + Math.sin(time * 1.4 + a.angle) * 2.5;
+          a.group.position.set(ax, sy, az);
+          a.group.rotation.y = Math.atan2(nextAx - ax, nextAz - az);
+        }
+      }
+
+      return {
+        playerHitPedestrian,
+        playerHitTraffic,
+        nearMissCount,
+        nearestCopDist,
+      };
+    },
+    getAudioEmitters() {
+      const list: SpatialAudioEmitter[] = [];
+      for (const ag of traffic) {
+        list.push({
+          x: ag.vehicle.pos.x,
+          y: ag.vehicle.pos.y,
+          z: ag.vehicle.pos.z,
+          kind: ag.vehicle.sirenActive ? 'siren' : 'traffic',
+          speed: Math.abs(ag.vehicle.speed),
+        });
+      }
+      for (const p of pedestrians) {
+        list.push({
+          x: p.group.position.x,
+          y: p.group.position.y,
+          z: p.group.position.z,
+          kind: 'pedestrian',
+        });
+      }
+      for (const a of animals) {
+        if (a.kind === 'stork') {
+          list.push({
+            x: a.group.position.x,
+            y: a.group.position.y,
+            z: a.group.position.z,
+            kind: 'stork',
+          });
+        }
+      }
+      return list;
+    },
+  };
+}

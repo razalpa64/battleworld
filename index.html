@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <link rel="icon" href="data:," />
+    <title>APEX HORIZON 3D</title>
+    <!-- Critical inline styles prevent any CSS-less flash on first paint -->
+    <style>
+      html, body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #070a0f;
+        color: #f8fafc;
+        font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      }
+      .hidden { display: none !important; }
+    </style>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="game-root"></div>
+
+    <!-- AAA Motorsport Loading Screen -->
+    <div id="loading-screen" class="loading-screen">
+      <div class="loading-bg-grid"></div>
+      <div class="loading-glow"></div>
+      <div class="loading-shell">
+        <div class="brand-lockup">
+          <div class="brand-stripe"></div>
+          <div>
+            <div class="brand-kicker">OPEN-WORLD MOTORSPORT SIMULATOR</div>
+            <h1 class="brand-title">APEX <span>HORIZON</span></h1>
+          </div>
+        </div>
+        <div class="loading-tip" id="loading-tip">
+          Tip: Hold <b>Space</b> in corners to kick the tail out and chain drift multipliers.
+        </div>
+        <div class="loading-bar-wrap">
+          <div class="loading-bar-track">
+            <div id="loading-bar-fill" class="loading-bar-fill"></div>
+          </div>
+          <div class="loading-meta">
+            <span id="loading-status">Initializing WebGL2 renderer...</span>
+            <span id="loading-pct" class="pct-num">0%</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Full Title Lobby (shown over live 3D world after loading) -->
+    <div id="title-lobby" class="title-lobby hidden">
+      <div class="title-vignette"></div>
+      <div class="title-content">
+        <div class="title-header">
+          <div class="brand-lockup hero">
+            <div class="brand-stripe"></div>
+            <div>
+              <div class="brand-kicker">OPEN-WORLD DRIVING EXPERIENCE</div>
+              <h1 class="brand-title hero-title">APEX <span>HORIZON</span></h1>
+            </div>
+          </div>
+          <div class="title-cr-badge">
+            <span class="cr-lbl">CREDITS</span>
+            <span id="title-cash" class="cr-val">$2,500</span>
+          </div>
+        </div>
+
+        <nav class="title-nav">
+          <button id="title-play" class="nav-cta">
+            <span class="cta-sub">ENTER OPEN WORLD</span>
+            <span class="cta-main">PLAY NOW</span>
+          </button>
+          <div class="nav-secondary-row">
+            <button id="title-garage" class="nav-card">
+              <span class="nc-tag">FLEET</span>
+              <span class="nc-title">GARAGE</span>
+              <span class="nc-sub">Paint &amp; Custom GLB</span>
+            </button>
+            <button id="title-store" class="nav-card">
+              <span class="nc-tag">DEALER</span>
+              <span class="nc-title">STORE</span>
+              <span class="nc-sub">Buy &amp; Unlock Cars</span>
+            </button>
+            <button id="title-missions" class="nav-card">
+              <span class="nc-tag">EVENTS</span>
+              <span class="nc-title">CAREER</span>
+              <span class="nc-sub">Races, Taxi &amp; Heist</span>
+            </button>
+            <button id="title-map" class="nav-card">
+              <span class="nc-tag">TRAVEL</span>
+              <span class="nc-title">WORLD MAP</span>
+              <span class="nc-sub">4 Open Districts</span>
+            </button>
+            <button id="title-settings" class="nav-card">
+              <span class="nc-tag">SYSTEM</span>
+              <span class="nc-title">SETTINGS</span>
+              <span class="nc-sub">Graphics &amp; Audio</span>
+            </button>
+          </div>
+        </nav>
+
+        <div class="title-footer">
+          <span><b>WASD</b> Drive</span>
+          <span><b>SPACE</b> Drift</span>
+          <span><b>SHIFT</b> Nitro</span>
+          <span><b>C</b> Camera</span>
+          <span><b>F</b> Exit / Enter Car</span>
+          <span><b>ESC</b> Pause</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- In-Game Minimal Motorsport HUD -->
+    <div id="hud" class="hidden">
+      <!-- Top Left: Minimap & District -->
+      <div class="hud-top-left hud-glass">
+        <div class="minimap-frame">
+          <canvas id="minimap" width="156" height="156"></canvas>
+          <div class="minimap-compass">N</div>
+        </div>
+        <div class="region-meta">
+          <div id="hud-region" class="region-name">Neon Bayfront Downtown</div>
+          <div class="sub-row">
+            <span id="hud-weather-badge">CLEAR</span>
+            <span id="hud-cam">CHASE</span>
+            <span id="hud-fps" class="fps-pill">60 FPS</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Top Center: Wanted / Mission / Toast -->
+      <div class="hud-top-center">
+        <div id="wanted-bar" class="hud-glass wanted-pill hidden">
+          <span class="wanted-label">HEAT</span>
+          <span id="wanted-stars" class="stars">★☆☆☆☆</span>
+          <span id="wanted-cooldown" class="cooldown"></span>
+        </div>
+        <div class="hud-glass mission-pill">
+          <div class="mission-head">
+            <span id="mission-title">FREE ROAM</span>
+            <span id="mission-timer" class="mission-timer"></span>
+          </div>
+          <div id="mission-obj" class="mission-obj">Explore 4 districts. Gas stations refuel &amp; repair.</div>
+          <div id="mission-prog" class="mission-prog">OPEN WORLD</div>
+        </div>
+        <div id="toast-banner" class="toast hidden"></div>
+      </div>
+
+      <!-- Top Right: Credits + Compact Actions -->
+      <div class="hud-top-right">
+        <div class="hud-glass stats-pill">
+          <div class="stat"><span class="lbl">CR</span><span id="hud-cash" class="val accent">$2,500</span></div>
+          <div class="stat"><span class="lbl">PTS</span><span id="hud-score" class="val">0</span></div>
+          <div class="stat"><span class="lbl">×</span><span id="hud-combo" class="val amber">1</span></div>
+        </div>
+        <div class="action-bar">
+          <button id="btn-menu" class="chip-btn primary">Menu</button>
+          <button id="btn-garage" class="chip-btn">Garage</button>
+          <button id="btn-store" class="chip-btn">Store</button>
+          <button id="btn-missions" class="chip-btn">Career</button>
+          <button id="btn-map" class="chip-btn">Map</button>
+          <button id="btn-settings" class="chip-btn">Settings</button>
+          <button id="btn-cam" class="chip-btn">Cam</button>
+          <button id="btn-mute" class="chip-btn">Audio</button>
+        </div>
+      </div>
+
+      <!-- Nearby Vehicle Board Prompt -->
+      <div id="board-prompt" class="hud-glass board-prompt hidden"></div>
+
+      <!-- Bottom Left: Discreet Keybind Strip -->
+      <div class="hud-bottom-left hud-glass">
+        <span><kbd>WASD</kbd> Drive</span>
+        <span><kbd>SPACE</kbd> Handbrake</span>
+        <span><kbd>SHIFT</kbd> Nitro</span>
+        <span><kbd>C</kbd> Cam</span>
+        <span><kbd>T</kbd> Auto/Man</span>
+        <span><kbd>Q/E</kbd> Shift</span>
+        <span><kbd>L</kbd> Lights</span>
+        <span><kbd>H</kbd> Horn</span>
+        <span><kbd>F</kbd> Foot</span>
+      </div>
+
+      <!-- Bottom Right: SVG Arc Tachometer & Speedometer Cluster -->
+      <div class="hud-bottom-right speedo-cluster">
+        <svg class="tacho-svg" viewBox="0 0 220 220" aria-hidden="true">
+          <circle class="tacho-bg-ring" cx="110" cy="110" r="94" />
+          <circle class="tacho-track" cx="110" cy="110" r="88" stroke-dasharray="415 553" stroke-dashoffset="0" />
+          <circle id="hud-rpm-arc" class="tacho-arc" cx="110" cy="110" r="88" stroke-dasharray="415 553" stroke-dashoffset="360" />
+        </svg>
+        <div class="speedo-inner">
+          <div class="veh-indicators">
+            <span id="ind-left" class="ind-arrow">◀</span>
+            <span id="ind-beam" class="ind-beam">BEAM</span>
+            <span id="ind-right" class="ind-arrow">▶</span>
+          </div>
+          <div id="hud-speed" class="speed-num">0</div>
+          <div class="speed-sub">
+            <span id="hud-unit">KM/H</span>
+            <span class="dot">·</span>
+            <span id="hud-trans" class="trans-badge">AUTO</span>
+          </div>
+          <div class="gear-row">
+            <span class="gear-lbl">GEAR</span>
+            <span id="hud-gear" class="gear-badge">1</span>
+          </div>
+          <div id="hud-vehicle" class="veh-name">Ferrari 458 Italia</div>
+        </div>
+        <div class="telemetry-bars">
+          <div class="tbar">
+            <span>FUEL</span>
+            <div class="tbar-track"><div id="hud-fuel-fill" class="tbar-fill fuel"></div></div>
+          </div>
+          <div class="tbar">
+            <span>BODY</span>
+            <div class="tbar-track"><div id="hud-body-fill" class="tbar-fill body"></div></div>
+          </div>
+          <div class="tbar">
+            <span>NOS</span>
+            <div class="tbar-track"><div id="hud-nitro-fill" class="tbar-fill nos"></div></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Touch Controls (visible on touch devices) -->
+      <div id="touch-controls" class="touch-controls">
+        <div class="touch-left">
+          <button data-touch="left" class="t-btn">◀</button>
+          <button data-touch="right" class="t-btn">▶</button>
+        </div>
+        <div class="touch-right">
+          <button data-touch="boost" class="t-btn">NOS</button>
+          <button data-touch="drift" class="t-btn">HBK</button>
+          <button data-touch="brake" class="t-btn">BRK</button>
+          <button data-touch="gas" class="t-btn t-gas">GAS</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Pause Menu Overlay -->
+    <div id="lobby-backdrop" class="modal-backdrop hidden">
+      <div class="pause-card">
+        <div class="pause-header">
+          <div>
+            <div class="brand-kicker">PAUSED</div>
+            <h2>APEX HORIZON</h2>
+          </div>
+          <button id="lobby-resume" class="btn-ui primary big">Resume</button>
+        </div>
+        <div class="pause-list">
+          <button id="lobby-garage" class="pause-item">
+            <span class="pi-title">Garage &amp; Customization</span>
+            <span class="pi-sub">Owned vehicles · Paint · Import custom .GLB</span>
+          </button>
+          <button id="lobby-store" class="pause-item">
+            <span class="pi-title">Dealership Store</span>
+            <span class="pi-sub">Purchase new Sports, Sedans &amp; SUVs with CR</span>
+          </button>
+          <button id="lobby-missions" class="pause-item">
+            <span class="pi-title">Career &amp; Challenges</span>
+            <span class="pi-sub">Grand Prix · Canyon Time Attack · Taxi · Escape</span>
+          </button>
+          <button id="lobby-map" class="pause-item">
+            <span class="pi-title">World Map &amp; Fast Travel</span>
+            <span class="pi-sub">Downtown · Harbor · Alpine Pass · Sakura Valley</span>
+          </button>
+          <button id="lobby-settings" class="pause-item">
+            <span class="pi-title">Settings &amp; Environment</span>
+            <span class="pi-sub">Graphics · Transmission · Weather · Season · Audio</span>
+          </button>
+          <button id="lobby-home" class="pause-item subtle">
+            <span class="pi-title">Return to Title Lobby</span>
+            <span class="pi-sub">View showcase screen</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Detail Modal: Garage / Store / Career / Map / Settings -->
+    <div id="modal-backdrop" class="modal-backdrop hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <div>
+            <div id="modal-kicker" class="brand-kicker">APEX HORIZON</div>
+            <h2 id="modal-title">Garage</h2>
+          </div>
+          <button id="modal-close" class="btn-ui">Close</button>
+        </div>
+        <div id="modal-body" class="modal-body"></div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
