@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { clone as cloneSkinnedHierarchy } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { MonsterFamilyDef, MonsterFamilyId } from '../rpg/monsterCatalog';
 
 export interface MonsterVisualRig {
@@ -24,7 +25,10 @@ export interface MonsterAssetLibrary {
 
 function normalizeGroupToHeight(raw: THREE.Group | null, targetH: number): THREE.Group | null {
   if (!raw) return null;
-  const clone = raw.clone(true);
+  // MUST use SkeletonUtils.clone for skinned GLBs: a plain .clone(true) SHARES the original
+  // skeleton, so the cloned SkinnedMesh reads bone matrices from the original orphaned bones
+  // -> monsters rendered with garbage skin transforms (invisible in the browser)!
+  const clone = cloneSkinnedHierarchy(raw);
   clone.position.set(0, 0, 0);
   clone.rotation.set(0, 0, 0);
   clone.scale.set(1, 1, 1);

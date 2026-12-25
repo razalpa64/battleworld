@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { clone as cloneSkinnedHierarchy } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import {
   animateHumanRig,
   createHumanCharacter,
@@ -94,7 +95,11 @@ function normalizeAnimatedRig(pack: AnimatedGLTF, targetHeight = 1.78): {
   actions: Map<string, THREE.AnimationAction>;
   currentClip: string;
 } {
-  const clonedScene = pack.scene.clone(true);
+  // MUST use SkeletonUtils.clone: a plain .clone(true) SHARES the original skeleton with the
+  // clone, so the cloned SkinnedMesh reads bone matrices from the original (orphaned) bones
+  // while the mixer animates the cloned bones -> the player body rendered with garbage skin
+  // transforms and was INVISIBLE on foot in the browser!
+  const clonedScene = cloneSkinnedHierarchy(pack.scene);
   clonedScene.position.set(0, 0, 0);
   clonedScene.rotation.set(0, 0, 0);
   clonedScene.scale.set(1, 1, 1);
