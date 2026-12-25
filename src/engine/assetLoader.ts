@@ -146,9 +146,32 @@ function downscaleSceneTextures(root: THREE.Object3D, maxDim = 256): void {
 
 function loadTex(url: string, isColor: boolean, repeatX = 1, repeatY = 1): Promise<THREE.Texture> {
   return new Promise((resolve) => {
+    let settled = false;
+    const makeFallback = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 4;
+      canvas.height = 4;
+      const ctx = canvas.getContext('2d')!;
+      ctx.fillStyle = isColor ? '#64748b' : '#8080ff';
+      ctx.fillRect(0, 0, 4, 4);
+      const fallback = new THREE.CanvasTexture(canvas);
+      fallback.wrapS = THREE.RepeatWrapping;
+      fallback.wrapT = THREE.RepeatWrapping;
+      if (isColor) fallback.colorSpace = THREE.SRGBColorSpace;
+      return fallback;
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      console.warn('[AssetLoader] Timeout texture:', url);
+      resolve(makeFallback());
+    }, 12000);
     texLoader.load(
       url,
       (tex) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
         const lowMem = detectSwiftShader();
         if (lowMem) downscaleTexIfSwiftShader(tex, 256);
         tex.wrapS = THREE.RepeatWrapping;
@@ -161,17 +184,10 @@ function loadTex(url: string, isColor: boolean, repeatX = 1, repeatY = 1): Promi
       },
       undefined,
       () => {
-        const canvas = document.createElement('canvas');
-        canvas.width = 4;
-        canvas.height = 4;
-        const ctx = canvas.getContext('2d')!;
-        ctx.fillStyle = isColor ? '#64748b' : '#8080ff';
-        ctx.fillRect(0, 0, 4, 4);
-        const fallback = new THREE.CanvasTexture(canvas);
-        fallback.wrapS = THREE.RepeatWrapping;
-        fallback.wrapT = THREE.RepeatWrapping;
-        if (isColor) fallback.colorSpace = THREE.SRGBColorSpace;
-        resolve(fallback);
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(makeFallback());
       }
     );
   });
@@ -220,13 +236,18 @@ function sanitizeGLTFMaterials(root: THREE.Object3D): void {
 
 function loadGLTF(url: string): Promise<THREE.Group | null> {
   return new Promise((resolve) => {
+    let settled = false;
     const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
       console.warn('[AssetLoader] Timeout GLTF:', url);
       resolve(null);
-    }, 30000);
+    }, 18000);
     gltfLoader.load(
       url,
       (gltf) => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
         sanitizeGLTFMaterials(gltf.scene);
         downscaleSceneTextures(gltf.scene, 256);
@@ -234,6 +255,8 @@ function loadGLTF(url: string): Promise<THREE.Group | null> {
       },
       undefined,
       (err) => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
         console.warn('[AssetLoader] Failed GLTF:', url, err);
         resolve(null);
@@ -244,9 +267,19 @@ function loadGLTF(url: string): Promise<THREE.Group | null> {
 
 function loadAnimatedGLTF(url: string): Promise<AnimatedGLTF | null> {
   return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      console.warn('[AssetLoader] Timeout Animated GLTF:', url);
+      resolve(null);
+    }, 18000);
     gltfLoader.load(
       url,
       (gltf) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
         gltf.scene.traverse((obj) => {
           if ((obj as THREE.Mesh).isMesh) {
             const m = obj as THREE.Mesh;
@@ -259,6 +292,9 @@ function loadAnimatedGLTF(url: string): Promise<AnimatedGLTF | null> {
       },
       undefined,
       (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
         console.warn('[AssetLoader] Failed Animated GLTF:', url, err);
         resolve(null);
       }
@@ -281,14 +317,28 @@ async function runPool<T>(tasks: (() => Promise<T>)[], concurrency = 3): Promise
 
 function loadHDRI(url: string): Promise<THREE.DataTexture | null> {
   return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve(null);
+    }, 10000);
     hdrLoader.load(
       url,
       (hdr) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
         hdr.mapping = THREE.EquirectangularReflectionMapping;
         resolve(hdr);
       },
       undefined,
-      () => resolve(null)
+      () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(null);
+      }
     );
   });
 }
@@ -340,24 +390,10 @@ export async function preloadAllAssets(
     onProgress?.(Math.min(100, Math.round((done / totalSteps) * 100)), label);
   };
 
-  onProgress?.(3, 'Loading PBR & Displacement Textures...');
+  onProgress?.(4, 'Streaming textures, vehicles, NPCs & world assets in parallel...');
 
-  const [
-    roadMarked,
-    asphaltFresh,
-    pavement,
-    concrete,
-    precastWall,
-    redBrick,
-    cobblestone,
-    bark,
-    grass,
-    curtainwall,
-    storefront,
-    oakAlpha,
-    palmAlpha,
-    pineAlpha,
-  ] = await Promise.all([
+  // Launch ALL critical assets simultaneously in parallel instead of 5 slow serial waterfalls!
+  const texturesPromise = Promise.all([
     loadPBR(
       '/assets/textures/Road012A/Road012A_1K-JPG_Color.jpg',
       '/assets/textures/Road012A/Road012A_1K-JPG_NormalGL.jpg',
@@ -387,10 +423,13 @@ export async function preloadAllAssets(
       '/assets/textures/pavement_02/pavement_02_nor_gl_1k.jpg',
       '/assets/textures/pavement_02/pavement_02_rough_1k.jpg',
       undefined,
-      '/assets/textures/pavement_02/pavement_02_disp_1k.jpg',
+      undefined,
       12,
       12
-    ),
+    ).then((r) => {
+      step('Sidewalk PBR ready');
+      return r;
+    }),
     loadPBR(
       '/assets/textures/Concrete049/Concrete049_1K-JPG_Color.jpg',
       '/assets/textures/Concrete049/Concrete049_1K-JPG_NormalGL.jpg',
@@ -411,7 +450,10 @@ export async function preloadAllAssets(
       undefined,
       3,
       3
-    ),
+    ).then((r) => {
+      step('Precast concrete ready');
+      return r;
+    }),
     loadPBR(
       '/assets/textures/red_brick/red_brick_diff_1k.jpg',
       '/assets/textures/red_brick/red_brick_nor_gl_1k.jpg',
@@ -429,11 +471,11 @@ export async function preloadAllAssets(
       '/assets/textures/cobblestone_floor_02/cobblestone_floor_02_nor_gl_1k.jpg',
       '/assets/textures/cobblestone_floor_02/cobblestone_floor_02_rough_1k.jpg',
       '/assets/textures/cobblestone_floor_02/cobblestone_floor_02_ao_1k.jpg',
-      '/assets/textures/cobblestone_floor_02/cobblestone_floor_02_disp_1k.jpg',
+      undefined,
       14,
       14
     ).then((r) => {
-      step('Cobblestone displacement PBR ready');
+      step('Cobblestone PBR ready');
       return r;
     }),
     loadPBR(
@@ -441,28 +483,37 @@ export async function preloadAllAssets(
       '/assets/textures/bark_brown_02/bark_brown_02_nor_gl_1k.jpg',
       '/assets/textures/bark_brown_02/bark_brown_02_rough_1k.jpg',
       '/assets/textures/bark_brown_02/bark_brown_02_ao_1k.jpg',
-      '/assets/textures/bark_brown_02/bark_brown_02_disp_1k.jpg',
+      undefined,
       2,
       4
-    ),
+    ).then((r) => {
+      step('Bark PBR ready');
+      return r;
+    }),
     loadPBR(
       '/assets/textures/sparse_grass/sparse_grass_diff_1k.jpg',
       '/assets/textures/sparse_grass/sparse_grass_nor_gl_1k.jpg',
       '/assets/textures/sparse_grass/sparse_grass_rough_1k.jpg',
       undefined,
-      '/assets/textures/sparse_grass/sparse_grass_disp_1k.jpg',
+      undefined,
       160,
       160
-    ),
-    loadTex('/assets/textures/modern_curtainwall_facade.jpg', true, 1, 1).then((r) => {
-      step('Architectural facades ready');
+    ).then((r) => {
+      step('Terrain grass PBR ready');
       return r;
     }),
-    loadTex('/assets/textures/commercial_storefront_facade.jpg', true, 1, 1),
+    loadTex('/assets/textures/modern_curtainwall_facade.jpg', true, 1, 1).then((r) => {
+      step('Skyscraper facade ready');
+      return r;
+    }),
+    loadTex('/assets/textures/commercial_storefront_facade.jpg', true, 1, 1).then((r) => {
+      step('Storefront facade ready');
+      return r;
+    }),
     loadTex('/assets/vegetation/oak_foliage_cluster_alpha.png', true, 1, 1).then((t) => {
       t.wrapS = THREE.ClampToEdgeWrapping;
       t.wrapT = THREE.ClampToEdgeWrapping;
-      step('Alpha-masked foliage textures ready');
+      step('Foliage cards ready');
       return t;
     }),
     loadTex('/assets/vegetation/palm_frond_sprite_alpha.png', true, 1, 1).then((t) => {
@@ -477,123 +528,136 @@ export async function preloadAllAssets(
     }),
   ]);
 
-  onProgress?.(35, 'Loading Poly Haven Sky HDRI...');
-  const noon = detectSwiftShader()
-    ? (step('Noon HDRI ready on demand'), null)
-    : await loadHDRI(HDRI_URLS.noon).then((h) => {
-        step('Noon HDRI ready');
-        return h;
-      });
-  const sunset: THREE.DataTexture | null = null;
-  const night: THREE.DataTexture | null = null;
-  const overcast: THREE.DataTexture | null = null;
+  // Vehicles loaded in parallel (fadeswatSuv, nissanR35, chevyVan, pickupTruck load lazily on demand!)
+  const vehiclesPromise = Promise.all([
+    loadGLTF(VEHICLE_URLS.ferrari).then((m) => {
+      step('Ferrari 458 ready');
+      return m;
+    }),
+    loadGLTF(VEHICLE_URLS.bmwM4).then((m) => {
+      step('BMW M4 ready');
+      return m;
+    }),
+    loadGLTF(VEHICLE_URLS.fordFocus).then((m) => {
+      step('Ford Focus & Police ready');
+      return m;
+    }),
+  ]);
 
-  onProgress?.(55, 'Decoding Realistic Blender Vehicle GLBs...');
-  const [ferrari, bmwM4, fordFocus, fadeswatSuv] = await runPool(
-    [
-      () =>
-        loadGLTF(VEHICLE_URLS.ferrari).then((m) => {
-          step('Ferrari 458 GLB decoded');
-          return m;
-        }),
-      () =>
-        loadGLTF(VEHICLE_URLS.bmwM4).then((m) => {
-          step('BMW M4 GLB decoded');
-          return m;
-        }),
-      () =>
-        loadGLTF(VEHICLE_URLS.fordFocus).then((m) => {
-          step('Ford Focus Sedan GLB decoded');
-          return m;
-        }),
-      () =>
-        loadGLTF(VEHICLE_URLS.fadeswatSuv).then((m) => {
-          step('Tactical SUV GLB decoded');
-          step('Pickup & Garage GLBs ready on demand');
-          return m;
-        }),
-    ],
-    2
-  );
-  const nissanR35: THREE.Group | null = null;
-  const chevyVan: THREE.Group | null = null;
-  const pickupTruck: THREE.Group | null = null;
-
-  onProgress?.(78, 'Loading Rigged Walking NPCs & Wildlife...');
-  const [soldier, xbot, horse, stork] = await Promise.all([
+  // Characters & wildlife loaded in parallel
+  const charactersPromise = Promise.all([
     loadAnimatedGLTF('/assets/characters/Soldier.glb').then((m) => {
-      step('Rigged Soldier NPC ready');
+      step('Player & Soldier NPC ready');
       return m;
     }),
     loadAnimatedGLTF('/assets/characters/Xbot.glb').then((m) => {
-      step('Rigged Xbot NPC ready');
+      step('Civilian NPC ready');
       return m;
     }),
-    loadAnimatedGLTF('/assets/characters/Horse.glb'),
+    loadAnimatedGLTF('/assets/characters/Horse.glb').then((m) => {
+      step('Wildlife ready');
+      return m;
+    }),
     loadAnimatedGLTF('/assets/characters/Stork.glb'),
   ]);
 
-  onProgress?.(88, 'Loading Botanical Blender Trees & City Props...');
-  const [
-    londonPlane,
-    montereyPine,
-    magnolia,
-    coastal,
-    barrier01,
-    barrier02,
-    hydrant,
-    trashCan,
-    barrel,
-    wetFloorSign,
-    coveredCar,
-    fern,
-    boulder,
-    mossRocks,
-    streetLamp01,
-    streetLamp02,
-    bench,
-    utilityBox,
-    manhole,
-    fireEscape,
-  ] = await runPool(
+  // Trees & city props loaded in parallel (higher concurrency = 6!)
+  const propsPromise = runPool(
     [
       () =>
         loadGLTF('/assets/vegetation/tree_london_plane.glb').then((m) => {
-          step('London Plane tree GLB ready');
+          step('London Plane tree ready');
           return m;
         }),
-      () => loadGLTF('/assets/vegetation/tree_monterey_pine.glb'),
+      () =>
+        loadGLTF('/assets/vegetation/tree_monterey_pine.glb').then((m) => {
+          step('Pine tree ready');
+          return m;
+        }),
       () =>
         loadGLTF('/assets/vegetation/tree_magnolia.glb').then((m) => {
-          step('Magnolia tree GLB ready');
+          step('Magnolia tree ready');
           return m;
         }),
-      () => loadGLTF('/assets/vegetation/tree_coastal.glb'),
-      () => loadGLTF('/assets/props/concrete_road_barrier/concrete_road_barrier_1k.gltf'),
-      () => Promise.resolve(null),
+      () =>
+        loadGLTF('/assets/vegetation/tree_coastal.glb').then((m) => {
+          step('Coastal tree ready');
+          return m;
+        }),
+      () =>
+        loadGLTF('/assets/props/concrete_road_barrier/concrete_road_barrier_1k.gltf').then((m) => {
+          step('Barriers ready');
+          return m;
+        }),
       () => loadGLTF('/assets/props/fire_hydrant/fire_hydrant_1k.gltf'),
       () => loadGLTF('/assets/props/metal_trash_can/metal_trash_can_1k.gltf'),
-      () => Promise.resolve(null),
-      () => Promise.resolve(null),
-      () => Promise.resolve(null),
       () => loadGLTF('/assets/vegetation/fern_02/fern_02_1k.gltf'),
-      () => Promise.resolve(null),
       () => loadGLTF('/assets/vegetation/rock_moss_set_01/rock_moss_set_01_1k.gltf'),
       () =>
         loadGLTF('/assets/props/street_lamp_01/street_lamp_01_1k.gltf').then((m) => {
           step('Street lamps ready');
           return m;
         }),
-      () => Promise.resolve(null),
-      () => Promise.resolve(null),
-      () => Promise.resolve(null),
-      () => Promise.resolve(null),
-      () => Promise.resolve(null),
     ],
-    2
+    6
   );
 
-  onProgress?.(100, 'Initializing Rapier 3D Physics & Post-Processing...');
+  // Await ALL parallel streams together!
+  const [
+    [
+      roadMarked,
+      asphaltFresh,
+      pavement,
+      concrete,
+      precastWall,
+      redBrick,
+      cobblestone,
+      bark,
+      grass,
+      curtainwall,
+      storefront,
+      oakAlpha,
+      palmAlpha,
+      pineAlpha,
+    ],
+    [ferrari, bmwM4, fordFocus],
+    [soldier, xbot, horse, stork],
+    [
+      londonPlane,
+      montereyPine,
+      magnolia,
+      coastal,
+      barrier01,
+      hydrant,
+      trashCan,
+      fern,
+      mossRocks,
+      streetLamp01,
+    ],
+  ] = await Promise.all([texturesPromise, vehiclesPromise, charactersPromise, propsPromise]);
+
+  // HDRIs load lazily in the background (procedural sky PMREM handles frame 1 instantly!)
+  const noon: THREE.DataTexture | null = null;
+  const sunset: THREE.DataTexture | null = null;
+  const night: THREE.DataTexture | null = null;
+  const overcast: THREE.DataTexture | null = null;
+  const nissanR35: THREE.Group | null = null;
+  const fadeswatSuv: THREE.Group | null = null;
+  const chevyVan: THREE.Group | null = null;
+  const pickupTruck: THREE.Group | null = null;
+  const barrier02: THREE.Group | null = null;
+  const barrel: THREE.Group | null = null;
+  const wetFloorSign: THREE.Group | null = null;
+  const coveredCar: THREE.Group | null = null;
+  const boulder: THREE.Group | null = null;
+  const streetLamp02: THREE.Group | null = null;
+  const bench: THREE.Group | null = null;
+  const utilityBox: THREE.Group | null = null;
+  const manhole: THREE.Group | null = null;
+  const fireEscape: THREE.Group | null = null;
+
+  step('Building world & physics...');
+  onProgress?.(100, 'Initializing BATTLEWORLD Physics & Shaders...');
 
   return {
     pbr: {
