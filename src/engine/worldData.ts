@@ -432,19 +432,19 @@ function getNaturalTerrainHeight(x: number, z: number): number {
   const cityMaskZ = Math.max(0, 1 - Math.max(0, Math.abs(z) - 215) / 150);
   const cityMask = cityMaskX * cityMaskZ;
 
-  // 2. Pacific Ocean & Coral Lagoon Channel (x > 380)
-  const coastT = Math.max(0, Math.min(1, (x - 360) / 260));
+  // 2. Pacific Ocean & Coral Lagoon Channel (starts smoothly EAST of Harbor Port so h1/h7/h8 sit on solid mainland!)
+  const coastT = Math.max(0, Math.min(1, (x - 450) / 240));
   const lagoonChannel =
-    Math.exp(-Math.pow((x - 600) / 185, 2)) *
-    Math.exp(-Math.pow((z - 120) / 560, 2));
+    Math.exp(-Math.pow((x - 640) / 175, 2)) *
+    Math.exp(-Math.pow((z - 100) / 560, 2));
   // Barrier coastal island around x = 880..1080
   const islandMask =
-    Math.exp(-Math.pow((x - 930) / 185, 2)) *
-    Math.exp(-Math.pow((z - 100) / 480, 2));
+    Math.exp(-Math.pow((x - 950) / 195, 2)) *
+    Math.exp(-Math.pow((z - 100) / 500, 2));
   const oceanDrop =
-    coastT * (fastFbm2D(x * 0.0022, z * 0.0022, 3, 99) * 5.0 - 5.2) -
-    lagoonChannel * 9.5 +
-    islandMask * 6.8;
+    coastT * (fastFbm2D(x * 0.0022, z * 0.0022, 3, 99) * 4.5 - 5.6) -
+    lagoonChannel * 10.5 +
+    islandMask * 7.6;
 
   // 3. Dramatic Northwest Alpine Range (peaks rising to 110–135m!)
   const alpineWeight =
@@ -541,8 +541,9 @@ export function queryRoadAt(x: number, z: number): RoadQueryResult {
 export function getTerrainHeight(x: number, z: number): number {
   const nat = getNaturalTerrainHeight(x, z);
   const rq = queryRoadAt(x, z);
-  if (rq.onBridge) {
-    return Math.min(nat, -4.0);
+  // Keep full lagoon channel cleanly submerged under bridge spans (eliminates dirt pyramid mounds under piers!)
+  if (rq.onBridge || (x > 475 && x < 790 && z > -240 && z < 480)) {
+    return Math.min(nat, -4.5);
   }
   return nat * (1 - rq.blend) + rq.roadY * rq.blend;
 }

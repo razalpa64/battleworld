@@ -228,9 +228,9 @@ export class ApexGame {
       this.renderPass = new RenderPass(this.scene, this.camera);
       this.bloomEffect = new BloomEffect({
         mipmapBlur: true,
-        luminanceThreshold: 1.75,
-        luminanceSmoothing: 0.28,
-        intensity: 0.42,
+        luminanceThreshold: 1.95,
+        luminanceSmoothing: 0.25,
+        intensity: 0.36,
       });
       this.smaaEffect = new SMAAEffect();
       this.toneMappingEffect = new ToneMappingEffect({ mode: ToneMappingMode.ACES_FILMIC });

@@ -171,14 +171,14 @@ export function buildWorld(
   terrainMesh.receiveShadow = true;
   scene.add(terrainMesh);
 
-  // 2. Planar Reflection + Fresnel Ocean Water Surface (Pacific Ocean & Coral Lagoon)
+  // 2. Planar Reflection + Fresnel Ocean Water Surface (rich deep Pacific sapphire-teal!)
   const waterGeo = new THREE.PlaneGeometry(1850, 3600);
   const waterShader = createPlanarWaterShader(waterNormal, shared);
   const waterReflector = new Reflector(waterGeo, {
     clipBias: 0.003,
     textureWidth: 256,
     textureHeight: 256,
-    color: 0x0b5069,
+    color: 0x06354c,
     multisample: 0,
     shader: waterShader,
   });
@@ -1546,15 +1546,15 @@ export function buildWorld(
         const mat = orig.clone();
         const isLeaf = /foliage|leaf|leaves/i.test(m.name + ' ' + (mat.name || ''));
         if (isLeaf) {
-          // Low alphaTest prevents mipmaps from eroding distant tree canopies into bare black sticks!
-          mat.alphaTest = 0.14;
+          // Balanced alphaTest keeps lush full canopies without bright floating leaf specks!
+          mat.alphaTest = 0.24;
           mat.transparent = false;
           mat.depthWrite = true;
           mat.side = THREE.DoubleSide;
           if (mat.map) mat.map.generateMipmaps = false;
           if (mat.map) mat.map.minFilter = THREE.LinearFilter;
           if (tintHex) mat.color.setHex(tintHex);
-          else mat.color.multiplyScalar(1.18); // richer sunlit canopy greens!
+          else mat.color.multiplyScalar(0.92); // natural deep forest greens!
           blenderTreeMaterials.push(mat);
         }
         meshes.push({ geo: m.geometry, mat, localMatrix: m.matrixWorld.clone() });

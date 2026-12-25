@@ -116,14 +116,16 @@ export function enhanceTerrainMaterial(
       .replace(
         '#include <lights_fragment_end>',
         `#include <lights_fragment_end>
-        // Animated underwater caustics below water surface
-        if (vTerrainWorldPos.y < uWaterLevel + 0.15) {
-          float depth = clamp((uWaterLevel - vTerrainWorldPos.y) * 0.14, 0.0, 1.0);
-          float c1 = causticPattern(vTerrainWorldPos.xz * 0.18, uTime * 0.85);
-          float c2 = causticPattern(vTerrainWorldPos.xz * 0.27 + vec2(2.3, -1.7), -uTime * 0.65);
-          float sunVis = clamp(uSunDir.y * 2.2, 0.15, 1.0);
-          float caustic = (c1 + c2) * 0.65 * (1.0 - depth * 0.6) * sunVis;
-          reflectedLight.directDiffuse += vec3(0.32, 0.78, 0.95) * caustic * 1.45;
+        // Animated underwater caustics strictly BELOW water surface (smooth fade prevents glowing white shoreline seam!)
+        float subDepth = uWaterLevel - vTerrainWorldPos.y;
+        if (subDepth > 0.12) {
+          float fadeIn = smoothstep(0.12, 1.8, subDepth);
+          float depthFade = 1.0 - smoothstep(2.0, 9.0, subDepth);
+          float c1 = causticPattern(vTerrainWorldPos.xz * 0.16, uTime * 0.75);
+          float c2 = causticPattern(vTerrainWorldPos.xz * 0.24 + vec2(2.3, -1.7), -uTime * 0.55);
+          float sunVis = clamp(uSunDir.y * 1.8, 0.12, 1.0);
+          float caustic = min(0.85, (c1 + c2) * 0.35) * fadeIn * depthFade * sunVis;
+          reflectedLight.directDiffuse += vec3(0.18, 0.52, 0.68) * caustic;
         }`
       );
   };
@@ -368,21 +370,23 @@ export function createPlanarWaterShader(
         // Schlick Fresnel reflection factor
         float fresnel = 0.04 + 0.96 * pow(1.0 - NdotV, 4.2);
 
-        // Distort planar reflection projection coordinates using animated wave normal
+        // Clamp planar reflection so bright sky NEVER blows out ocean into blinding white milk!
         vec4 distortedUv = vProjUv;
-        distortedUv.xy += N.xz * vProjUv.w * 0.085;
-        vec3 reflColor = min(texture2DProj(tDiffuse, distortedUv).rgb, vec3(1.15));
+        distortedUv.xy += N.xz * vProjUv.w * 0.065;
+        vec3 reflColor = clamp(texture2DProj(tDiffuse, distortedUv).rgb, vec3(0.02), vec3(0.68));
 
-        // Deep lagoon refraction + animated caustics shimmer
-        float caust = waterCaustic(vWorldPos.xz * 0.14, uTime * 0.75);
-        vec3 deepWater = color + vec3(0.08, 0.38, 0.48) * caust * clamp(uSunDir.y * 2.0, 0.15, 1.0);
+        // Rich deep Pacific sapphire-teal water with subtle animated caustics
+        float caust = min(0.7, waterCaustic(vWorldPos.xz * 0.13, uTime * 0.65));
+        vec3 deepBase = vec3(0.02, 0.17, 0.27);
+        vec3 shallowTint = vec3(0.05, 0.32, 0.42);
+        vec3 deepWater = mix(deepBase, shallowTint, 0.35 + caust * 0.35) * clamp(uSunDir.y * 1.6 + 0.28, 0.25, 1.05);
 
-        // Sun specular glitter on wave facets
+        // Subtle crisp sun glitter on wave facets (no flashbang bloom!)
         vec3 H = normalize(uSunDir + V);
-        float spec = pow(max(dot(N, H), 0.0), 220.0) * 1.4;
-        vec3 sunSpec = min(uSunColor * spec * clamp(uSunDir.y * 3.0, 0.0, 1.0), vec3(1.1));
+        float spec = pow(max(dot(N, H), 0.0), 260.0) * 0.75;
+        vec3 sunSpec = min(uSunColor * spec * clamp(uSunDir.y * 2.4, 0.0, 1.0), vec3(0.55));
 
-        vec3 waterCol = mix(deepWater, reflColor, clamp(fresnel * 0.95, 0.16, 0.78)) + sunSpec;
+        vec3 waterCol = mix(deepWater, reflColor, clamp(fresnel * 0.78, 0.14, 0.62)) + sunSpec;
 
         // Exponential squared fog matching scene
         float dist = length(cameraPosition - vWorldPos);
