@@ -149,6 +149,10 @@ export class ApexGame {
   private fireCooldown = 0;
   private playerHp = 100;
   private punchCombo = 0;
+  private isAiming = false;
+  private leftMouseDown = false;
+  private crosshairEl: HTMLElement | null = null;
+  private crosshairFlashTimer = 0;
   private readonly tmpAimDir = new THREE.Vector3();
   private readonly tmpMuzzlePos = new THREE.Vector3();
 
@@ -441,29 +445,75 @@ export class ApexGame {
     this.toastTimer = 3.8;
   }
 
-  private handlePointerDown = (): void => {
+  private handlePointerDown = (e: PointerEvent): void => {
     this.renderer.domElement.focus({ preventScroll: true });
     this.audio.init();
-    this.isDragging = true;
+    if (this.paused) return;
+
+    if (e.button === 2) {
+      this.isAiming = true;
+      this.isDragging = true;
+      return;
+    }
+    if (e.button === 1) {
+      e.preventDefault();
+      this.performCombatAction(true); // Middle-click = Heavy Kick!
+      return;
+    }
+    if (e.button === 0) {
+      this.leftMouseDown = true;
+      this.isDragging = true;
+      if (!this.activeVehicle) {
+        this.performCombatAction(false); // Left-click = Shoot / Punch combo!
+        if (document.pointerLockElement !== this.renderer.domElement && this.renderer.domElement.requestPointerLock) {
+          try {
+            this.renderer.domElement.requestPointerLock();
+          } catch {
+            /* graceful drag fallback */
+          }
+        }
+      }
+    }
   };
 
-  private handlePointerUp = (): void => {
-    this.isDragging = false;
+  private handlePointerUp = (e: PointerEvent): void => {
+    if (e.button === 2) this.isAiming = false;
+    if (e.button === 0) this.leftMouseDown = false;
+    this.isDragging = this.isAiming || this.leftMouseDown;
   };
 
   private handlePointerMove = (e: PointerEvent): void => {
-    if (!this.isDragging || this.paused) return;
-    this.camYaw -= e.movementX * 0.0055;
-    this.camPitch = Math.max(0.05, Math.min(1.15, this.camPitch + e.movementY * 0.0045));
+    if (this.paused) return;
+    const locked = document.pointerLockElement === this.renderer.domElement;
+    if (!locked && !this.isDragging) return;
+    const sens = this.isAiming ? 0.0028 : 0.0046;
+    this.camYaw -= e.movementX * sens;
+    this.camPitch = Math.max(-0.32, Math.min(1.12, this.camPitch + e.movementY * sens * 0.85));
+  };
+
+  private handleWheel = (e: WheelEvent): void => {
+    if (this.paused || this.activeVehicle) return;
+    const idx = WEAPON_SPECS.findIndex((w) => w.id === this.playerChar.weaponId);
+    const nextIdx = (idx + (e.deltaY > 0 ? 1 : -1) + WEAPON_SPECS.length) % WEAPON_SPECS.length;
+    const spec = WEAPON_SPECS[nextIdx];
+    this.playerChar.setWeapon(spec.id);
+    this.showToast(`[${spec.slot}] ${spec.name}`);
+  };
+
+  private handleContextMenu = (e: MouseEvent): void => {
+    e.preventDefault();
   };
 
   private bindEvents(): void {
+    this.crosshairEl = document.getElementById('crosshair');
     window.addEventListener('keydown', this.handleKeyDown, { capture: true });
     window.addEventListener('keyup', this.handleKeyUp, { capture: true });
     window.addEventListener('resize', this.handleResize);
     window.addEventListener('blur', this.clearKeys);
     document.addEventListener('visibilitychange', this.clearKeys);
     this.renderer.domElement.addEventListener('pointerdown', this.handlePointerDown);
+    this.renderer.domElement.addEventListener('contextmenu', this.handleContextMenu);
+    this.renderer.domElement.addEventListener('wheel', this.handleWheel, { passive: true });
     window.addEventListener('pointerup', this.handlePointerUp);
     window.addEventListener('pointermove', this.handlePointerMove);
   }
@@ -599,16 +649,22 @@ export class ApexGame {
     this.audio.playGunshot(spec.soundKind as 'pistol' | 'smg' | 'rifle' | 'shotgun' | 'sniper' | 'rpg', 1.0);
     this.cameraShake = Math.max(this.cameraShake, spec.recoil * 0.65);
 
-    const aimYaw = this.isDragging ? this.camYaw : heading;
+    const aimYaw = this.activeVehicle ? heading : this.camYaw;
+    if (!this.activeVehicle) {
+      // Snap player cleanly to face crosshair aim direction when firing!
+      this.playerChar.heading = this.camYaw;
+    }
     const fx = Math.sin(aimYaw);
     const fz = Math.cos(aimYaw);
     this.tmpMuzzlePos.set(
-      originPos.x + fx * (this.activeVehicle ? 1.1 : 0.95) + Math.cos(aimYaw) * 0.3,
-      originPos.y + (this.activeVehicle ? 1.15 : spec.id === 'rpg' ? 1.48 : 1.24),
-      originPos.z + fz * (this.activeVehicle ? 1.1 : 0.95) - Math.sin(aimYaw) * 0.3
+      originPos.x + fx * (this.activeVehicle ? 1.1 : 0.75) + Math.cos(aimYaw) * 0.28,
+      originPos.y + (this.activeVehicle ? 1.15 : spec.id === 'rpg' ? 1.48 : 1.28),
+      originPos.z + fz * (this.activeVehicle ? 1.1 : 0.75) - Math.sin(aimYaw) * 0.28
     );
-    this.tmpAimDir.set(fx, -0.02, fz).normalize();
+    // Fire accurately along exact camera crosshair direction (horizontal yaw + vertical pitch!)
+    this.camera.getWorldDirection(this.tmpAimDir).normalize();
     this.vfx.emitMuzzleFlash(this.tmpMuzzlePos, this.tmpAimDir, spec.isExplosive ? 1.8 : 1.0);
+    this.crosshairFlashTimer = 0.1;
 
     let totalHits = 0;
     let anyExploded = false;
@@ -872,9 +928,18 @@ export class ApexGame {
       }
       if (this.serviceCooldown > 0) this.serviceCooldown -= dt;
       if (this.fireCooldown > 0) this.fireCooldown -= dt;
-      if (this.keys.has('KeyJ') && this.fireCooldown <= 0 && !this.activeVehicle) {
+      if (this.crosshairFlashTimer > 0) this.crosshairFlashTimer -= dt;
+      if ((this.keys.has('KeyJ') || this.leftMouseDown) && this.fireCooldown <= 0 && !this.activeVehicle) {
         const wSpec = getWeaponSpec(this.playerChar.weaponId);
-        if (wSpec.id === 'smg' || wSpec.id === 'rifle') this.performCombatAction(false);
+        if (wSpec.id === 'smg' || wSpec.id === 'rifle' || wSpec.id === 'fists') {
+          this.performCombatAction(false);
+        }
+      }
+      if (this.crosshairEl) {
+        const showReticle = !this.paused && (!this.activeVehicle || this.isAiming);
+        this.crosshairEl.classList.toggle('hidden', !showReticle);
+        this.crosshairEl.classList.toggle('ads', this.isAiming);
+        this.crosshairEl.classList.toggle('hit', this.crosshairFlashTimer > 0);
       }
 
       const fwd =
@@ -1338,31 +1403,41 @@ export class ApexGame {
     }
 
     const longG = this.lastTelemetry?.longitudinalG ?? 0;
-    const distBase = !inCar ? 4.8 : mode === 'Cinematic' ? 9.8 : 7.2;
+    const adsOnFoot = !inCar && this.isAiming;
+    if (adsOnFoot) {
+      // Smoothly turn player toward mouse crosshair while aiming down sights
+      this.playerChar.heading = this.camYaw;
+    }
+    const distBase = !inCar ? (adsOnFoot ? 2.65 : 4.8) : mode === 'Cinematic' ? 9.8 : 7.2;
     // Weighty camera anticipation: pulls back subtly under acceleration/nitro, dips on hard braking
     const dist = distBase + (inCar && mode === 'Chase' ? Math.max(-0.55, Math.min(1.05, longG * 0.48)) + (this.activeVehicle?.isBoosting ? 0.65 : 0) : 0);
-    const height = !inCar ? 2.1 : mode === 'Cinematic' ? 3.2 : 2.15;
+    const height = !inCar ? (adsOnFoot ? 1.72 : 2.1) : mode === 'Cinematic' ? 3.2 : 2.15;
+    const shoulderOffset = adsOnFoot ? 0.65 : 0;
 
     this.tmpDesiredCam.set(
-      targetPos.x - Math.sin(this.camYaw) * Math.cos(this.camPitch * 0.4) * dist,
+      targetPos.x - Math.sin(this.camYaw) * Math.cos(this.camPitch * 0.4) * dist + Math.cos(this.camYaw) * shoulderOffset,
       targetPos.y + height + Math.sin(this.camPitch) * dist * 0.35,
-      targetPos.z - Math.cos(this.camYaw) * Math.cos(this.camPitch * 0.4) * dist
+      targetPos.z - Math.cos(this.camYaw) * Math.cos(this.camPitch * 0.4) * dist - Math.sin(this.camYaw) * shoulderOffset
     );
     const minGroundY = getDriveHeight(this.tmpDesiredCam.x, this.tmpDesiredCam.z) + 1.2;
     if (this.tmpDesiredCam.y < minGroundY) this.tmpDesiredCam.y = minGroundY;
 
-    this.camera.position.lerp(this.tmpDesiredCam, 1 - Math.exp(-dt * 9.5));
+    this.camera.position.lerp(this.tmpDesiredCam, 1 - Math.exp(-dt * (adsOnFoot ? 14 : 9.5)));
     if (this.cameraShake > 0.008) {
       this.camera.position.x += (Math.random() - 0.5) * this.cameraShake * 0.65;
       this.camera.position.y += (Math.random() - 0.5) * this.cameraShake * 0.45;
       this.cameraShake = Math.max(0, this.cameraShake - dt * 2.8);
     }
-    this.tmpLookTarget.set(targetPos.x, targetPos.y + (inCar ? 1.32 : 1.45), targetPos.z);
+    this.tmpLookTarget.set(
+      targetPos.x + Math.cos(this.camYaw) * shoulderOffset + Math.sin(this.camYaw) * (adsOnFoot ? 12 : 0),
+      targetPos.y + (inCar ? 1.32 : adsOnFoot ? 1.48 - Math.sin(this.camPitch) * 4.5 : 1.45),
+      targetPos.z - Math.sin(this.camYaw) * shoulderOffset + Math.cos(this.camYaw) * (adsOnFoot ? 12 : 0)
+    );
     this.camLookPos.lerp(this.tmpLookTarget, 1 - Math.exp(-dt * 14));
     this.camera.lookAt(this.camLookPos);
 
     const spd = this.activeVehicle ? Math.abs(this.activeVehicle.speed) : 0;
-    const targetFov = 58 + Math.min(18, spd * 0.22) + (this.activeVehicle?.isBoosting ? 6.5 : 0);
+    const targetFov = adsOnFoot ? 44 : 58 + Math.min(18, spd * 0.22) + (this.activeVehicle?.isBoosting ? 6.5 : 0);
     const nextFov = this.camera.fov + (targetFov - this.camera.fov) * (1 - Math.exp(-dt * 6));
     if (Math.abs(nextFov - this.camera.fov) > 0.05) {
       this.camera.fov = nextFov;
@@ -1459,6 +1534,8 @@ export class ApexGame {
     window.removeEventListener('blur', this.clearKeys);
     document.removeEventListener('visibilitychange', this.clearKeys);
     this.renderer.domElement.removeEventListener('pointerdown', this.handlePointerDown);
+    this.renderer.domElement.removeEventListener('contextmenu', this.handleContextMenu);
+    this.renderer.domElement.removeEventListener('wheel', this.handleWheel);
     window.removeEventListener('pointerup', this.handlePointerUp);
     window.removeEventListener('pointermove', this.handlePointerMove);
     this.vfx?.dispose();

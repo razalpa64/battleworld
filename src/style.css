@@ -41,6 +41,68 @@ body,
   display: none !important;
 }
 
+.crosshair {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  width: 24px;
+  height: 24px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 45;
+  transition: transform 0.1s ease, opacity 0.12s ease;
+}
+
+.crosshair::before,
+.crosshair::after {
+  content: '';
+  position: absolute;
+  background: rgba(255, 255, 255, 0.9);
+  box-shadow: 0 0 6px rgba(0, 0, 0, 0.85);
+}
+
+.crosshair::before {
+  left: 50%;
+  top: 0;
+  width: 2px;
+  height: 100%;
+  transform: translateX(-50%);
+}
+
+.crosshair::after {
+  top: 50%;
+  left: 0;
+  height: 2px;
+  width: 100%;
+  transform: translateY(-50%);
+}
+
+.crosshair span {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--accent);
+  transform: translate(-50%, -50%);
+}
+
+.crosshair.ads {
+  transform: translate(-50%, -50%) scale(0.72);
+}
+
+.crosshair.ads::before,
+.crosshair.ads::after {
+  background: var(--accent);
+}
+
+.crosshair.hit::before,
+.crosshair.hit::after,
+.crosshair.hit span {
+  background: #ff5722;
+}
+
 .hud-glass {
   background: var(--bg-glass);
   backdrop-filter: blur(14px);
