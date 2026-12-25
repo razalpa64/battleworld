@@ -200,7 +200,8 @@ export function createAISystem(
       cloned.traverse((o) => {
         if ((o as THREE.Mesh).isMesh) {
           const m = o as THREE.Mesh;
-          m.castShadow = true;
+          // Disable shadow-map skinning on bulk AI pedestrians (huge CPU/GPU win!)
+          m.castShadow = false;
           m.receiveShadow = true;
           // Clone material so every NPC has a unique outfit color (zero clone-army look!)
           const applyTint = (mat: THREE.Material) => {
@@ -634,9 +635,11 @@ export function createAISystem(
       searchBeam.visible = nightFactor > 0.2 || wantedLevel > 0;
 
       // C. Skeletal Sidewalk Pedestrians (Alert, Knockdown Physics & Recovery!)
-      for (const p of pedestrians) {
+      const pedTickFrame = Math.floor(time * 60);
+      for (let pi = 0; pi < pedestrians.length; pi++) {
+        const p = pedestrians[pi];
         const distToPlayer = Math.hypot(playerPos.x - p.group.position.x, playerPos.z - p.group.position.z);
-        p.group.visible = distToPlayer < 130;
+        p.group.visible = distToPlayer < 80;
 
         // If currently injured / knocked down on the ground
         if (p.downTimer > 0) {
@@ -672,7 +675,12 @@ export function createAISystem(
           continue;
         }
 
-        if (p.mixer && p.group.visible) p.mixer.update(dt);
+        if (p.mixer && p.group.visible) {
+          // Update bone matrices every frame close up, every 2nd frame past 35m
+          if (distToPlayer < 35 || (pedTickFrame + pi) % 2 === 0) {
+            p.mixer.update(distToPlayer < 35 ? dt : dt * 2);
+          }
+        }
 
         if (playerVehicle && distToPlayer < 2.55 && playerSpeed > 3.5) {
           playerHitPedestrian = true;

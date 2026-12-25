@@ -1856,9 +1856,6 @@ export function buildWorld(
     normalMap: assets.pbr.bark.normalMap,
     roughnessMap: assets.pbr.bark.roughnessMap,
     aoMap: assets.pbr.bark.aoMap,
-    displacementMap: assets.pbr.bark.displacementMap,
-    displacementScale: 0.04,
-    displacementBias: -0.02,
     roughness: 0.92,
   });
 
@@ -1937,13 +1934,15 @@ export function buildWorld(
         const mat = orig.clone();
         const isLeaf = /foliage|leaf|leaves/i.test(m.name + ' ' + (mat.name || ''));
         if (isLeaf) {
-          // Balanced alphaTest keeps lush full canopies without bright floating leaf specks!
-          mat.alphaTest = 0.24;
+          // Balanced alphaTest + proper mipmaps stop distant shimmering noise & speed up GPU texture cache!
+          mat.alphaTest = 0.22;
           mat.transparent = false;
           mat.depthWrite = true;
           mat.side = THREE.DoubleSide;
-          if (mat.map) mat.map.generateMipmaps = false;
-          if (mat.map) mat.map.minFilter = THREE.LinearFilter;
+          if (mat.map) {
+            mat.map.generateMipmaps = true;
+            mat.map.minFilter = THREE.LinearMipmapLinearFilter;
+          }
           if (tintHex) mat.color.setHex(tintHex);
           else mat.color.multiplyScalar(0.92); // natural deep forest greens!
           blenderTreeMaterials.push(mat);
@@ -1956,8 +1955,8 @@ export function buildWorld(
     const instMatrix = new THREE.Matrix4();
     for (const part of meshes) {
       const inst = new THREE.InstancedMesh(part.geo, part.mat, spots.length);
-      const isLeaf = /foliage|leaf|leaves/i.test(part.mat.name || '');
-      inst.castShadow = !isLeaf;
+      // Bulk 1,230-tree forest skips dynamic shadow map pass for huge FPS gain across laptops!
+      inst.castShadow = false;
       inst.receiveShadow = true;
       spots.forEach((t, idx) => {
         dummy.position.set(t.x, t.y - 0.12, t.z);

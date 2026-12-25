@@ -569,7 +569,7 @@ function groupAndWrapWheels(
   };
 }
 
-function buildNormalizedGLB(spec: VehicleSpec, shared: SharedShaderUniforms): GLBMountResult | null {
+function buildNormalizedGLB(spec: VehicleSpec, shared: SharedShaderUniforms, isHero = true): GLBMountResult | null {
   if (!sharedAssetsRef) return null;
   const raw = sharedAssetsRef.vehicles[spec.glbKey];
   if (!raw) return null;
@@ -629,8 +629,10 @@ function buildNormalizedGLB(spec: VehicleSpec, shared: SharedShaderUniforms): GL
   clone.traverse((obj) => {
     if ((obj as THREE.Mesh).isMesh) {
       const m = obj as THREE.Mesh;
-      m.castShadow = true;
-      m.receiveShadow = true;
+      // Only hero/player vehicles cast dynamic shadows (traffic uses soft contact ovals = huge FPS boost!)
+      const isTinyPart = /interior|seat|dash|dial|mirror|trim|caliper|badge|logo|emblem|screw|handle|grille|speaker/i.test(obj.name || '');
+      m.castShadow = isHero && !isTinyPart;
+      m.receiveShadow = isHero;
       const mats = Array.isArray(m.material) ? m.material : [m.material];
       const newMats = mats.map((mat) => {
         if (!mat) return mat;
@@ -650,16 +652,19 @@ function buildNormalizedGLB(spec: VehicleSpec, shared: SharedShaderUniforms): GL
         if (isPaint) {
           const cloned = (mat as THREE.MeshStandardMaterial).clone();
           if (cloned.color) cloned.color.setHex(spec.color);
-          if ('metalness' in cloned) cloned.metalness = Math.max(0.55, cloned.metalness ?? 0.65);
-          if ('roughness' in cloned) cloned.roughness = Math.min(0.22, cloned.roughness ?? 0.16);
-          if ((cloned as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial) {
-            const phys = cloned as THREE.MeshPhysicalMaterial;
-            phys.clearcoat = 1.0;
-            phys.clearcoatRoughness = 0.06;
-            enhanceVehicleFresnelMaterial(phys, shared, 0.58);
-          } else {
-            // Apply Fresnel rim light sheen onto standard GLB paint materials too!
-            enhanceVehicleFresnelMaterial(cloned as unknown as THREE.MeshPhysicalMaterial, shared, 0.52);
+          if ('metalness' in cloned) cloned.metalness = Math.max(isHero ? 0.55 : 0.45, cloned.metalness ?? 0.65);
+          if ('roughness' in cloned) cloned.roughness = Math.min(isHero ? 0.22 : 0.28, cloned.roughness ?? 0.16);
+          if (isHero) {
+            if ((cloned as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial) {
+              const phys = cloned as THREE.MeshPhysicalMaterial;
+              phys.clearcoat = 1.0;
+              phys.clearcoatRoughness = 0.06;
+              enhanceVehicleFresnelMaterial(phys, shared, 0.58);
+            } else {
+              enhanceVehicleFresnelMaterial(cloned as unknown as THREE.MeshPhysicalMaterial, shared, 0.52);
+            }
+          } else if ((cloned as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial) {
+            (cloned as THREE.MeshPhysicalMaterial).clearcoat = 0.0;
           }
           paintMats.push(cloned);
           return cloned;
@@ -932,7 +937,7 @@ export function createVehicleMesh(
     emissiveIntensity: 0.1,
   });
 
-  const glbMounted = buildNormalizedGLB(spec, shared);
+  const glbMounted = buildNormalizedGLB(spec, shared, isPlayerOrHero);
   const paintMaterials: THREE.MeshStandardMaterial[] = [paintMat];
   let wheelRigs: WheelRig[] = [];
   let glbSteeringWheel: THREE.Object3D | undefined;

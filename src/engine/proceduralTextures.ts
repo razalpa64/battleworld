@@ -79,7 +79,7 @@ function configureTex(tex: THREE.DataTexture): THREE.DataTexture {
   tex.wrapT = THREE.RepeatWrapping;
   tex.magFilter = THREE.LinearFilter;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
-  tex.anisotropy = 16;
+  tex.anisotropy = 4;
   tex.generateMipmaps = true;
   tex.needsUpdate = true;
   return tex;
