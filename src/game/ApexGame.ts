@@ -563,7 +563,7 @@ export class ApexGame {
       60,
       w / Math.max(1, h),
       0.3,
-      Math.max(450, this.activeGraphicsConfig.viewDistance + 120)
+      Math.max(1200, this.activeGraphicsConfig.viewDistance + 120)
     );
 
     this.hemiLight = new THREE.HemisphereLight(0xa8d4ff, 0x3b4a3f, 1.1);
@@ -845,7 +845,7 @@ export class ApexGame {
 
     // Dynamic camera far-plane clipping based on viewDistance so distant geometry is cleanly frustum-culled!
     if (this.camera) {
-      const desiredFar = Math.max(360, Math.min(1800, cfg.viewDistance + 140));
+      const desiredFar = Math.max(1200, Math.min(1800, cfg.viewDistance + 140));
       if (Math.abs(this.camera.far - desiredFar) > 16) {
         this.camera.far = desiredFar;
         this.camera.updateProjectionMatrix();
