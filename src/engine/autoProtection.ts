@@ -156,7 +156,10 @@ export class AutoPerformanceProtector {
 
     const severeSpike = frameMs > 65 || p95FrameMs > 58;
     const sustainedSlow = frameMs > 38 && p95FrameMs > 40;
-    const comfortablyFast = frameMs < 18.5 && p95FrameMs < 22.0;
+    // "Stable" must be judged against the game's 30fps TARGET, not a 60fps bar: the old
+    // fixed 18.5ms criterion meant a 30fps-class laptop could escalate tiers but could
+    // NEVER recover one (goodStreakSec never accumulated) — protections became permanent.
+    const comfortablyFast = frameMs < 34 && p95FrameMs < 36.5;
 
     if (severeSpike || sustainedSlow) {
       this.badStreakSec += dtSec * (severeSpike ? 2.2 : 1.0);

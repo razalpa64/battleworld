@@ -69,10 +69,17 @@ export class DynamicResolutionController {
       downgradeThresholdMs: 38.0,
       upgradeThresholdMs: 19.5,
       downgradeCooldownSec: 1.8,
-      upgradeCooldownSec: 5.0,
+      upgradeCooldownSec: 4.0,
       dprCap: 1.0,
       ...initialCfg,
     };
+    // Recovery must be reachable at the game's TARGET frame rate, not only at 51+ fps:
+    // the old fixed 19.5ms upgrade threshold meant a 30fps-class laptop could scale DOWN
+    // but never back UP, so any downgrade became permanent. Anchor the upgrade threshold
+    // just above the target unless a caller overrides it explicitly.
+    if (initialCfg?.upgradeThresholdMs === undefined) {
+      this.cfg.upgradeThresholdMs = this.cfg.targetFrameMs * 1.04;
+    }
     const startScale = parseResolutionScaleOption(this.cfg.option, this.cfg.maxScale);
     this.state = {
       currentScale: this.clampScale(startScale),
@@ -130,14 +137,18 @@ export class DynamicResolutionController {
     if (!Number.isFinite(rawFrameMs) || rawFrameMs <= 0) {
       return false;
     }
-    // Genuine tab switches are filtered elsewhere (isHidden/contextLost). In-game freezes
-    // (>250ms, e.g. main-thread stalls) must DOWNGRADE resolution — previously they were
-    // ignored here, so DRS never reacted to the worst hitches!
-    rawFrameMs = Math.min(rawFrameMs, 500);
-
-    // Exponential moving average over ~28 frames
-    const alpha = rawFrameMs > this.emaFrameMs ? 0.12 : 0.06;
-    this.emaFrameMs = this.emaFrameMs + alpha * (rawFrameMs - this.emaFrameMs);
+    // Freeze frames (>250ms, e.g. main-thread stalls / chunk-streaming hitches) must count
+    // as pressure — but they must NOT be fed into the rolling average: one clamped 500ms
+    // spike used to shove the EMA over the downgrade threshold for ~30 frames, so a few
+    // isolated hitches ratcheted the resolution down to the floor ("resolution dropping
+    // suddenly"). Instead a freeze credits proportional slow-frame pressure directly and
+    // leaves the EMA (which reflects real steady-state pacing) untouched.
+    const isFreeze = rawFrameMs > 250;
+    if (!isFreeze) {
+      // Exponential moving average over ~28 frames
+      const alpha = rawFrameMs > this.emaFrameMs ? 0.12 : 0.06;
+      this.emaFrameMs = this.emaFrameMs + alpha * (rawFrameMs - this.emaFrameMs);
+    }
 
     if (this.cfg.option !== 'auto' || !isPlaying) {
       return false;
@@ -145,11 +156,15 @@ export class DynamicResolutionController {
 
     const prev = this.state.currentScale;
     const overBudget =
+      isFreeze ||
       this.emaFrameMs > this.cfg.downgradeThresholdMs ||
       rawFrameMs > this.cfg.downgradeThresholdMs * 1.85;
 
     if (overBudget) {
-      this.state.consecutiveSlowFrames++;
+      // A freeze equals many dropped frames at once; credit it as ~5 slow frames so freeze
+      // STORMS (the page-isn't-responding case) downgrade promptly while isolated hitches
+      // decay away in the dead-band without ever stepping down.
+      this.state.consecutiveSlowFrames += isFreeze ? 5 : 1;
       this.state.consecutiveFastFrames = 0;
     } else if (this.emaFrameMs < this.cfg.upgradeThresholdMs && rawFrameMs < this.cfg.upgradeThresholdMs * 1.15) {
       this.state.consecutiveFastFrames++;
@@ -178,8 +193,9 @@ export class DynamicResolutionController {
     }
 
     // Gradual step UP only when sustained comfortably under budget for a long cooldown
+    // (90 frames = 3s at the 30fps target — reachable on the hardware DRS exists to help)
     if (
-      this.state.consecutiveFastFrames >= 150 &&
+      this.state.consecutiveFastFrames >= 90 &&
       elapsed >= this.cfg.upgradeCooldownSec &&
       this.state.currentScale < this.cfg.maxScale - 0.01
     ) {
