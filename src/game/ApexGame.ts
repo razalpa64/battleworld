@@ -10,6 +10,7 @@ import {
   SSAOEffect,
   ToneMappingEffect,
   ToneMappingMode,
+  VignetteEffect,
 } from 'postprocessing';
 import { AISystem, createAISystem } from '../engine/aiSystems';
 import { ensureVehicleGLB, loadCustomGLBFile, LoadedAssets, preloadAllAssets } from '../engine/assetLoader';
@@ -159,6 +160,13 @@ export class ApexGame {
   private readonly tmpLookTarget = new THREE.Vector3();
   private readonly tmpEyeLocal = new THREE.Vector3();
   private readonly tmpLookLocal = new THREE.Vector3();
+  private readonly tmpVfxPos = new THREE.Vector3();
+  private readonly tmpVfxDir = new THREE.Vector3();
+  private readonly tmpZeroVel = new THREE.Vector3();
+  private vignetteEffect: VignetteEffect | null = null;
+  private dprCap = 1.25;
+  private dynamicDpr = 1.25;
+  private fpsGovTimer = 0;
   private animFrameId = 0;
   private ready = false;
   private onHudUpdate: (hud: HudState) => void;
@@ -179,10 +187,10 @@ export class ApexGame {
     this.renderer = new THREE.WebGLRenderer({
       antialias: false,
       powerPreference: 'high-performance',
-      preserveDrawingBuffer: true,
+      preserveDrawingBuffer: false,
     });
     this.renderer.setSize(container.clientWidth, container.clientHeight);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.25));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.NoToneMapping;
@@ -205,8 +213,8 @@ export class ApexGame {
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(1024, 1024);
     this.sunLight.shadow.camera.near = 10;
-    this.sunLight.shadow.camera.far = 280;
-    const d = 80;
+    this.sunLight.shadow.camera.far = 220;
+    const d = 62;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
@@ -233,6 +241,7 @@ export class ApexGame {
         intensity: 0.36,
       });
       this.smaaEffect = new SMAAEffect();
+      this.vignetteEffect = new VignetteEffect({ offset: 0.28, darkness: 0.32 });
       this.toneMappingEffect = new ToneMappingEffect({ mode: ToneMappingMode.ACES_FILMIC });
     }
 
@@ -278,6 +287,7 @@ export class ApexGame {
         ...(this.godRaysEffect ? [this.godRaysEffect] : []),
         this.bloomEffect!,
         this.smaaEffect!,
+        this.vignetteEffect!,
         this.toneMappingEffect!,
       ];
       this.mainEffectPass = new EffectPass(this.camera, ...effects);
@@ -286,6 +296,7 @@ export class ApexGame {
         this.camera,
         this.bloomEffect!,
         this.smaaEffect!,
+        this.vignetteEffect!,
         this.toneMappingEffect!
       );
     }
@@ -328,6 +339,12 @@ export class ApexGame {
     const glRenderer = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '') : '';
     this.isSwiftShader = /swiftshader/i.test(glRenderer);
     this.setGraphicsPreset(this.isSwiftShader ? 'low' : 'medium');
+    // Pre-compile all WebGL2 shaders once during load so the first drive has zero micro-stutters!
+    try {
+      this.renderer.compile(this.scene, this.camera);
+    } catch {
+      /* ignore */
+    }
     this.showToast('WASD Drive · Space Drift · C Cam · Esc Menu');
 
     this.bindEvents();
@@ -344,7 +361,9 @@ export class ApexGame {
   public setGraphicsPreset(preset: GraphicsPreset): void {
     this.graphicsPreset = preset;
     if (preset === 'low') {
-      this.renderer.setPixelRatio(this.isSwiftShader ? 0.78 : 1.0);
+      this.dprCap = this.isSwiftShader ? 0.78 : 1.0;
+      this.dynamicDpr = this.dprCap;
+      this.renderer.setPixelRatio(this.dynamicDpr);
       this.renderer.shadowMap.enabled = false;
       this.sunLight.castShadow = false;
       this.weather?.setParticleScale(0.5);
@@ -352,7 +371,9 @@ export class ApexGame {
       this.vfx?.setQualityScale(0.5);
       this.trafficDensity = 10;
     } else if (preset === 'medium') {
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.25));
+      this.dprCap = Math.min(window.devicePixelRatio, 1.25);
+      this.dynamicDpr = this.dprCap;
+      this.renderer.setPixelRatio(this.dynamicDpr);
       this.renderer.shadowMap.enabled = true;
       this.sunLight.castShadow = true;
       this.sunLight.shadow.mapSize.set(1024, 1024);
@@ -363,7 +384,9 @@ export class ApexGame {
       this.vfx?.setQualityScale(0.75);
       this.trafficDensity = 16;
     } else {
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+      this.dprCap = Math.min(window.devicePixelRatio, 1.5);
+      this.dynamicDpr = this.dprCap;
+      this.renderer.setPixelRatio(this.dynamicDpr);
       this.renderer.shadowMap.enabled = true;
       this.sunLight.castShadow = true;
       this.sunLight.shadow.mapSize.set(2048, 2048);
@@ -691,9 +714,9 @@ export class ApexGame {
     for (const side of [-trackH, trackH]) {
       const rx = v.pos.x - Math.sin(v.heading) * wbH + Math.cos(v.heading) * side;
       const rz = v.pos.z - Math.cos(v.heading) * wbH - Math.sin(v.heading) * side;
-      const wheelPos = new THREE.Vector3(rx, groundY + 0.14, rz);
-      this.vfx.emitTireSmoke(wheelPos, v.vel, 0.95);
-      this.vfx.addSkidMark(wheelPos, v.heading, 0.34, 0.65);
+      this.tmpVfxPos.set(rx, groundY + 0.14, rz);
+      this.vfx.emitTireSmoke(this.tmpVfxPos, v.vel, 0.95);
+      this.vfx.addSkidMark(this.tmpVfxPos, v.heading, 0.34, 0.65);
     }
   }
 
@@ -769,15 +792,12 @@ export class ApexGame {
           if (tel.lastImpactForce > 0.25) {
             this.audio.playCrash(tel.lastImpactForce);
             this.cameraShake = Math.max(this.cameraShake, tel.lastImpactForce * 0.55);
-            this.vfx.emitSparks(
-              new THREE.Vector3(
-                this.activeVehicle.pos.x + Math.sin(this.activeVehicle.heading) * 1.9,
-                this.activeVehicle.pos.y + 0.5,
-                this.activeVehicle.pos.z + Math.cos(this.activeVehicle.heading) * 1.9
-              ),
-              undefined,
-              Math.round(6 + tel.lastImpactForce * 14)
+            this.tmpVfxPos.set(
+              this.activeVehicle.pos.x + Math.sin(this.activeVehicle.heading) * 1.9,
+              this.activeVehicle.pos.y + 0.5,
+              this.activeVehicle.pos.z + Math.cos(this.activeVehicle.heading) * 1.9
             );
+            this.vfx.emitSparks(this.tmpVfxPos, undefined, Math.round(6 + tel.lastImpactForce * 14));
           }
 
           // Progressive engine hood smoke when damaged!
@@ -787,13 +807,13 @@ export class ApexGame {
             if (this.damageSmokeTimer >= interval) {
               this.damageSmokeTimer = 0;
               const v = this.activeVehicle;
-              const hoodPos = new THREE.Vector3(
+              this.tmpVfxPos.set(
                 v.pos.x + Math.sin(v.heading) * 1.55,
                 v.pos.y + 0.92,
                 v.pos.z + Math.cos(v.heading) * 1.55
               );
               const shade = tel.damage > 70 ? 0.2 : 0.58;
-              this.vfx.emitTireSmoke(hoodPos, v.vel, shade);
+              this.vfx.emitTireSmoke(this.tmpVfxPos, v.vel, shade);
             }
           }
 
@@ -811,7 +831,8 @@ export class ApexGame {
             for (const side of [-tH, tH]) {
               const rx = v.pos.x - Math.sin(v.heading) * wbH + Math.cos(v.heading) * side;
               const rz = v.pos.z - Math.cos(v.heading) * wbH - Math.sin(v.heading) * side;
-              this.vfx.emitTireSmoke(new THREE.Vector3(rx, v.pos.y + 0.14, rz), v.vel, dustTone);
+              this.tmpVfxPos.set(rx, v.pos.y + 0.14, rz);
+              this.vfx.emitTireSmoke(this.tmpVfxPos, v.vel, dustTone);
             }
           } else if (tel.speedKmh > 35 && this.weather.wetness > 0.28) {
             const v = this.activeVehicle;
@@ -820,21 +841,22 @@ export class ApexGame {
             for (const side of [-tH, tH]) {
               const rx = v.pos.x - Math.sin(v.heading) * wbH + Math.cos(v.heading) * side;
               const rz = v.pos.z - Math.cos(v.heading) * wbH - Math.sin(v.heading) * side;
-              this.vfx.emitWaterSpray(new THREE.Vector3(rx, getDriveHeight(rx, rz) + 0.16, rz), v.vel, this.weather.wetness);
+              this.tmpVfxPos.set(rx, getDriveHeight(rx, rz) + 0.16, rz);
+              this.vfx.emitWaterSpray(this.tmpVfxPos, v.vel, this.weather.wetness);
             }
           }
 
           // Only pop exhaust backfire on aggressive HIGH-SPEED NITRO upshifts (no random sparks!)
           if (tel.isBoosting && tel.gear > this.prevGearForVfx && tel.gear >= 2 && tel.speedKmh > 120) {
             const v = this.activeVehicle;
-            const backDir = new THREE.Vector3(-Math.sin(v.heading), 0.04, -Math.cos(v.heading));
+            this.tmpVfxDir.set(-Math.sin(v.heading), 0.04, -Math.cos(v.heading));
             const exhaustDist = v.spec.glbKey === 'ferrari' ? 2.28 : 2.38;
-            const exhaustPos = new THREE.Vector3(
-              v.pos.x + backDir.x * exhaustDist,
+            this.tmpVfxPos.set(
+              v.pos.x + this.tmpVfxDir.x * exhaustDist,
               v.pos.y + 0.34,
-              v.pos.z + backDir.z * exhaustDist
+              v.pos.z + this.tmpVfxDir.z * exhaustDist
             );
-            this.vfx.emitBackfire(exhaustPos, backDir);
+            this.vfx.emitBackfire(this.tmpVfxPos, this.tmpVfxDir);
           }
           this.prevGearForVfx = tel.gear;
         }
@@ -861,7 +883,7 @@ export class ApexGame {
       }
 
       const playerPos = this.getPlayerWorldPos();
-      const playerVel = this.activeVehicle ? this.activeVehicle.vel : new THREE.Vector3();
+      const playerVel = this.activeVehicle ? this.activeVehicle.vel : this.tmpZeroVel;
 
       // Check Gas Station Refuel & Repair Pad
       if (this.activeVehicle && this.serviceCooldown <= 0) {
@@ -902,10 +924,9 @@ export class ApexGame {
         this.playerChar.mixer.update(dt * 0.45);
       }
 
-      // World animations & Traffic Signals
+      // World animations & Traffic Signals (single-pass analytic ocean needs zero hide/show!)
       this.world.updateTrafficSignals(this.elapsedTime);
-      this.world.waterReflector.visible =
-        this.graphicsPreset !== 'low' && (playerPos.x > 260 || this.camera.position.x > 280);
+      this.world.waterMesh.visible = true;
       this.world.lighthousePivot.rotation.y = this.elapsedTime * 0.65;
       for (const b of this.world.boats) {
         b.mesh.position.y = b.basePos.y + Math.sin(this.elapsedTime * 1.8 + b.phase) * 0.22;
@@ -1042,6 +1063,24 @@ export class ApexGame {
       this.currentFps = Math.round(this.fpsFrames / this.fpsClock);
       this.fpsFrames = 0;
       this.fpsClock = 0;
+
+      // Smooth automatic FPS governor keeps gameplay fluid across laptops & integrated GPUs
+      if (!this.isSwiftShader && !this.paused && this.graphicsPreset !== 'low') {
+        this.fpsGovTimer += 0.5;
+        if (this.fpsGovTimer >= 2.0) {
+          this.fpsGovTimer = 0;
+          const prevDpr = this.dynamicDpr;
+          if (this.currentFps < 38 && this.dynamicDpr > 0.85) {
+            this.dynamicDpr = Math.max(0.85, this.dynamicDpr - 0.1);
+          } else if (this.currentFps > 56 && this.dynamicDpr < this.dprCap) {
+            this.dynamicDpr = Math.min(this.dprCap, this.dynamicDpr + 0.05);
+          }
+          if (Math.abs(this.dynamicDpr - prevDpr) > 0.01) {
+            this.renderer.setPixelRatio(this.dynamicDpr);
+            this.handleResize();
+          }
+        }
+      }
     }
 
     // Throttle minimap canvas redraw to ~12 Hz to cut CPU overhead
@@ -1145,7 +1184,10 @@ export class ApexGame {
       this.camYaw += diff * Math.min(1, dt * 4.8);
     }
 
-    const dist = !inCar ? 4.8 : mode === 'Cinematic' ? 9.8 : 7.2;
+    const longG = this.lastTelemetry?.longitudinalG ?? 0;
+    const distBase = !inCar ? 4.8 : mode === 'Cinematic' ? 9.8 : 7.2;
+    // Weighty camera anticipation: pulls back subtly under acceleration/nitro, dips on hard braking
+    const dist = distBase + (inCar && mode === 'Chase' ? Math.max(-0.55, Math.min(1.05, longG * 0.48)) + (this.activeVehicle?.isBoosting ? 0.65 : 0) : 0);
     const height = !inCar ? 2.1 : mode === 'Cinematic' ? 3.2 : 2.15;
 
     this.tmpDesiredCam.set(
@@ -1167,9 +1209,12 @@ export class ApexGame {
     this.camera.lookAt(this.camLookPos);
 
     const spd = this.activeVehicle ? Math.abs(this.activeVehicle.speed) : 0;
-    const targetFov = 58 + Math.min(18, spd * 0.22) + (this.activeVehicle?.isBoosting ? 6 : 0);
-    this.camera.fov += (targetFov - this.camera.fov) * (1 - Math.exp(-dt * 6));
-    this.camera.updateProjectionMatrix();
+    const targetFov = 58 + Math.min(18, spd * 0.22) + (this.activeVehicle?.isBoosting ? 6.5 : 0);
+    const nextFov = this.camera.fov + (targetFov - this.camera.fov) * (1 - Math.exp(-dt * 6));
+    if (Math.abs(nextFov - this.camera.fov) > 0.05) {
+      this.camera.fov = nextFov;
+      this.camera.updateProjectionMatrix();
+    }
   }
 
   private drawMinimap(playerPos: THREE.Vector3): void {

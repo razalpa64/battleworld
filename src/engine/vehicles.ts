@@ -1220,6 +1220,7 @@ export function normalizeAndApplyCustomGLB(v: VehicleInstance, rawModel: THREE.G
   void center;
 }
 
+const _tmpFwd = new THREE.Vector3();
 const _tmpSurfNorm = new THREE.Vector3();
 const _tmpUp = new THREE.Vector3(0, 1, 0);
 const _tmpSlopeQuat = new THREE.Quaternion();
@@ -1236,8 +1237,8 @@ export function syncVehicleToRapier(
 ): void {
   v.vel.copy(chassisVel);
 
-  const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(chassisQuat);
-  v.heading = Math.atan2(fwd.x, fwd.z);
+  _tmpFwd.set(0, 0, 1).applyQuaternion(chassisQuat);
+  v.heading = Math.atan2(_tmpFwd.x, _tmpFwd.z);
   v.speed = tel.forwardSpeedMps;
   v.steerAngle = tel.wheelSteer[0];
   v.isDrifting = tel.isDrifting;
@@ -1280,11 +1281,15 @@ export function syncVehicleToRapier(
   _tmpTargetQuat.multiplyQuaternions(_tmpSlopeQuat, _tmpYawQuat);
   v.group.quaternion.slerp(_tmpTargetQuat, 0.25);
 
-  // Subtle, weighty driving pitch (squat/dive) & corner roll (body leans into turns)
-  const targetPitch = THREE.MathUtils.clamp(-tel.longitudinalG * 0.022, -0.04, 0.04);
-  const targetRoll = THREE.MathUtils.clamp(tel.lateralG * 0.028, -0.045, 0.045);
-  v.pitchTilt = THREE.MathUtils.lerp(v.pitchTilt, targetPitch, 0.12);
-  v.rollTilt = THREE.MathUtils.lerp(v.rollTilt, targetRoll, 0.12);
+  // Subtle, weighty driving pitch (squat/dive), corner roll & tactile off-road/high-speed micro-rumble
+  const rumble = (tel.surfaceRumble ?? 0) * Math.min(1, Math.abs(tel.forwardSpeedMps) / 14);
+  const microBump =
+    Math.sin(time * 29 + v.pos.x * 0.4) * 0.008 * rumble +
+    Math.sin(time * 17 + v.pos.z * 0.3) * 0.0022 * Math.min(1, Math.abs(tel.speedKmh) / 180);
+  const targetPitch = THREE.MathUtils.clamp(-tel.longitudinalG * 0.028 + microBump, -0.052, 0.052);
+  const targetRoll = THREE.MathUtils.clamp(tel.lateralG * 0.036 + microBump * 0.65, -0.058, 0.058);
+  v.pitchTilt = THREE.MathUtils.lerp(v.pitchTilt, targetPitch, 0.16);
+  v.rollTilt = THREE.MathUtils.lerp(v.rollTilt, targetRoll, 0.16);
   v.bodyGroup.rotation.x = v.pitchTilt;
   v.bodyGroup.rotation.z = v.rollTilt;
 

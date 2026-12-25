@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BuildingCollider, getDriveHeight, getTerrainHeight, queryRoadAt, WORLD_HALF } from './worldData';
+import { BuildingCollider, getDriveHeight, getRegionAt, getTerrainHeight, queryRoadAt, WATER_LEVEL, WORLD_HALF } from './worldData';
 
 export type TransmissionMode = 'automatic' | 'manual';
 
@@ -52,6 +52,7 @@ export interface VehicleTelemetry {
   wheelSteer: [number, number, number, number];
   wheelRotation: [number, number, number, number];
   wheelInContact: [boolean, boolean, boolean, boolean];
+  surfaceRumble?: number; // 0..1 off-road/sand micro-bumpiness
 }
 
 const GEAR_RATIOS = [3.4, 2.35, 1.72, 1.32, 1.04, 0.84];
@@ -115,6 +116,9 @@ export class PhysicsWorld {
   private steerSmoothed = 0;
   private smoothLongG = 0;
   private smoothLatG = 0;
+  private longGVel = 0;
+  private latGVel = 0;
+  private revCutTimer = 0;
   private shiftCooldown = 0;
   private impactCooldown = 0;
   private wheelSpinAngles: [number, number, number, number] = [0, 0, 0, 0];
@@ -177,6 +181,9 @@ export class PhysicsWorld {
     this.steerSmoothed = 0;
     this.smoothLongG = 0;
     this.smoothLatG = 0;
+    this.longGVel = 0;
+    this.latGVel = 0;
+    this.revCutTimer = 0;
     this.wheelSpinAngles = [0, 0, 0, 0];
     this.suspOffsets = [
       cfg.suspensionRest,
@@ -205,6 +212,9 @@ export class PhysicsWorld {
     this.lateralSpeed = 0;
     this.smoothLongG = 0;
     this.smoothLatG = 0;
+    this.longGVel = 0;
+    this.latGVel = 0;
+    this.revCutTimer = 0;
   }
 
   refuelAndRepair(): void {
@@ -232,7 +242,17 @@ export class PhysicsWorld {
     const prevFwd = this.forwardSpeed;
     const prevLat = this.lateralSpeed;
 
-    // 1. Nitro Boost
+    // 1. Surface Classification (Asphalt / Wet / Dirt-Grass / Beach Sand)
+    const rqNow = queryRoadAt(this.pos.x, this.pos.z);
+    const regionNow = getRegionAt(this.pos.x, this.pos.z);
+    const groundAlt = getTerrainHeight(this.pos.x, this.pos.z);
+    const isSand = !rqNow.onRoad && ((regionNow === 'coast' && groundAlt < WATER_LEVEL + 4.8) || regionNow === 'canyon');
+    const isOffRoad = !rqNow.onRoad && !isSand;
+    const surfaceGrip = rqNow.onRoad ? 1.0 - wetness * 0.28 : isSand ? 0.58 : 0.72;
+    const surfaceDrag = rqNow.onRoad ? 0.62 : isSand ? 1.38 : 0.96;
+    const surfaceRumble = rqNow.onRoad ? 0.0 : isSand ? 0.75 : 0.45;
+
+    // 2. Nitro Boost & Redline Pulse
     let isBoosting = false;
     if (input.boost && this.nitro > 1 && input.throttle > 0.1 && this.currentGear >= 1) {
       isBoosting = true;
@@ -241,11 +261,13 @@ export class PhysicsWorld {
       this.nitro = Math.min(100, this.nitro + h * 8.5);
     }
 
-    const effectiveMaxMps = maxForwardMps * (isBoosting ? 1.2 : 1.0);
+    const effectiveMaxMps = maxForwardMps * (isBoosting ? 1.2 : 1.0) * (rqNow.onRoad ? 1.0 : isSand ? 0.74 : 0.84);
     const fuelMult = this.fuel > 0.1 ? 1.0 : 0.42;
     const dmgMult = 1.0 - (this.damage / 100) * 0.25;
+    this.revCutTimer = Math.max(0, this.revCutTimer - h);
+    const revCutMult = this.revCutTimer > 0 ? 0.35 : 1.0;
 
-    // 2. Smooth Transmission & Instant Responsive Forward <-> Reverse
+    // 3. Smooth Transmission & Instant Responsive Forward <-> Reverse
     let brakingLights = false;
     let reverseLights = false;
 
@@ -253,10 +275,14 @@ export class PhysicsWorld {
       if (input.shiftUp && this.shiftCooldown <= 0) {
         this.currentGear = Math.min(6, this.currentGear + 1);
         this.shiftCooldown = 0.2;
+        this.forwardSpeed *= 0.985;
       }
       if (input.shiftDown && this.shiftCooldown <= 0) {
         this.currentGear = Math.max(-1, this.currentGear - 1);
         this.shiftCooldown = 0.2;
+      }
+      if (this.currentGear >= 1 && this.rpm >= this.cfg.redlineRpm * 0.985 && this.revCutTimer <= 0) {
+        this.revCutTimer = 0.065;
       }
     } else {
       if (input.throttle > 0.05 && input.brake < 0.05 && this.forwardSpeed >= -1.2) {
@@ -279,9 +305,12 @@ export class PhysicsWorld {
       }
     }
 
-    // 3. Longitudinal Acceleration / Braking / Reverse / Drag
+    // 4. Longitudinal Acceleration / Braking / Reverse / Aero + Surface Drag
     const boostMult = isBoosting ? 1.48 : 1.0;
-    const activeAccel = accelPower * boostMult * fuelMult * dmgMult;
+    const speedRatio = Math.min(1, Math.abs(this.forwardSpeed) / Math.max(10, effectiveMaxMps));
+    // Strong launch torque tapering cleanly with aero drag at high speed
+    const aeroCurve = 1.08 - speedRatio * speedRatio * 0.42;
+    const activeAccel = accelPower * boostMult * fuelMult * dmgMult * revCutMult * aeroCurve;
 
     if (this.transmission === 'automatic') {
       if (input.throttle > 0.05 && input.brake < 0.05) {
@@ -289,19 +318,19 @@ export class PhysicsWorld {
           this.forwardSpeed += activeAccel * 2.4 * input.throttle * h;
           brakingLights = true;
         } else {
-          this.forwardSpeed += activeAccel * input.throttle * h;
+          this.forwardSpeed += activeAccel * (isOffRoad ? 0.9 : isSand ? 0.8 : 1.0) * input.throttle * h;
         }
       } else if (input.brake > 0.05 && input.throttle < 0.05) {
         if (this.forwardSpeed > 0.8) {
-          this.forwardSpeed -= activeAccel * 2.6 * input.brake * h;
+          this.forwardSpeed -= activeAccel * (2.65 * Math.max(0.62, surfaceGrip)) * input.brake * h;
           brakingLights = true;
         } else {
           this.forwardSpeed -= activeAccel * 0.85 * input.brake * h;
           reverseLights = true;
         }
       } else {
-        // Natural rolling resistance & aero drag
-        this.forwardSpeed *= Math.exp(-h * 0.65);
+        // Natural rolling resistance + quadratic aero drag + surface drag
+        this.forwardSpeed *= Math.exp(-h * (surfaceDrag + speedRatio * 0.32));
         if (Math.abs(this.forwardSpeed) < 0.08) this.forwardSpeed = 0;
       }
     } else {
@@ -315,46 +344,61 @@ export class PhysicsWorld {
       } else if (this.currentGear >= 1) {
         if (input.throttle > 0.05) this.forwardSpeed += activeAccel * input.throttle * h;
         if (input.brake > 0.05) {
-          this.forwardSpeed -= activeAccel * 2.4 * input.brake * h;
+          this.forwardSpeed -= activeAccel * (2.45 * Math.max(0.62, surfaceGrip)) * input.brake * h;
           brakingLights = true;
         }
       }
       if (input.throttle < 0.05 && input.brake < 0.05) {
-        this.forwardSpeed *= Math.exp(-h * 0.65);
+        this.forwardSpeed *= Math.exp(-h * (surfaceDrag + speedRatio * 0.32));
       }
     }
 
     if (input.handbrake) {
-      this.forwardSpeed *= Math.exp(-h * 2.2);
+      this.forwardSpeed *= Math.exp(-h * (2.15 * Math.max(0.68, surfaceGrip)));
       brakingLights = true;
     }
 
     this.forwardSpeed = THREE.MathUtils.clamp(this.forwardSpeed, -18, effectiveMaxMps);
     if (this.currentGear === -1 || this.forwardSpeed < -0.5) reverseLights = true;
 
-    // 4. Ackermann Steering + Realistic Lateral Grip & Controlled Drifting!
+    // 5. Ackermann Steering + Weight Transfer + Pacejka-Inspired Lateral Slip!
     const speedAbs = Math.abs(this.forwardSpeed);
-    const maxSteer = THREE.MathUtils.lerp(0.56, 0.22, Math.min(1, speedAbs / 65));
+    const downforceBonus = 1.0 + Math.min(0.28, (speedAbs / 80) * 0.28);
+    const maxSteer = THREE.MathUtils.lerp(0.58, 0.21, Math.min(1, speedAbs / 68));
     const targetSteer = input.steer * maxSteer;
-    this.steerSmoothed = THREE.MathUtils.lerp(this.steerSmoothed, targetSteer, 1 - Math.exp(-h * 11));
+    this.steerSmoothed = THREE.MathUtils.lerp(this.steerSmoothed, targetSteer, 1 - Math.exp(-h * 11.5));
 
-    const wetFactor = 1 - wetness * 0.3;
-    const turnSpeedScale = THREE.MathUtils.clamp(speedAbs / 8.5, 0, 1);
+    // Weight transfer: braking loads front tires (sharper turn-in!), hard throttle loosens rear slightly for fun power-slides!
+    const brakingTurnBonus = brakingLights && !input.handbrake ? 1.18 : 1.0;
+    const powerOversteer = !this.cfg.isAWD && input.throttle > 0.7 && speedAbs > 16 && !input.handbrake ? 1.16 : 1.0;
+    const turnSpeedScale = THREE.MathUtils.clamp(speedAbs / 8.0, 0, 1);
     const turnSign = this.forwardSpeed >= -0.2 ? 1 : -1;
-    const driftTurnBoost = input.handbrake ? 1.48 : 1.0;
-    const yawRate = this.steerSmoothed * 3.15 * turnSpeedScale * turnSign * driftTurnBoost * wetFactor;
+    const driftTurnBoost = input.handbrake ? 1.52 : 1.0;
+    const yawRate =
+      this.steerSmoothed *
+      3.18 *
+      turnSpeedScale *
+      turnSign *
+      driftTurnBoost *
+      brakingTurnBonus *
+      powerOversteer *
+      Math.max(0.65, surfaceGrip);
     this.heading += yawRate * h;
 
-    // Induce smooth lateral slip during high-speed cornering or handbrake drift!
-    const desiredSlip = input.handbrake
-      ? -this.steerSmoothed * speedAbs * 0.58
-      : -this.steerSmoothed * Math.max(0, speedAbs - 14) * (wetness > 0.3 ? 0.26 : 0.14);
-    const gripResp = (input.handbrake ? 2.8 : 7.2) * wetFactor;
+    // Smooth Pacejka-style tanh saturation for realistic, controllable progressive drifting!
+    const slipTrigger = input.handbrake
+      ? -this.steerSmoothed * speedAbs * 0.62
+      : -this.steerSmoothed *
+        Math.max(0, speedAbs - 12) *
+        (1.0 / Math.max(0.5, surfaceGrip * downforceBonus)) *
+        (this.cfg.isAWD ? 0.13 : 0.2);
+    const desiredSlip = Math.tanh(slipTrigger / 14.0) * 14.0;
+    const gripResp = (input.handbrake ? 2.6 : 7.4) * surfaceGrip * downforceBonus;
     this.lateralSpeed = THREE.MathUtils.lerp(this.lateralSpeed, desiredSlip, 1 - Math.exp(-h * gripResp));
 
     const isDrifting =
-      speedAbs * 3.6 > 24 &&
-      (Math.abs(this.lateralSpeed) > 2.6 || (input.handbrake && Math.abs(input.steer) > 0.15));
+      speedAbs * 3.6 > 22 &&
+      (Math.abs(this.lateralSpeed) > 2.4 || (input.handbrake && Math.abs(input.steer) > 0.15));
 
     // Convert car-local (forward, lateral) velocity into world XZ velocity
     const fwdX = Math.sin(this.heading);
@@ -420,6 +464,31 @@ export class PhysicsWorld {
       }
     }
 
+    // Solid glancing collision impulses against AI traffic (uses populated trafficMap!)
+    const minSep = 3.1;
+    for (const tc of this.trafficMap.values()) {
+      const dx = this.pos.x - tc.x;
+      const dz = this.pos.z - tc.z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq > 0.0001 && dSq < minSep * minSep) {
+        const dist = Math.sqrt(dSq);
+        const nx = dx / dist;
+        const nz = dz / dist;
+        const overlap = minSep - dist;
+        this.pos.x += nx * overlap * 0.55;
+        this.pos.z += nz * overlap * 0.55;
+        if (speedAbs > 4 && this.impactCooldown <= 0) {
+          impactForce = Math.max(impactForce, Math.min(0.88, speedAbs / 36));
+          this.damage = Math.min(100, this.damage + impactForce * 8);
+          this.impactCooldown = 0.24;
+        }
+        // Glancing slowdown proportional to head-on angle (never freezes on sideswipes!)
+        const headOn = Math.abs(nx * fwdX + nz * fwdZ);
+        this.forwardSpeed *= 1.0 - Math.min(0.45, headOn * 0.42);
+        this.lateralSpeed += (nx * rightX + nz * rightZ) * Math.min(6, speedAbs * 0.22);
+      }
+    }
+
     // 6. Anchor Y cleanly to exact road/bridge/curb/grass height (ZERO sinking, ZERO floating!)
     this.pos.y = this.sampleSurfaceY(this.pos.x, this.pos.z);
     this.vel.set(vx, 0, vz);
@@ -436,10 +505,15 @@ export class PhysicsWorld {
       this.fuel = Math.max(0, this.fuel - h * (0.06 + (this.rpm / this.cfg.redlineRpm) * 0.1));
     }
 
-    const rawLongG = THREE.MathUtils.clamp((this.forwardSpeed - prevFwd) / (h * 9.81), -1.6, 1.6);
-    const rawLatG = THREE.MathUtils.clamp((this.lateralSpeed - prevLat) / (h * 9.81), -1.6, 1.6);
-    this.smoothLongG = THREE.MathUtils.lerp(this.smoothLongG, rawLongG, 1 - Math.exp(-h * 8));
-    this.smoothLatG = THREE.MathUtils.lerp(this.smoothLatG, rawLatG, 1 - Math.exp(-h * 8));
+    const rawLongG = THREE.MathUtils.clamp((this.forwardSpeed - prevFwd) / (h * 9.81), -1.8, 1.8);
+    const rawLatG = THREE.MathUtils.clamp((this.lateralSpeed - prevLat) / (h * 9.81), -1.8, 1.8);
+    // True 2nd-order damped spring dynamics for weighty chassis pitch & body roll!
+    const omega = 9.5;
+    const zeta = 0.72;
+    this.longGVel += (omega * omega * (rawLongG - this.smoothLongG) - 2 * zeta * omega * this.longGVel) * h;
+    this.latGVel += (omega * omega * (rawLatG - this.smoothLatG) - 2 * zeta * omega * this.latGVel) * h;
+    this.smoothLongG = THREE.MathUtils.clamp(this.smoothLongG + this.longGVel * h, -1.8, 1.8);
+    this.smoothLatG = THREE.MathUtils.clamp(this.smoothLatG + this.latGVel * h, -1.8, 1.8);
 
     // Wheel spin angles & gentle suspension compression reflecting G-forces
     const dSpin = (this.forwardSpeed / Math.max(0.28, this.cfg.wheelRadius)) * h;
@@ -513,6 +587,7 @@ export class PhysicsWorld {
         this.wheelSpinAngles[3],
       ],
       wheelInContact: [true, true, true, true],
+      surfaceRumble,
     };
   }
 }

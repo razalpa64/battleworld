@@ -500,15 +500,18 @@ export function createAISystem(
         if (ag.isPolice && dPlayer < nearestCopDist) nearestCopDist = dPlayer;
         if (playerVehicle && dPlayer < 4.2 && playerSpeed > 3.5) {
           playerHitTraffic = true;
-          // Clean deterministic push-out separation so cars NEVER interpenetrate & "dance"!
+          // Clean deterministic velocity-aligned push-out so cars NEVER interpenetrate & "dance"!
           const pushX = v.pos.x - playerPos.x;
           const pushZ = v.pos.z - playerPos.z;
           const pushLen = Math.max(0.1, Math.hypot(pushX, pushZ));
           const sepDist = Math.max(4.5 - pushLen, Math.min(2.8, playerSpeed * 0.11));
-          v.pos.x += (pushX / pushLen) * sepDist;
-          v.pos.z += (pushZ / pushLen) * sepDist;
-          v.heading += (Math.sin(time * 7 + i) >= 0 ? 1 : -1) * Math.min(0.45, playerSpeed * 0.015);
-          v.speed *= 0.2;
+          const nx = pushX / pushLen;
+          const nz = pushZ / pushLen;
+          v.pos.x += nx * sepDist;
+          v.pos.z += nz * sepDist;
+          const cross = nx * playerVel.z - nz * playerVel.x;
+          v.heading += Math.sign(cross || 1) * Math.min(0.42, playerSpeed * 0.014);
+          v.speed *= 0.25;
           if (physics && ag.colliderIndex >= 0) {
             physics.syncTrafficBody(ag.colliderIndex, v.pos, v.heading);
           }
@@ -528,6 +531,30 @@ export function createAISystem(
         const dirZ = dz / segLen;
         const rightX = -dirZ;
         const rightZ = dirX;
+
+        // Cheap cruise step for distant off-screen traffic (saves building/light/physics CPU!)
+        if (!v.group.visible && !pursuing) {
+          ag.progress += (ag.targetSpeed * 0.7 * dt) / segLen;
+          if (ag.progress >= 0.92) {
+            const next = pickNextNode(ag.toNode, ag.fromNode);
+            ag.fromNode = ag.toNode;
+            ag.toNode = next;
+            ag.progress = 0.05;
+          }
+          const nf = ROAD_NODES[ag.fromNode];
+          const nt = ROAD_NODES[ag.toNode];
+          if (nf && nt) {
+            v.pos.set(
+              nf.x + (nt.x - nf.x) * ag.progress + rightX * ag.laneOffset,
+              nf.y ?? 2.6,
+              nf.z + (nt.z - nf.z) * ag.progress + rightZ * ag.laneOffset
+            );
+          }
+          if (physics && ag.colliderIndex >= 0) {
+            physics.syncTrafficBody(ag.colliderIndex, v.pos, v.heading);
+          }
+          continue;
+        }
 
         const targetX = pursuing ? playerPos.x : nFrom.x + dx * Math.min(1, ag.progress + 0.18) + rightX * ag.laneOffset;
         const targetZ = pursuing ? playerPos.z : nFrom.z + dz * Math.min(1, ag.progress + 0.18) + rightZ * ag.laneOffset;

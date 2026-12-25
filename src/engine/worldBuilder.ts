@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { detectSwiftShader, LoadedAssets } from './assetLoader';
 import { PhysicsWorld } from './physicsWorld';
@@ -11,7 +10,7 @@ import {
   fbm2D,
 } from './proceduralTextures';
 import {
-  createPlanarWaterShader,
+  createAnalyticWaterMaterial,
   enhanceRoadMaterial,
   enhanceSSSFresnelMaterial,
   enhanceTerrainMaterial,
@@ -46,7 +45,7 @@ export interface TrafficSignalRig {
 export interface WorldObjects {
   terrainMesh: THREE.Mesh;
   terrainGeo: THREE.BufferGeometry;
-  waterReflector: Reflector;
+  waterMesh: THREE.Mesh;
   colliders: BuildingCollider[];
   foliageMat: THREE.MeshStandardMaterial;
   sakuraMat: THREE.MeshStandardMaterial;
@@ -158,11 +157,8 @@ export function buildWorld(
     vertexColors: true,
     map: assets.pbr.grass.map,
     normalMap: assets.pbr.grass.normalMap,
-    normalScale: new THREE.Vector2(1.15, 1.15),
+    normalScale: new THREE.Vector2(1.25, 1.25),
     roughnessMap: assets.pbr.grass.roughnessMap,
-    displacementMap: assets.pbr.grass.displacementMap,
-    displacementScale: 0.12,
-    displacementBias: -0.14,
     roughness: 0.88,
     metalness: 0.04,
   });
@@ -172,27 +168,13 @@ export function buildWorld(
   terrainMesh.receiveShadow = true;
   scene.add(terrainMesh);
 
-  // 2. Planar Reflection + Fresnel Ocean Water Surface (rich deep Pacific sapphire-teal!)
+  // 2. Single-Pass Analytic Fresnel Ocean Water (zero double-scene render pass = ~2x coastal FPS!)
   const waterGeo = new THREE.PlaneGeometry(1850, 3600);
-  const waterShader = createPlanarWaterShader(waterNormal, shared);
-  const waterReflector = new Reflector(waterGeo, {
-    clipBias: 0.003,
-    textureWidth: 256,
-    textureHeight: 256,
-    color: 0x06354c,
-    multisample: 0,
-    shader: waterShader,
-  });
-  const wMat = waterReflector.material as THREE.ShaderMaterial;
-  wMat.uniforms.uTime = shared.uTime;
-  wMat.uniforms.uSunDir = shared.uSunDir;
-  wMat.uniforms.uSunColor = shared.uSunColor;
-  wMat.uniforms.uFogColor = shared.uFogColor;
-  wMat.uniforms.uFogDensity = shared.uFogDensity;
-
-  waterReflector.rotation.x = -Math.PI / 2;
-  waterReflector.position.set(1060, WATER_LEVEL, 0);
-  scene.add(waterReflector);
+  const waterMat = createAnalyticWaterMaterial(waterNormal, shared);
+  const waterMesh = new THREE.Mesh(waterGeo, waterMat);
+  waterMesh.rotation.x = -Math.PI / 2;
+  waterMesh.position.set(1060, WATER_LEVEL, 0);
+  scene.add(waterMesh);
 
   // 3. Crisp Multi-Lane Asphalt Road Network (double-yellow center, dashed lanes, wear tracks, normal/rough/AO PBR!)
   const crispRoadPBR = createAsphaltPBR(512);
@@ -341,6 +323,9 @@ export function buildWorld(
     nodeMaxWidth.set(seg.b, Math.max(nodeMaxWidth.get(seg.b) ?? 16, seg.width));
   }
 
+  const stopBarGeo = new THREE.PlaneGeometry(6.8, 0.45);
+  stopBarGeo.rotateX(-Math.PI / 2);
+
   for (const node of Object.values(ROAD_NODES)) {
     const baseY = node.y ?? 2.6;
     const padSize = (nodeMaxWidth.get(node.id) ?? 16) + 0.3;
@@ -353,6 +338,7 @@ export function buildWorld(
     if (TRAFFIC_SIGNAL_NODES.includes(node.id)) {
       const y = baseY + 0.105;
       const offset = padSize * 0.5 + 0.45;
+      const barOff = offset + 1.85;
       for (let k = -2; k <= 2; k++) {
         const sN = new THREE.Mesh(stripeGeo, stripeMat);
         sN.position.set(node.x + k * 1.45, y, node.z + offset);
@@ -366,6 +352,18 @@ export function buildWorld(
         sW.position.set(node.x - offset, y, node.z + k * 1.45);
         roadGroup.add(sN, sS, sE, sW);
       }
+      // Crisp right-lane stop bars for each approach
+      const bN = new THREE.Mesh(stopBarGeo, stripeMat);
+      bN.position.set(node.x + 3.6, y, node.z + barOff);
+      const bS = new THREE.Mesh(stopBarGeo, stripeMat);
+      bS.position.set(node.x - 3.6, y, node.z - barOff);
+      const bE = new THREE.Mesh(stopBarGeo, stripeMat);
+      bE.rotation.y = Math.PI / 2;
+      bE.position.set(node.x + barOff, y, node.z - 3.6);
+      const bW = new THREE.Mesh(stopBarGeo, stripeMat);
+      bW.rotation.y = Math.PI / 2;
+      bW.position.set(node.x - barOff, y, node.z + 3.6);
+      roadGroup.add(bN, bS, bE, bW);
     }
   }
   // Merge static roadGroup meshes by material to cut ~180 draw calls down to ~6!
@@ -658,7 +656,7 @@ export function buildWorld(
           pushToBucket(precastMat, makeScaledTowerGeo(w * 0.62, 4.2, d * 0.62), px, 3.2 + podiumH + mh + 2.1, pz);
         }
 
-        // Storefront canopy awning + rooftop neon marquee for architectural realism
+        // Storefront canopy awning + rooftop crown parapet, HVAC penthouse & aviation beacon
         pushToBucket(
           bIdx % 2 === 0 ? awningDarkMat : awningRedMat,
           new THREE.BoxGeometry(w + 2.6, 0.28, 2.6),
@@ -666,7 +664,23 @@ export function buildWorld(
           3.2 + 4.4,
           pz + d * 0.5 + 1.1
         );
-
+        // Architectural roof parapet trim band + mechanical HVAC housing
+        pushToBucket(
+          precastMat,
+          new THREE.BoxGeometry(w * 0.34, 2.2, d * 0.28),
+          px + w * 0.14,
+          3.2 + h + 1.1,
+          pz - d * 0.12
+        );
+        if (archType === 0 || archType === 1 || archType === 3) {
+          pushToBucket(
+            precastMat,
+            new THREE.BoxGeometry(w * 0.16, 1.4, d * 0.16),
+            px - w * 0.22,
+            3.2 + h + 0.7,
+            pz + d * 0.14
+          );
+        }
         if (bIdx % 3 === 0) {
           const signMat = neonSignMats[bIdx % neonSignMats.length];
           pushToBucket(
@@ -1686,12 +1700,14 @@ export function buildWorld(
   const okMag = spawnInstancedBlenderTrees(assets.trees.magnolia, magnoliaSpots, 0xf9a8d4);
   const okCoast = spawnInstancedBlenderTrees(assets.trees.coastal, coastalSpots);
 
-  // Render Recursive 3D Fractal Trees (Bark Displacement + Alpha-Masked Leaf Canopies!)
+  // Render Recursive 3D Fractal Trees (castShadow off on distant bulk forest for smooth FPS!)
   if (fractalSpots.length > 0 && fractalTree.barkGeo && fractalTree.canopyGeo) {
     const fBarkInst = new THREE.InstancedMesh(fractalTree.barkGeo, barkMat, fractalSpots.length);
     const fLeafInst = new THREE.InstancedMesh(fractalTree.canopyGeo, foliageMat, fractalSpots.length);
-    fBarkInst.castShadow = true;
-    fLeafInst.castShadow = true;
+    fBarkInst.castShadow = false;
+    fLeafInst.castShadow = false;
+    fBarkInst.receiveShadow = true;
+    fLeafInst.receiveShadow = true;
     fractalSpots.forEach((t, idx) => {
       dummy.position.set(t.x, t.y - 0.1, t.z);
       dummy.rotation.set(0, idx * 1.4, 0);
@@ -1798,6 +1814,30 @@ export function buildWorld(
     metalness: 0.0,
     side: THREE.DoubleSide,
   });
+  // Gentle living vertex wind-sway across all 4,000 instanced 3D grass tufts (zero CPU cost!)
+  grassTuftMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = shared.uTime;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uTime;`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        float swayH = clamp(position.y, 0.0, 1.0);
+        #ifdef USE_INSTANCING
+          vec2 gWp = instanceMatrix[3].xz;
+        #else
+          vec2 gWp = vec2(0.0);
+        #endif
+        float gust = sin(uTime * 1.8 + gWp.x * 0.08 + gWp.y * 0.06) * 0.14
+                   + sin(uTime * 3.1 + gWp.x * 0.21) * 0.05;
+        transformed.x += gust * swayH * swayH;`
+      );
+  };
+  grassTuftMat.customProgramCacheKey = () => 'grass-wind-sway-v1';
   const grassCoords: { x: number; y: number; z: number; s: number; r: number }[] = [];
   for (let i = 0; i < 6500 && grassCoords.length < 4000; i++) {
     const rx = (((Math.sin(i * 91.37 + 0.3) * 43758.5453) % 1) + 1) % 1;
@@ -1863,7 +1903,7 @@ export function buildWorld(
   return {
     terrainMesh,
     terrainGeo,
-    waterReflector,
+    waterMesh,
     colliders,
     foliageMat,
     sakuraMat,

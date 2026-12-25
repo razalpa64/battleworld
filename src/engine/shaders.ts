@@ -75,27 +75,45 @@ export function enhanceTerrainMaterial(
         float causticPattern(vec2 p, float t) {
           vec2 i = p;
           float c = 0.0;
-          float inten = 0.06;
-          for (int n = 0; n < 3; n++) {
-            float tn = t * (1.0 - (3.2 / float(n + 1)));
+          float inten = 0.065;
+          for (int n = 0; n < 2; n++) {
+            float tn = t * (1.0 - (2.8 / float(n + 1)));
             i = p + vec2(
               cos(tn - i.x) + sin(tn + i.y),
               sin(tn - i.y) + cos(tn + i.x)
             );
             c += 1.0 / max(0.05, length(vec2(p.x / (sin(i.x + tn) / inten), p.y / (cos(i.y + tn) / inten))));
           }
-          c /= 3.0;
-          c = 1.17 - pow(c, 1.4);
-          return pow(abs(c), 7.5);
+          c /= 2.0;
+          c = 1.16 - pow(c, 1.38);
+          return pow(abs(c), 6.5);
+        }
+        float terrHash(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+        }
+        float terrNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(terrHash(i), terrHash(i + vec2(1.0, 0.0)), u.x),
+            mix(terrHash(i + vec2(0.0, 1.0)), terrHash(i + vec2(1.0, 1.0)), u.x),
+            u.y
+          );
         }`
       )
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
+        // Macro tonal breakup eliminates repetitive flat-looking terrain tiling!
+        float macroVar = terrNoise(vTerrainWorldPos.xz * 0.011) * 0.65 + terrNoise(vTerrainWorldPos.xz * 0.042) * 0.35;
+        diffuseColor.rgb *= mix(0.84, 1.14, macroVar);
+
         // Slope-aware rock cliff splatting + high-altitude snow strictly on towering Alpine peaks!
         float slopeUp = clamp(vTerrainWorldNorm.y, 0.0, 1.0);
-        float cliffRock = 1.0 - smoothstep(0.62, 0.84, slopeUp);
-        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.36, 0.34, 0.31), cliffRock * 0.65);
+        float cliffRock = 1.0 - smoothstep(0.62, 0.85, slopeUp);
+        vec3 rockTint = mix(vec3(0.28, 0.27, 0.25), vec3(0.42, 0.38, 0.33), macroVar);
+        diffuseColor.rgb = mix(diffuseColor.rgb, rockTint, cliffRock * 0.72);
 
         float altSnow = smoothstep(74.0, 102.0, vTerrainWorldPos.y);
         float snowMask = clamp((uSnowAmount * 0.92 + altSnow * 0.85) * smoothstep(0.45, 0.82, slopeUp), 0.0, 1.0);
@@ -278,6 +296,125 @@ export function enhanceRoadMaterial(
       );
   };
   mat.customProgramCacheKey = () => 'road-wet-puddles';
+}
+
+/**
+ * Single-pass analytic Fresnel + Beer-Lambert + GGX Sun-Glint Ocean Shader.
+ * Replaces the expensive full-scene double-render Reflector pass for ~2x coastal FPS
+ * with crisp sky/horizon reflection, dual-phase flow waves, caustics, and zero blur.
+ */
+export function createAnalyticWaterMaterial(
+  waterNormalTex: THREE.Texture,
+  shared: SharedShaderUniforms
+): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      tNormal: { value: waterNormalTex },
+      uTime: shared.uTime,
+      uSunDir: shared.uSunDir,
+      uSunColor: shared.uSunColor,
+      uFogColor: shared.uFogColor,
+      uFogDensity: shared.uFogDensity,
+    },
+    vertexShader: /* glsl */ `
+      varying vec3 vWorldPos;
+      varying vec2 vTexUv;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        vTexUv = wp.xz * 0.022;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D tNormal;
+      uniform float uTime;
+      uniform vec3 uSunDir;
+      uniform vec3 uSunColor;
+      uniform vec3 uFogColor;
+      uniform float uFogDensity;
+      varying vec3 vWorldPos;
+      varying vec2 vTexUv;
+
+      float waterCaustic(vec2 p, float t) {
+        vec2 i = p;
+        float c = 0.0;
+        float inten = 0.07;
+        for (int n = 0; n < 2; n++) {
+          float tn = t * (1.0 - (2.8 / float(n + 1)));
+          i = p + vec2(cos(tn - i.x) + sin(tn + i.y), sin(tn - i.y) + cos(tn + i.x));
+          c += 1.0 / max(0.05, length(vec2(p.x / (sin(i.x + tn) / inten), p.y / (cos(i.y + tn) / inten))));
+        }
+        c /= 2.0;
+        return pow(abs(1.15 - pow(c, 1.35)), 6.0);
+      }
+
+      void main() {
+        // Dual-phase advected Flow Map field (harbor swell + cross-chop)
+        vec2 flowCoord = vWorldPos.xz * 0.011;
+        vec2 flowDir = vec2(
+          sin(flowCoord.y * 2.1 + flowCoord.x * 0.7) * 0.65 + 0.35,
+          cos(flowCoord.x * 1.9 - flowCoord.y * 0.8) * 0.55 - 0.2
+        );
+        float cycle = uTime * 0.13;
+        float phase0 = fract(cycle);
+        float phase1 = fract(cycle + 0.5);
+        float flowBlend = abs(2.0 * phase0 - 1.0);
+
+        vec2 uv0 = vTexUv - flowDir * phase0 * 0.45;
+        vec2 uv1 = vTexUv - flowDir * phase1 * 0.45;
+        vec2 uvMicro = vTexUv * 2.1 + vec2(-uTime * 0.02, uTime * 0.026);
+
+        vec3 n0 = texture2D(tNormal, uv0).xyz * 2.0 - 1.0;
+        vec3 n1 = texture2D(tNormal, uv1).xyz * 2.0 - 1.0;
+        vec3 nFlow = mix(n0, n1, flowBlend);
+        vec3 nMicro = texture2D(tNormal, uvMicro).xyz * 2.0 - 1.0;
+        vec3 N = normalize(vec3((nFlow.x + nMicro.x * 0.48) * 0.36, 1.0, (nFlow.y + nMicro.y * 0.48) * 0.36));
+
+        vec3 V = normalize(cameraPosition - vWorldPos);
+        float NdotV = clamp(dot(N, V), 0.0, 1.0);
+        float fresnel = 0.04 + 0.96 * pow(1.0 - NdotV, 4.4);
+
+        // Analytic sky dome reflection matching current time of day & weather!
+        vec3 R = reflect(-V, N);
+        float skyUp = clamp(R.y, 0.0, 1.0);
+        float dayAmt = clamp(uSunDir.y * 1.8 + 0.25, 0.18, 1.0);
+        vec3 zenithCol = mix(vec3(0.03, 0.06, 0.14), vec3(0.11, 0.34, 0.68), dayAmt);
+        vec3 horizCol = mix(uFogColor * 0.72, uFogColor * 0.92, dayAmt);
+        vec3 reflColor = mix(horizCol, zenithCol, pow(skyUp, 0.58));
+
+        // Subtle solar halo inside wave reflection
+        float sunRefl = pow(max(dot(R, uSunDir), 0.0), 42.0) * 0.42;
+        reflColor += uSunColor * sunRefl * clamp(uSunDir.y * 2.0, 0.0, 1.0);
+        reflColor = clamp(reflColor, vec3(0.015), vec3(0.76));
+
+        // Deep Pacific sapphire-teal water with animated caustic scatter
+        float caust = min(0.65, waterCaustic(vWorldPos.xz * 0.13, uTime * 0.65));
+        vec3 deepBase = vec3(0.015, 0.14, 0.25);
+        vec3 shallowTint = vec3(0.04, 0.33, 0.44);
+        float coastProx = 1.0 - smoothstep(450.0, 680.0, vWorldPos.x);
+        vec3 deepWater = mix(deepBase, shallowTint, clamp(coastProx * 0.55 + caust * 0.28, 0.0, 1.0)) * dayAmt;
+
+        // Crisp GGX-like sun sparkle (clamped so it never flashbangs bloom!)
+        vec3 H = normalize(uSunDir + V);
+        float spec = pow(max(dot(N, H), 0.0), 280.0) * 0.85;
+        vec3 sunSpec = min(uSunColor * spec * clamp(uSunDir.y * 2.4, 0.0, 1.0), vec3(0.62));
+
+        vec3 waterCol = mix(deepWater, reflColor, clamp(fresnel * 0.86, 0.12, 0.68)) + sunSpec;
+
+        // Subtle rolling coastal surf foam ribbons (organic & crisp, never a harsh white border!)
+        float surfBand = sin(vWorldPos.x * 0.08 - uTime * 1.4 + nFlow.x * 3.0) * 0.5 + 0.5;
+        float foamMask = smoothstep(480.0, 448.0, vWorldPos.x) * smoothstep(0.55, 0.92, surfBand) * 0.34;
+        waterCol = mix(waterCol, vec3(0.84, 0.91, 0.96) * dayAmt, foamMask);
+
+        float dist = length(cameraPosition - vWorldPos);
+        float fogFactor = 1.0 - exp(-pow(dist * uFogDensity, 2.0));
+        waterCol = mix(waterCol, uFogColor, clamp(fogFactor, 0.0, 1.0));
+
+        gl_FragColor = vec4(waterCol, 1.0);
+      }
+    `,
+  });
 }
 
 /**
