@@ -653,18 +653,20 @@ kbd {
 
 .hud-top-left {
   position: absolute;
-  top: max(14px, env(safe-area-inset-top));
-  left: max(14px, env(safe-area-inset-left));
+  top: max(12px, env(safe-area-inset-top));
+  left: max(12px, env(safe-area-inset-left));
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 10px 14px 10px 10px;
+  gap: 10px;
+  padding: 8px 12px 8px 8px;
+  max-width: min(308px, 27vw);
+  z-index: 16;
 }
 
 .minimap-wrap {
   position: relative;
-  width: 128px;
-  height: 128px;
+  width: 104px;
+  height: 104px;
   border-radius: 12px;
   overflow: hidden;
   border: 1px solid rgba(56, 189, 248, 0.35);
@@ -674,8 +676,8 @@ kbd {
 
 .minimap-wrap canvas {
   display: block;
-  width: 128px;
-  height: 128px;
+  width: 104px;
+  height: 104px;
 }
 
 .minimap-north {
@@ -693,31 +695,54 @@ kbd {
 .district-meta {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.district-title-row {
+  min-width: 0;
 }
 
 .district-name {
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 800;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.05em;
   color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 180px;
 }
 
 .district-sub {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 4px;
 }
 
 .meta-chip {
-  padding: 2px 8px;
+  padding: 2px 7px;
   border-radius: 6px;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 700;
   color: #cbd5e1;
   background: rgba(30, 41, 59, 0.85);
   border: 1px solid rgba(148, 163, 184, 0.2);
+  white-space: nowrap;
+}
+
+.mode-chip {
+  color: #04131f;
+  background: linear-gradient(135deg, #38bdf8, #00e5ff);
+  border-color: rgba(186, 230, 253, 0.6);
+}
+
+.mode-chip.on-foot {
+  color: #1a0d02;
+  background: linear-gradient(135deg, #f59e0b, #fbbf24);
+  border-color: rgba(254, 240, 138, 0.65);
 }
 
 .fps-chip {
@@ -726,14 +751,212 @@ kbd {
 
 .hud-top-center {
   position: absolute;
-  top: max(14px, env(safe-area-inset-top));
+  top: max(12px, env(safe-area-inset-top));
   left: 50%;
   transform: translateX(-50%);
-  width: min(400px, calc(100vw - 420px));
+  width: min(350px, 32vw);
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 8px;
+  z-index: 16;
+}
+
+/* On-Foot Weapon Top Pill */
+.foot-weapon-pill {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  border-color: rgba(251, 191, 36, 0.42);
+}
+
+.fwp-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.fwp-slot {
+  padding: 3px 7px;
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 800;
+  color: #1a0d02;
+  background: linear-gradient(135deg, #f59e0b, #fbbf24);
+  flex-shrink: 0;
+}
+
+.fwp-name {
+  font-size: 13px;
+  font-weight: 800;
+  color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fwp-sub {
+  font-size: 10px;
+  color: #94a3b8;
+  letter-spacing: 0.06em;
+}
+
+.fwp-right {
+  display: flex;
+  align-items: baseline;
+  gap: 3px;
+  font-family: var(--font-mono);
+  flex-shrink: 0;
+}
+
+.fwp-ammo-cur {
+  font-size: 22px;
+  font-weight: 900;
+  color: #fbbf24;
+  line-height: 1;
+}
+
+.fwp-ammo-sep {
+  color: #64748b;
+  font-size: 14px;
+}
+
+.fwp-ammo-res {
+  font-size: 13px;
+  font-weight: 700;
+  color: #cbd5e1;
+}
+
+/* Center On-Foot Crosshair & Hitmarker */
+.hud-crosshair {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 34px;
+  height: 34px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 14;
+}
+
+.ch-line {
+  position: absolute;
+  background: rgba(248, 250, 252, 0.92);
+  box-shadow: 0 0 4px rgba(0, 0, 0, 0.85);
+  border-radius: 2px;
+}
+
+.ch-line.top { width: 2px; height: 8px; top: 0; left: 16px; }
+.ch-line.bottom { width: 2px; height: 8px; bottom: 0; left: 16px; }
+.ch-line.left { width: 8px; height: 2px; left: 0; top: 16px; }
+.ch-line.right { width: 8px; height: 2px; right: 0; top: 16px; }
+.ch-dot { position: absolute; width: 3px; height: 3px; border-radius: 50%; background: #fbbf24; top: 15.5px; left: 15.5px; }
+
+.ch-hitmarker {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 22px;
+  font-weight: 900;
+  color: #ef4444;
+  opacity: 0;
+  transform: scale(0.7);
+  transition: opacity 0.14s ease, transform 0.14s ease;
+  text-shadow: 0 0 8px rgba(239, 68, 68, 0.9);
+}
+
+.ch-hitmarker.show {
+  opacity: 1;
+  transform: scale(1.18);
+}
+
+/* On-Foot 7-Slot Weapon Dock (Desktop) */
+.hud-foot-combat {
+  position: absolute;
+  left: 50%;
+  bottom: max(16px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  z-index: 17;
+}
+
+.weapon-slots-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+}
+
+.wslot-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  width: 58px;
+  height: 54px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(15, 23, 42, 0.78);
+  color: #cbd5e1;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.1s ease;
+}
+
+.wslot-btn kbd {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: #94a3b8;
+}
+
+.wslot-btn span {
+  font-size: 17px;
+  line-height: 1;
+}
+
+.wslot-btn small {
+  font-size: 9.5px;
+  font-weight: 700;
+}
+
+.wslot-btn:hover {
+  border-color: rgba(251, 191, 36, 0.65);
+  background: rgba(30, 41, 59, 0.92);
+}
+
+.wslot-btn.active {
+  border-color: #fbbf24;
+  background: linear-gradient(180deg, rgba(245, 158, 11, 0.34), rgba(30, 41, 59, 0.95));
+  color: #fef3c7;
+  box-shadow: 0 0 16px rgba(245, 158, 11, 0.35);
+  transform: translateY(-2px);
+}
+
+.foot-combat-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.fire-chip {
+  border-color: rgba(239, 68, 68, 0.65) !important;
+  background: linear-gradient(135deg, rgba(220, 38, 38, 0.88), rgba(153, 27, 27, 0.92)) !important;
+  color: #fff !important;
+  font-weight: 800 !important;
+}
+
+.fire-chip:hover {
+  background: linear-gradient(135deg, #ef4444, #b91c1c) !important;
 }
 
 .mission-card {
@@ -883,12 +1106,14 @@ kbd {
 
 .hud-top-right {
   position: absolute;
-  top: max(14px, env(safe-area-inset-top));
-  right: max(14px, env(safe-area-inset-right));
+  top: max(12px, env(safe-area-inset-top));
+  right: max(12px, env(safe-area-inset-right));
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 8px;
+  gap: 6px;
+  max-width: min(320px, 30vw);
+  z-index: 16;
 }
 
 .wallet-bar {
@@ -3656,5 +3881,142 @@ body.is-mobile.is-landscape-mobile .main-menu {
     bottom: max(102px, calc(env(safe-area-inset-bottom) + 94px));
     padding: 4px 10px;
     font-size: 11px;
+  }
+}
+
+/* ==================== NON-OVERLAPPING HUD GUARANTEE & ON-FOOT COMBAT ==================== */
+@media (max-width: 1180px) and (min-width: 769px) {
+  .hud-top-left {
+    max-width: 280px;
+  }
+  .hud-top-right {
+    max-width: 310px;
+  }
+  .hud-top-center {
+    top: max(132px, calc(env(safe-area-inset-top) + 126px));
+    width: min(420px, calc(100vw - 40px));
+  }
+}
+
+/* When playing on foot, shift prompt cleanly above the weapon dock and hide driving speedo */
+.hud.on-foot-mode .speedo-cluster {
+  display: none !important;
+}
+.hud.on-foot-mode .hud-prompt {
+  bottom: 122px;
+}
+body.is-touch .hud.on-foot-mode .hud-prompt {
+  bottom: max(168px, calc(env(safe-area-inset-bottom) + 160px));
+}
+
+/* Mobile On-Foot Combat Controls (GTA-style thumb layout!) */
+.foot-actions {
+  display: none;
+  grid-template-columns: repeat(3, auto);
+  grid-template-rows: repeat(2, auto);
+  align-items: center;
+  justify-items: center;
+  gap: 8px;
+}
+
+.touch-controls.on-foot .foot-actions {
+  display: grid;
+}
+
+.t-fire {
+  width: calc(76px * var(--touch-scale));
+  height: calc(70px * var(--touch-scale));
+  border-radius: 22px;
+  border-color: rgba(239, 68, 68, 0.8);
+  background: linear-gradient(135deg, rgba(220, 38, 38, 0.92), rgba(153, 27, 27, 0.92));
+  color: #fff;
+  font-size: 15px;
+  box-shadow: 0 6px 22px rgba(239, 68, 68, 0.42);
+}
+
+.t-fire:active,
+.t-fire.pressed {
+  background: linear-gradient(135deg, #ef4444, #dc2626);
+  border-color: #fecaca;
+  box-shadow: 0 0 26px rgba(239, 68, 68, 0.85);
+}
+
+.t-wep-cycle {
+  width: calc(68px * var(--touch-scale));
+  height: calc(46px * var(--touch-scale));
+  border-color: rgba(251, 191, 36, 0.65);
+  background: rgba(38, 26, 8, var(--touch-opacity));
+  color: #fef3c7;
+  font-size: 11px;
+}
+
+.t-jump {
+  width: calc(62px * var(--touch-scale));
+  height: calc(46px * var(--touch-scale));
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #e0f2fe;
+  font-size: 11px;
+}
+
+.t-sprint {
+  width: calc(62px * var(--touch-scale));
+  height: calc(46px * var(--touch-scale));
+  border-color: rgba(148, 163, 184, 0.48);
+  color: #f8fafc;
+  font-size: 11px;
+}
+
+.t-enter-car {
+  width: calc(78px * var(--touch-scale));
+  height: calc(70px * var(--touch-scale));
+  border-radius: 20px;
+  font-size: 13px;
+  border-color: rgba(56, 189, 248, 0.5);
+  background: rgba(12, 24, 44, var(--touch-opacity));
+  color: #e2e8f0;
+}
+
+.t-enter-car.ready {
+  background: linear-gradient(135deg, #22c55e 0%, #0ea5e9 100%);
+  border-color: #bbf7d0;
+  color: #04131f;
+  box-shadow: 0 0 22px rgba(34, 197, 94, 0.55);
+}
+
+/* On touch screens, move on-foot weapon bar neatly above thumb controls */
+body.is-touch .hud-foot-combat {
+  bottom: max(130px, calc(env(safe-area-inset-bottom) + 122px));
+  gap: 4px;
+}
+
+body.is-touch .weapon-slots-bar {
+  padding: 4px 6px;
+  gap: 4px;
+  max-width: calc(100vw - 24px);
+  overflow-x: auto;
+}
+
+body.is-touch .wslot-btn {
+  width: 44px;
+  height: 44px;
+}
+
+body.is-touch .wslot-btn small {
+  display: none;
+}
+
+/* Mobile portrait/landscape safety for weapon pill & district chips */
+@media (max-width: 768px) {
+  .hud-top-left {
+    max-width: 175px;
+  }
+  .desktop-chip {
+    display: none !important;
+  }
+  .hud.on-foot-mode .hud-foot-combat {
+    bottom: max(148px, calc(env(safe-area-inset-bottom) + 140px));
+  }
+  body.is-touch .hud.on-foot-mode .hud-mission-card {
+    display: none;
   }
 }

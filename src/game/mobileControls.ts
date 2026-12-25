@@ -11,6 +11,7 @@ export interface MobileDriveOutput {
   moveX: number; // on-foot -1..1 (+1 right, -1 left)
   moveZ: number; // on-foot -1..1 (+1 forward, -1 back)
   sprint: boolean;
+  fireHeld: boolean;
 }
 
 export interface MobileControllerOptions {
@@ -93,6 +94,7 @@ export function resolveMobileDriveOutput(
     handbrakePressed: boolean;
     boostPressed: boolean;
     sprintPressed: boolean;
+    firePressed?: boolean;
     steerPadValue: number; // -1..1 (+1 left, -1 right)
     steerLeftHold: number; // 0..1
     steerRightHold: number; // 0..1
@@ -121,11 +123,12 @@ export function resolveMobileDriveOutput(
       moveX: 0,
       moveZ: 0,
       sprint: false,
+      fireHeld: false,
     };
   }
 
   if (!opts.inCar) {
-    // On foot: left joystick drives moveX/moveZ, RUN button sprints
+    // On foot: left joystick drives moveX/moveZ, RUN sprints, FIRE fires weapon/melee
     return {
       throttle: 0,
       brake: 0,
@@ -137,6 +140,7 @@ export function resolveMobileDriveOutput(
       moveX: state.joyMoveX,
       moveZ: state.joyMoveZ,
       sprint: state.sprintPressed || state.boostPressed,
+      fireHeld: state.firePressed ?? false,
     };
   }
 
@@ -176,6 +180,7 @@ export function resolveMobileDriveOutput(
     moveX: -steer,
     moveZ: throttle - brake,
     sprint: state.boostPressed,
+    fireHeld: false,
   };
 }
 
@@ -204,6 +209,7 @@ export class MobileTouchController {
   private handbrakePointers = new Set<number>();
   private boostPointers = new Set<number>();
   private sprintPointers = new Set<number>();
+  private firePointers = new Set<number>();
   private leftPointers = new Set<number>();
   private rightPointers = new Set<number>();
 
@@ -235,7 +241,7 @@ export class MobileTouchController {
   private root: ParentNode | null = null;
   private cleanupFns: (() => void)[] = [];
 
-  private onAction: (action: 'interact' | 'camera' | 'reset' | 'lights' | 'horn' | 'map' | 'garage' | 'career' | 'pause' | 'toggleAutoThrottle') => void;
+  private onAction: (action: 'interact' | 'camera' | 'reset' | 'lights' | 'horn' | 'map' | 'garage' | 'career' | 'pause' | 'toggleAutoThrottle' | 'fire' | 'cycleWeapon' | 'jump' | 'reload') => void;
   private onStateFeedback?: (control: string, active: boolean) => void;
 
   constructor(
@@ -278,6 +284,7 @@ export class MobileTouchController {
     this.handbrakePointers.clear();
     this.boostPointers.clear();
     this.sprintPointers.clear();
+    this.firePointers.clear();
     this.leftPointers.clear();
     this.rightPointers.clear();
     this.steerPadPointerId = null;
@@ -312,6 +319,7 @@ export class MobileTouchController {
     moveX?: number;
     moveZ?: number;
     sprint?: boolean;
+    fire?: boolean;
   }): void {
     if (typeof patch.throttle === 'number') {
       if (patch.throttle > 0.1) this.gasPointers.add(-1);
@@ -337,6 +345,10 @@ export class MobileTouchController {
     if (typeof patch.sprint === 'boolean') {
       if (patch.sprint) this.sprintPointers.add(-1);
       else this.sprintPointers.delete(-1);
+    }
+    if (typeof patch.fire === 'boolean') {
+      if (patch.fire) this.firePointers.add(-1);
+      else this.firePointers.delete(-1);
     }
   }
 
@@ -393,8 +405,9 @@ export class MobileTouchController {
     bindHoldButton('touch-shift-up', this.shiftUpDummySet, 'shiftUp');
     bindHoldButton('touch-shift-down', this.shiftDownDummySet, 'shiftDown');
 
-    // On-foot sprint button
+    // On-foot sprint & combat buttons
     bindHoldButton('touch-sprint', this.sprintPointers, 'sprint');
+    bindHoldButton('touch-fire', this.firePointers, 'fire');
 
     // Dedicated shift clicks for reliable single-tap shifting
     const bindTap = (id: string, cb: () => void) => {
@@ -419,6 +432,10 @@ export class MobileTouchController {
     bindTap('touch-lights', () => this.onAction('lights'));
     bindTap('touch-horn', () => this.onAction('horn'));
     bindTap('touch-autogas', () => this.onAction('toggleAutoThrottle'));
+    bindTap('touch-fire', () => this.onAction('fire'));
+    bindTap('touch-weapon-cycle', () => this.onAction('cycleWeapon'));
+    bindTap('touch-jump', () => this.onAction('jump'));
+    bindTap('touch-reload', () => this.onAction('reload'));
 
     // Analog Steering Wheel / Pad
     const padEl = root.querySelector<HTMLElement>('#touch-steer-pad');
@@ -630,6 +647,7 @@ export class MobileTouchController {
         handbrakePressed: this.handbrakePointers.size > 0,
         boostPressed: this.boostPointers.size > 0,
         sprintPressed: this.sprintPointers.size > 0,
+        firePressed: this.firePointers.size > 0,
         steerPadValue: this.steerPadValue,
         steerLeftHold: this.steerLeftRamp,
         steerRightHold: this.steerRightRamp,

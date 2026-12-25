@@ -389,4 +389,115 @@ export class SoundEngine {
     osc.start(now);
     osc.stop(now + 0.5);
   }
+
+  /** Punchy procedural weapon firing & melee SFX (zero copyrighted assets) */
+  public playWeaponFire(kind: 'punch' | 'pistol' | 'smg' | 'rifle' | 'shotgun' | 'sniper' | 'rpg'): void {
+    if (!this.ctx || !this.sfxGain || this.volumes.muted) return;
+    const now = this.ctx.currentTime;
+
+    if (kind === 'punch') {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(150, now);
+      osc.frequency.exponentialRampToValueAtTime(42, now + 0.11);
+      g.gain.setValueAtTime(0.22, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+      osc.connect(g);
+      g.connect(this.sfxGain);
+      osc.start(now);
+      osc.stop(now + 0.13);
+      return;
+    }
+
+    if (kind === 'rpg') {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(220, now);
+      osc.frequency.exponentialRampToValueAtTime(52, now + 0.34);
+      g.gain.setValueAtTime(0.32, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+      osc.connect(g);
+      g.connect(this.sfxGain);
+      osc.start(now);
+      osc.stop(now + 0.38);
+      return;
+    }
+
+    // Layered punchy gunshot: noise crack + low-end punch body
+    const cfg =
+      kind === 'shotgun'
+        ? { crackFreq: 1100, bodyHz: 125, dur: 0.24, vol: 0.34 }
+        : kind === 'sniper'
+          ? { crackFreq: 2200, bodyHz: 150, dur: 0.26, vol: 0.34 }
+          : kind === 'rifle'
+            ? { crackFreq: 1800, bodyHz: 165, dur: 0.13, vol: 0.25 }
+            : kind === 'smg'
+              ? { crackFreq: 2100, bodyHz: 190, dur: 0.09, vol: 0.20 }
+              : { crackFreq: 1950, bodyHz: 175, dur: 0.14, vol: 0.24 }; // pistol
+
+    if (this.noiseBuffer) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const flt = this.ctx.createBiquadFilter();
+      flt.type = 'bandpass';
+      flt.frequency.setValueAtTime(cfg.crackFreq, now);
+      flt.Q.value = 0.9;
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(cfg.vol, now);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + cfg.dur);
+      src.connect(flt);
+      flt.connect(ng);
+      ng.connect(this.sfxGain);
+      src.start(now);
+      src.stop(now + cfg.dur + 0.02);
+    }
+
+    const body = this.ctx.createOscillator();
+    const bg = this.ctx.createGain();
+    body.type = 'triangle';
+    body.frequency.setValueAtTime(cfg.bodyHz, now);
+    body.frequency.exponentialRampToValueAtTime(38, now + cfg.dur * 0.75);
+    bg.gain.setValueAtTime(cfg.vol * 0.9, now);
+    bg.gain.exponentialRampToValueAtTime(0.001, now + cfg.dur * 0.8);
+    body.connect(bg);
+    bg.connect(this.sfxGain);
+    body.start(now);
+    body.stop(now + cfg.dur);
+  }
+
+  public playExplosion(): void {
+    if (!this.ctx || !this.sfxGain || this.volumes.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(115, now);
+    osc.frequency.exponentialRampToValueAtTime(22, now + 0.65);
+    g.gain.setValueAtTime(0.42, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.7);
+    osc.connect(g);
+    g.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.72);
+  }
+
+  public playReload(): void {
+    if (!this.ctx || !this.sfxGain || this.volumes.muted) return;
+    const now = this.ctx.currentTime;
+    [0, 0.14].forEach((offset, idx) => {
+      if (!this.ctx || !this.sfxGain) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(idx === 0 ? 520 : 840, now + offset);
+      g.gain.setValueAtTime(0.09, now + offset);
+      g.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.06);
+      osc.connect(g);
+      g.connect(this.sfxGain);
+      osc.start(now + offset);
+      osc.stop(now + offset + 0.07);
+    });
+  }
 }

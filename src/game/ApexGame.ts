@@ -3,8 +3,10 @@ import { CityAISystem, getDistrictLabel } from '../engine/aiSystems';
 import { loadCoreAssetsWithProgress, LoadedAssets, loadCustomGLBFile } from '../engine/assetLoader';
 import { SoundEngine } from '../engine/audio';
 import { CameraMode, CameraRig } from '../engine/cameraRig';
+import { HumanOutfitId } from '../engine/characters';
 import { MissionDef, MISSION_CATALOG, MissionCompletionSummary, MissionManager, MissionProgress } from '../engine/missions';
 import { FIXED_DT, PhysicsWorld, VehicleControlsInput, VehicleTelemetry } from '../engine/physicsWorld';
+import { AAAPostPipeline } from '../engine/postProcessing';
 import { createPlayerCharacter, PlayerCharacter, stepPlayerOnFoot } from '../engine/playerController';
 import { createSharedUniforms, SharedShaderUniforms } from '../engine/shaders';
 import { ShowroomScene } from '../engine/showroomScene';
@@ -15,6 +17,7 @@ import {
   normalizeAndApplyCustomGLB,
   setVehicleAssetsRef,
   setVehiclePaintColor,
+  setVehicleViewModeVisuals,
   setVehicleWheelFinish,
   syncVehicleVisual,
   updateVehicleVisualLights,
@@ -24,7 +27,8 @@ import {
   VehicleSpec,
 } from '../engine/vehicles';
 import { createVFXSystem, VFXSystem } from '../engine/vfxSystem';
-import { createWeatherSystem, WeatherMode, WeatherSystem } from '../engine/weatherClimate';
+import { getWeaponSpec, WEAPON_SPECS, WeaponId } from '../engine/weapons';
+import { createWeatherClimateSystem, WeatherClimateSystem, WeatherMode } from '../engine/weatherClimate';
 import { buildSolaraBayWorld, WorldBuildResult } from '../engine/worldBuilder';
 import {
   findRoadRoute,
@@ -108,6 +112,16 @@ export interface HudSnapshot {
   canInteract: boolean;
   interactActionLabel: string | null;
   simplifiedHud: boolean;
+  // Full GTA-style On-Foot & Weapons Combat HUD state
+  weaponId: WeaponId;
+  weaponSlot: number;
+  weaponName: string;
+  ammoMag: number;
+  ammoReserve: number;
+  isReloading: boolean;
+  outfitLabel: string;
+  hitMarkerTimer: number;
+  wantedHeat: number;
 }
 
 export interface MissionCatalogSummary extends MissionDef {
@@ -148,13 +162,33 @@ export class ApexGame {
   private physics = new PhysicsWorld();
   private lastTelemetry!: VehicleTelemetry;
   private world!: WorldBuildResult;
-  private weather!: WeatherSystem;
+  private weather!: WeatherClimateSystem;
   private playerChar!: PlayerCharacter;
   private ai!: CityAISystem;
   private missions!: MissionManager;
   public vfx!: VFXSystem;
   private showroom = new ShowroomScene();
   private input = new InputManager();
+  private postPipeline!: AAAPostPipeline;
+  private sunScreenPos = new THREE.Vector2(0.5, 0.5);
+  private sunColorScratch = new THREE.Color(0xfff5e0);
+
+  // GTA-style On-Foot Weapons & Combat state
+  private weaponAmmo: Record<WeaponId, { mag: number; magMax: number; reserve: number }> = {
+    fists: { mag: 0, magMax: 0, reserve: 0 },
+    pistol: { mag: 12, magMax: 12, reserve: 999 },
+    smg: { mag: 30, magMax: 30, reserve: 180 },
+    rifle: { mag: 30, magMax: 30, reserve: 180 },
+    shotgun: { mag: 8, magMax: 8, reserve: 48 },
+    sniper: { mag: 5, magMax: 5, reserve: 30 },
+    rpg: { mag: 1, magMax: 1, reserve: 8 },
+  };
+  private weaponFireCooldown = 0;
+  private reloadTimer = 0;
+  private hitMarkerTimer = 0;
+  private wantedHeat = 0;
+  private meleeToggle: 'punch' | 'kick' = 'punch';
+  private pendingProgrammaticFire = false;
 
   private sunLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
@@ -258,8 +292,7 @@ export class ApexGame {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
     this.renderer.shadowMap.enabled = this.activeGraphicsConfig.shadowsEnabled;
-    this.renderer.shadowMap.type =
-      this.activeGraphicsConfig.shadowMapSize >= 1024 ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.domElement.id = 'battleworld-canvas';
     canvasContainer.appendChild(this.renderer.domElement);
 
@@ -343,9 +376,10 @@ export class ApexGame {
         this.scene,
         this.assets,
         this.shared,
-        this.activeGraphicsConfig,
         this.ai,
-        (frac, label) => {
+        this.activeGraphicsConfig.preset,
+        this.activeGraphicsConfig,
+        (frac: number, label: string) => {
           this.callbacks.onLoadProgress?.(label, 0.58 + frac * 0.36, 'Streaming Solara Bay districts');
         }
       );
@@ -357,8 +391,11 @@ export class ApexGame {
       await new Promise((r) => setTimeout(r, 0));
 
       this.ai.initAll(this.activeGraphicsConfig.preset);
-      this.weather = createWeatherSystem(this.scene, this.shared, this.world, this.assets);
+      this.weather = createWeatherClimateSystem(this.scene, this.shared, this.assets);
       this.applyTimeAndWeatherFromSettings();
+
+      this.postPipeline = new AAAPostPipeline(this.renderer, this.scene, this.camera);
+      this.applyPostPipelineConfig();
 
       const equippedSpec = VEHICLE_MAP[this.saveSystem.state.equippedVehicleId] ?? VEHICLE_MAP.veloce_gt;
       const eqCustom = this.saveSystem.getVehicleCustom(equippedSpec.id);
@@ -421,23 +458,64 @@ export class ApexGame {
   private applyTimeAndWeatherFromSettings(): void {
     if (!this.weather) return;
     const s = this.saveSystem.state.settings;
-    this.weather.setAutoCycle(s.timeMode === 'cycle');
-    if (s.timeMode === 'morning') this.weather.setTimeOfDay(8.5);
-    else if (s.timeMode === 'noon') this.weather.setTimeOfDay(12.5);
-    else if (s.timeMode === 'sunset') this.weather.setTimeOfDay(18.3);
-    else if (s.timeMode === 'night') this.weather.setTimeOfDay(21.8);
+    this.weather.setPresetLock(s.weatherMode, s.timeMode);
+    this.applyPostPipelineConfig();
+  }
 
-    const wMap: Record<GameSettings['weatherMode'], WeatherMode> = {
-      auto: 'sunny',
-      clear: 'sunny',
-      cloudy: 'mist',
-      rain: 'storm',
-      fog: 'mist',
-      sunset: 'golden',
+  private applyPostPipelineConfig(): void {
+    if (!this.postPipeline) return;
+    const preset = this.activeGraphicsConfig.preset;
+    this.postPipeline.configure(this.activeGraphicsConfig, this.adaptiveScaleFactor, this.touchEnabled);
+    const w = this.renderer.domElement.clientWidth || window.innerWidth;
+    const h = this.renderer.domElement.clientHeight || window.innerHeight;
+    this.postPipeline.setSize(w, h);
+    if (this.world) {
+      const enablePlanar =
+        !this.touchEnabled && (preset === 'high' || preset === 'ultra' || (preset === 'medium' && this.adaptiveScaleFactor >= 0.82));
+      this.world.setPlanarReflections(enablePlanar);
+    }
+  }
+
+  private renderWorldFrame(): void {
+    const doFinalRender = () => {
+      if (this.postPipeline && this.weather) {
+        this.tmpScratchA.copy(this.shared.uSunDir.value).normalize();
+        this.sunColorScratch.copy(this.shared.uSunColor.value);
+        const fogCol =
+          this.scene.fog instanceof THREE.FogExp2
+            ? this.scene.fog.color
+            : this.shared.uSkyHorizonColor.value;
+        this.postPipeline.render(
+          this.scene,
+          this.camera,
+          this.tmpScratchA,
+          this.sunColorScratch,
+          fogCol,
+          this.weather.nightFactor,
+          this.scene.fog instanceof THREE.FogExp2 ? this.scene.fog.density : 0.001,
+          this.elapsedTime
+        );
+      } else {
+        this.renderer.render(this.scene, this.camera);
+      }
     };
-    this.weather.setWeather(wMap[s.weatherMode] ?? 'sunny', false);
-    this.weather.setParticleScale(this.activeGraphicsConfig.particleScale);
-    this.weather.setIblEnabled(this.activeGraphicsConfig.reflectionQuality !== 'off');
+
+    if (this.world?.oceanSystem && this.weather) {
+      this.tmpScratchA.copy(this.shared.uSunDir.value).normalize();
+      this.sunColorScratch.copy(this.shared.uSunColor.value);
+      this.world.oceanSystem.renderWithReflection(
+        this.renderer,
+        this.scene,
+        this.camera,
+        this.tmpScratchA,
+        this.sunColorScratch,
+        this.shared.uSkyTopColor.value,
+        this.shared.uSkyHorizonColor.value,
+        this.weather.nightFactor,
+        this.elapsedTime
+      );
+    }
+    doFinalRender();
   }
 
   private startLoop(): void {
@@ -500,8 +578,11 @@ export class ApexGame {
       const simDt = isSimRunning ? dt : 0;
       const wetness = this.weather?.wetness ?? 0.05;
 
+      if (isSimRunning && frameIn.interact) {
+        this.handleEnterExitOrDealership();
+      }
+
       if (isSimRunning && this.inCar) {
-        if (frameIn.interact) this.handleEnterExitOrDealership();
         this.vehicleCtrlIn.throttle = frameIn.throttle;
         this.vehicleCtrlIn.brake = frameIn.brake;
         this.vehicleCtrlIn.steer = frameIn.steer;
@@ -543,16 +624,17 @@ export class ApexGame {
       const rStart = performance.now();
       const focusPos = this.inCar ? this.playerVehicle.pos : this.playerChar.pos;
       this.world.updateStreaming(focusPos, this.activeGraphicsConfig);
-      this.world.updateAmbience(this.elapsedTime);
+      this.world.updateSeasonColors(this.weather.getSeasonLabel().toLowerCase(), this.weather.nightFactor);
+      this.world.updateAmbience(this.elapsedTime, this.activeGraphicsConfig);
 
+      // CRITICAL AAA SKY FIX: Pass camera.position so Rayleigh+Mie sky dome ALWAYS stays centered inside camera.far!
       this.weather.update(
         simDt || (this.screen === 'worldmap' ? 0 : dt * 0.25),
         this.elapsedTime,
         focusPos,
-        this.sunLight,
-        this.hemiLight,
-        this.scene,
-        this.renderer
+        this.camera.position,
+        this.activeGraphicsConfig.preset,
+        1.0
       );
 
       this.ai.update(
@@ -569,23 +651,32 @@ export class ApexGame {
         this.vfx.update(simDt);
       }
 
-      const camTarget = this.inCar ? this.playerVehicle.pos : this.playerChar.pos;
-      const camHeading = this.inCar ? this.playerVehicle.heading : this.playerChar.heading;
-      this.cameraRig.updateDriving(
-        this.camera,
-        isSimRunning ? dt : dt * 0.2,
-        this.elapsedTime,
-        camTarget,
-        camHeading,
-        this.inCar,
-        this.playerVehicle.measuredH,
-        this.lastTelemetry.forwardSpeedMps,
-        this.lastTelemetry.longitudinalG,
-        this.lastTelemetry.isBoosting,
-        this.screen === 'paused'
-      );
+      if (this.inCar) {
+        this.cameraRig.updateDriving(
+          this.camera,
+          isSimRunning ? dt : dt * 0.2,
+          this.elapsedTime,
+          this.playerVehicle.pos,
+          this.playerVehicle.heading,
+          true,
+          this.playerVehicle.measuredH,
+          this.lastTelemetry.forwardSpeedMps,
+          this.lastTelemetry.longitudinalG,
+          this.lastTelemetry.isBoosting,
+          this.screen === 'paused'
+        );
+      } else {
+        this.cameraRig.updateOnFoot(
+          this.camera,
+          isSimRunning ? dt : dt * 0.2,
+          this.playerChar.pos,
+          this.playerChar.heading,
+          this.playerChar.isAiming,
+          this.playerChar.isSprinting
+        );
+      }
 
-      this.renderer.render(this.scene, this.camera);
+      this.renderWorldFrame();
       const renderMs = performance.now() - rStart;
 
       const distLabel = getDistrictLabel(focusPos.x, focusPos.z);
@@ -598,7 +689,7 @@ export class ApexGame {
         this.lastTelemetry.isDrifting,
         this.lastTelemetry.isBoosting,
         this.inCar && isSimRunning,
-        this.weather.weather === 'storm' ? 1.0 : 0,
+        this.weather.getRainIntensity(),
         distLabel.includes('WATERFRONT') || distLabel.includes('DOCKS'),
         distLabel.includes('DOWNTOWN'),
         false,
@@ -631,21 +722,20 @@ export class ApexGame {
     this.menuShowcaseVehicle.brakeLightsMat.emissiveIntensity = 1.4;
 
     this.world.updateStreaming(this.menuShowcaseVehicle.pos, this.activeGraphicsConfig);
-    this.world.updateAmbience(this.elapsedTime);
+    this.world.updateAmbience(this.elapsedTime, this.activeGraphicsConfig);
     this.weather.update(
       dt,
       this.elapsedTime,
       this.menuShowcaseVehicle.pos,
-      this.sunLight,
-      this.hemiLight,
-      this.scene,
-      this.renderer
+      this.camera.position,
+      this.activeGraphicsConfig.preset,
+      1.0
     );
     this.ai.update(dt, this.elapsedTime, this.menuShowcaseVehicle.pos, 0, false, this.weather.nightFactor);
     this.cameraRig.updateMenuCinematic(this.camera, this.elapsedTime);
 
     const r0 = performance.now();
-    this.renderer.render(this.scene, this.camera);
+    this.renderWorldFrame();
     const renderMs = performance.now() - r0;
 
     this.audio.updateContinuousAudio(
@@ -682,6 +772,29 @@ export class ApexGame {
 
   private stepGameplaySimulation(dt: number, frameIn: DrivingInputState): void {
     this.stationCooldown = Math.max(0, this.stationCooldown - dt);
+    this.weaponFireCooldown = Math.max(0, this.weaponFireCooldown - dt);
+    this.hitMarkerTimer = Math.max(0, this.hitMarkerTimer - dt);
+    this.wantedHeat = Math.max(0, this.wantedHeat - dt * 0.35);
+    if (this.reloadTimer > 0) {
+      this.reloadTimer -= dt;
+      if (this.reloadTimer <= 0) {
+        this.reloadTimer = 0;
+        const ammo = this.weaponAmmo[this.playerChar.weaponId];
+        if (ammo && ammo.magMax > 0) {
+          if (ammo.reserve === 999) {
+            ammo.mag = ammo.magMax;
+          } else {
+            const need = ammo.magMax - ammo.mag;
+            const take = Math.min(need, ammo.reserve);
+            ammo.mag += take;
+            ammo.reserve -= take;
+          }
+          this.audio.playReload();
+          this.callbacks.onToast?.(`${getWeaponSpec(this.playerChar.weaponId).name} reloaded`, 'info');
+        }
+      }
+    }
+
     const s = this.saveSystem.state;
 
     if (this.inCar) {
@@ -780,17 +893,41 @@ export class ApexGame {
 
       s.career.distanceDrivenKm += (speedAbs * dt) / 1000;
     } else {
-      if (frameIn.interact) this.handleEnterExitOrDealership();
+      // === FULL GTA-STYLE ON-FOOT EXPLORATION & 7-WEAPON COMBAT ===
+      if (frameIn.weaponSlot !== null) {
+        this.selectWeaponBySlot(frameIn.weaponSlot);
+      } else if (frameIn.cycleWeaponDelta !== 0) {
+        this.cycleWeapon(frameIn.cycleWeaponDelta);
+      }
+      if (frameIn.cycleOutfit) {
+        this.cyclePlayerOutfit();
+      }
+      if (frameIn.reloadWeapon) {
+        this.reloadCurrentWeapon();
+      }
+
+      const wantFire = frameIn.fireWeapon || frameIn.fireWeaponJustPressed || this.pendingProgrammaticFire;
+      this.pendingProgrammaticFire = false;
+      const aimLocked = frameIn.aimWeapon || wantFire;
+      this.playerChar.setAiming(aimLocked);
+
       stepPlayerOnFoot(
         this.playerChar,
         frameIn.moveX,
         frameIn.moveZ,
         this.cameraRig.camYaw,
         frameIn.sprint,
-        false,
+        frameIn.jump,
         dt,
-        this.world.colliders
+        this.world.colliders,
+        aimLocked,
+        this.elapsedTime
       );
+
+      if (wantFire && this.weaponFireCooldown <= 0 && this.reloadTimer <= 0) {
+        this.fireCurrentWeapon();
+      }
+
       updateVehicleVisualLights(this.playerVehicle, this.elapsedTime, this.weather.nightFactor);
       const finished = this.missions.update(
         dt,
@@ -842,37 +979,48 @@ export class ApexGame {
             this.triggerHaptic([14, 20, 14]);
             this.callbacks.onToast?.(`${st.name}: Repaired 100% & Nitro Refilled (Free)`, 'success');
           } else if (!this.inCar) {
-            this.nearbyPrompt = useTouchText ? `Tap ENTER · ${this.playerVehicle.spec.name}` : `[E] Enter Vehicle · ${st.name}`;
+            this.nearbyPrompt = useTouchText ? `Tap ENTER · ${this.playerVehicle.spec.name}` : `[E] Enter ${this.playerVehicle.spec.name} · ${st.name}`;
             this.nearbyPromptIsAction = true;
             this.nearbyInteractShortLabel = 'ENTER';
           }
-        } else {
-          this.nearbyPrompt = useTouchText ? `Tap ENTER · ${st.name} Dealership` : `[E] Enter ${st.name} Dealership`;
+        } else if (this.inCar && focusSpeed < 1.8) {
+          this.nearbyPrompt = useTouchText
+            ? `Tap GARAGE for ${st.name} · Tap EXIT for On-Foot Weapons`
+            : `[G] Enter ${st.name} Dealership · [E] Exit Car`;
           this.nearbyPromptIsAction = true;
-          this.nearbyInteractShortLabel = 'DEALER';
+          this.nearbyInteractShortLabel = 'EXIT';
         }
       }
     }
 
     if (!this.inCar && !this.nearbyPrompt) {
       const dOwn = Math.hypot(this.playerVehicle.pos.x - this.playerChar.pos.x, this.playerVehicle.pos.z - this.playerChar.pos.z);
-      if (dOwn < 4.0) {
-        this.nearbyPrompt = useTouchText ? `Tap ENTER · ${this.playerVehicle.spec.name}` : `[E] Enter ${this.playerVehicle.spec.name}`;
+      if (dOwn < 6.5) {
+        this.nearbyPrompt = useTouchText
+          ? `Tap ENTER · Drive ${this.playerVehicle.spec.name}`
+          : `[E] Enter ${this.playerVehicle.spec.name} · 1-7 Weapons · Click/F Fire`;
         this.nearbyPromptIsAction = true;
         this.nearbyInteractShortLabel = 'ENTER';
       } else {
-        const parked = this.ai.findNearestEnterableCar(this.playerChar.pos, 4.4);
+        const parked = this.ai.findNearestEnterableCar(this.playerChar.pos, 7.5);
         if (parked) {
           this.nearbyPrompt = useTouchText
             ? `Tap ENTER · Drive ${parked.vehicle.spec.name}`
-            : `[E] Drive ${parked.vehicle.spec.name}`;
+            : `[E] Drive ${parked.vehicle.spec.name} · 1-7 Weapons · Click/F Fire`;
           this.nearbyPromptIsAction = true;
           this.nearbyInteractShortLabel = 'DRIVE';
         } else {
-          this.nearbyPrompt = useTouchText ? 'Move closer to any parked car to enter' : '[E] Enter Vehicle · [G] Garage · [M] Map';
+          this.nearbyPrompt = useTouchText
+            ? 'ON FOOT · Move near any car & tap ENTER · Tap WEAPON / FIRE'
+            : 'ON FOOT · [WASD] Walk · [1-7] Weapons · [Click / F] Fire · [E] Enter Vehicle';
         }
       }
-    } else if (this.inCar && !this.nearbyPrompt && useTouchText && focusSpeed < 1.2) {
+    } else if (this.inCar && !this.nearbyPrompt) {
+      // ALWAYS give clear, immediate Exit Car hint while driving!
+      this.nearbyPrompt = useTouchText
+        ? 'Tap EXIT anytime to get out of car & use weapons!'
+        : '[E] Exit Car & Explore on Foot · [J] Events · [M] Map';
+      this.nearbyPromptIsAction = true;
       this.nearbyInteractShortLabel = 'EXIT';
     }
 
@@ -999,59 +1147,239 @@ export class ApexGame {
     }
   }
 
+  // ==================== GTA-STYLE ON-FOOT WEAPONS & COMBAT ====================
+  public selectWeaponBySlot(slot: number): void {
+    const spec = WEAPON_SPECS.find((w) => w.slot === slot);
+    if (!spec) return;
+    this.reloadTimer = 0;
+    this.playerChar.setWeapon(spec.id);
+    this.audio.playUiClick();
+    this.triggerHaptic(8);
+    const a = this.weaponAmmo[spec.id];
+    this.callbacks.onToast?.(
+      spec.id === 'fists' ? `Equipped: ${spec.name}` : `Equipped: ${spec.name} (${a.mag}/${a.reserve === 999 ? '∞' : a.reserve})`,
+      'info'
+    );
+    this.emitHudSnapshot();
+  }
+
+  public cycleWeapon(delta: number): void {
+    const curSpec = getWeaponSpec(this.playerChar.weaponId);
+    const nextSlot = ((curSpec.slot - 1 + (delta >= 0 ? 1 : -1) + WEAPON_SPECS.length) % WEAPON_SPECS.length) + 1;
+    this.selectWeaponBySlot(nextSlot);
+  }
+
+  public reloadCurrentWeapon(): void {
+    if (this.inCar) return;
+    const id = this.playerChar.weaponId;
+    if (id === 'fists' || this.reloadTimer > 0) return;
+    const a = this.weaponAmmo[id];
+    if (!a || a.magMax <= 0 || a.mag >= a.magMax) return;
+    if (a.reserve <= 0) {
+      this.callbacks.onToast?.('Out of reserve ammo', 'warn');
+      return;
+    }
+    this.reloadTimer = id === 'shotgun' || id === 'sniper' || id === 'rpg' ? 1.55 : 1.15;
+    this.audio.playReload();
+    this.callbacks.onToast?.('Reloading...', 'info');
+  }
+
+  public triggerFireWeaponPublic(): void {
+    if (this.screen !== 'playing' || this.inCar) return;
+    this.pendingProgrammaticFire = true;
+    if (this.weaponFireCooldown <= 0 && this.reloadTimer <= 0) {
+      this.pendingProgrammaticFire = false;
+      this.fireCurrentWeapon();
+    }
+  }
+
+  public cyclePlayerOutfit(): void {
+    if (this.inCar) return;
+    const next: HumanOutfitId = this.playerChar.currentOutfit === 'player_street' ? 'player_tactical' : 'player_street';
+    this.playerChar.setOutfit(next);
+    this.audio.playUiClick();
+    this.callbacks.onToast?.(`Outfit: ${this.playerChar.outfitLabel}`, 'info');
+    this.emitHudSnapshot();
+  }
+
+  private fireCurrentWeapon(): void {
+    const id = this.playerChar.weaponId;
+    const spec = getWeaponSpec(id);
+    const ammo = this.weaponAmmo[id];
+    this.weaponFireCooldown = 1 / Math.max(0.4, spec.fireRate);
+
+    if (id === 'fists') {
+      const atkKind = this.meleeToggle;
+      this.meleeToggle = this.meleeToggle === 'punch' ? 'kick' : 'punch';
+      this.playerChar.triggerAttack(atkKind);
+      this.audio.playWeaponFire('punch');
+      this.triggerHaptic(14);
+
+      const origin = this.tmpScratchA.set(this.playerChar.pos.x, this.playerChar.pos.y + 1.25, this.playerChar.pos.z);
+      const dir = this.tmpScratchB.set(Math.sin(this.playerChar.heading), 0, Math.cos(this.playerChar.heading));
+      const hit = this.ai.applyWeaponHitToNPC(origin, dir, spec.range, spec.damage * 1.4, true);
+      if (hit) {
+        this.hitMarkerTimer = 0.28;
+        this.cameraRig.addShake(0.14);
+        this.vfx.emitSparks(hit.hitPos, dir, 6);
+        this.wantedHeat = Math.min(5, this.wantedHeat + (hit.isPolice ? 2.2 : 0.6));
+        this.callbacks.onToast?.(hit.downed ? 'Target knocked out!' : (atkKind === 'kick' ? 'Roundhouse Kick Hit!' : 'Punch Landed!'), 'success');
+      }
+      return;
+    }
+
+    if (!ammo || ammo.mag <= 0) {
+      this.audio.playUiClick();
+      if (ammo && ammo.reserve > 0) {
+        this.reloadCurrentWeapon();
+      } else {
+        this.callbacks.onToast?.('No ammo — press R to restock or switch weapons [1-7]', 'warn');
+        // Emergency street resupply from unlimited reserve for open-world fun
+        if (ammo) {
+          ammo.reserve = ammo.magMax * 3;
+          this.reloadCurrentWeapon();
+        }
+      }
+      return;
+    }
+
+    ammo.mag = Math.max(0, ammo.mag - 1);
+    this.playerChar.triggerRecoil();
+    this.audio.playWeaponFire(spec.soundKind);
+    this.triggerHaptic(spec.isExplosive ? [28, 35, 28] : 12);
+    this.cameraRig.addShake(spec.recoil * 0.9);
+
+    // World-space muzzle position
+    this.playerChar.group.updateMatrixWorld(true);
+    const muzzlePos = new THREE.Vector3();
+    this.playerChar.muzzlePoint.getWorldPosition(muzzlePos);
+
+    // Camera/aim ray direction (hits straight through crosshair!)
+    const camDir = new THREE.Vector3();
+    this.camera.getWorldDirection(camDir);
+    // Flatten slight upward camera bias toward crosshair center in third-person
+    const aimOrigin = new THREE.Vector3().copy(muzzlePos);
+    const targetPoint = new THREE.Vector3().copy(this.camera.position).addScaledVector(camDir, spec.range);
+    const baseDir = targetPoint.clone().sub(aimOrigin).normalize();
+
+    if (spec.isExplosive) {
+      const impactDist = 36;
+      const impactPos = new THREE.Vector3().copy(aimOrigin).addScaledVector(baseDir, impactDist);
+      impactPos.y = Math.max(getDriveHeight(impactPos.x, impactPos.z) + 0.35, impactPos.y);
+      this.vfx.emitMuzzleFlash(muzzlePos, baseDir);
+      this.vfx.emitTracer(muzzlePos, impactPos, 0xff6b2b);
+      this.vfx.emitExplosion(impactPos);
+      this.audio.playExplosion();
+      this.cameraRig.addShake(0.95);
+      this.ai.panicPedestriansNear(impactPos, 42);
+      this.wantedHeat = Math.min(5, this.wantedHeat + 2.0);
+      this.callbacks.onToast?.('RPG-7 Detonation!', 'warn');
+      return;
+    }
+
+    this.vfx.emitMuzzleFlash(muzzlePos, baseDir);
+    this.ai.panicPedestriansNear(muzzlePos, 32);
+
+    let anyHit = false;
+    for (let p = 0; p < spec.pellets; p++) {
+      const spreadX = (Math.random() - 0.5) * spec.spread * 2;
+      const spreadY = (Math.random() - 0.5) * spec.spread * 2;
+      const shotDir = baseDir.clone();
+      shotDir.x += spreadX;
+      shotDir.y += spreadY;
+      shotDir.normalize();
+
+      const endPos = new THREE.Vector3().copy(aimOrigin).addScaledVector(shotDir, Math.min(spec.range, 85));
+      endPos.y = Math.max(getDriveHeight(endPos.x, endPos.z) + 0.05, endPos.y);
+      this.vfx.emitTracer(muzzlePos, endPos, spec.tracerColor);
+
+      const hit = this.ai.applyWeaponHitToNPC(aimOrigin, shotDir, spec.range, spec.damage, false);
+      if (hit) {
+        anyHit = true;
+        this.vfx.emitSparks(hit.hitPos, shotDir.clone().negate(), 6);
+        this.wantedHeat = Math.min(5, this.wantedHeat + (hit.isPolice ? 1.8 : 0.45));
+        if (hit.downed) {
+          this.callbacks.onToast?.(hit.isPolice ? 'Solara PD alerted — Police heat raised!' : 'Target neutralized', 'warn');
+        }
+      }
+    }
+
+    if (anyHit) {
+      this.hitMarkerTimer = 0.24;
+    }
+  }
+
   public handleEnterExitOrDealershipPublic(): void {
     if (this.screen === 'playing') this.handleEnterExitOrDealership();
   }
 
   private handleEnterExitOrDealership(): void {
-    const focusPos = this.inCar ? this.playerVehicle.pos : this.playerChar.pos;
-    for (const st of SERVICE_STATIONS) {
-      if (st.type === 'dealership' && Math.hypot(focusPos.x - st.x, focusPos.z - st.z) < (st.radius ?? 15) + 1.5) {
-        this.openGarage(this.saveSystem.state.equippedVehicleId, true);
-        return;
-      }
-    }
-
     if (this.inCar) {
-      if (Math.abs(this.lastTelemetry.forwardSpeedMps) > 4.0) {
-        this.callbacks.onToast?.('Slow down before exiting vehicle', 'warn');
-        return;
-      }
+      // CRITICAL USER REQUEST FIX: Exiting car NEVER gets blocked by speed > 4.0 or manual transmission!
+      // Immediately bring vehicle smoothly to rest and step player out safely onto the street!
+      const curSpeed = Math.abs(this.lastTelemetry?.forwardSpeedMps ?? 0);
       this.inCar = false;
       this.playerVehicle.occupiedByPlayer = false;
+      this.playerVehicle.speed = 0;
+      this.playerVehicle.vel.set(0, 0, 0);
       this.physics.unmountPlayerVehicle();
-      const sideX = this.playerVehicle.pos.x - Math.cos(this.playerVehicle.heading) * 2.1;
-      const sideZ = this.playerVehicle.pos.z + Math.sin(this.playerVehicle.heading) * 2.1;
-      this.onFootPos.set(sideX, getDriveHeight(sideX, sideZ), sideZ);
+
+      // Step out onto clean open curb/sidewalk beside the car (fallback right side if blocked)
+      const hdg = this.playerVehicle.heading;
+      const side1X = this.playerVehicle.pos.x - Math.cos(hdg) * 2.35;
+      const side1Z = this.playerVehicle.pos.z + Math.sin(hdg) * 2.35;
+      const side2X = this.playerVehicle.pos.x + Math.cos(hdg) * 2.35;
+      const side2Z = this.playerVehicle.pos.z - Math.sin(hdg) * 2.35;
+      let pickX = side1X;
+      let pickZ = side1Z;
+      if (this.cameraRig.isPointInsideBuilding(pickX, getDriveHeight(pickX, pickZ) + 1, pickZ)) {
+        pickX = side2X;
+        pickZ = side2Z;
+      }
+      if (this.cameraRig.isPointInsideBuilding(pickX, getDriveHeight(pickX, pickZ) + 1, pickZ)) {
+        pickX = this.playerVehicle.pos.x;
+        pickZ = this.playerVehicle.pos.z;
+      }
+      this.onFootPos.set(pickX, getDriveHeight(pickX, pickZ), pickZ);
       this.playerChar.pos.copy(this.onFootPos);
-      this.playerChar.heading = this.playerVehicle.heading;
+      this.playerChar.velY = 0;
+      this.playerChar.heading = hdg;
       this.playerChar.group.position.copy(this.playerChar.pos);
       this.playerChar.group.rotation.y = this.playerChar.heading;
-      this.playerChar.group.visible = true;
-      this.cameraRig.snapBehind(this.playerChar.pos, this.playerChar.heading, 1.7);
+      this.playerChar.setVisible(true);
+      this.playerChar.setWeapon(this.playerChar.weaponId === 'fists' ? 'pistol' : this.playerChar.weaponId);
+      this.playerVehicle.group.visible = true;
+      setVehicleViewModeVisuals(this.playerVehicle, 'chase');
+      this.cameraRig.snapBehind(this.playerChar.pos, this.playerChar.heading, 1.72);
       this.syncMobileState();
-      this.triggerHaptic(12);
+      this.triggerHaptic([14, 18, 14]);
+      this.audio.playUiClick();
       this.callbacks.onToast?.(
-        this.touchEnabled ? 'Exited Vehicle — Use left joystick to walk & tap ENTER near any car' : 'Exited Vehicle — Press E near any car to enter',
-        'info'
+        this.touchEnabled
+          ? `Exited ${this.playerVehicle.spec.name}${curSpeed > 4 ? ' (braked)' : ''} — Walk, tap FIRE / WEAPON, or ENTER any car`
+          : `Exited ${this.playerVehicle.spec.name} — On Foot! [WASD] Walk · [1-7] Weapons · [Click/F] Fire · [E] Enter Car`,
+        'success'
       );
+      this.emitHudSnapshot();
     } else {
       const dOwn = Math.hypot(
         this.playerVehicle.pos.x - this.playerChar.pos.x,
         this.playerVehicle.pos.z - this.playerChar.pos.z
       );
-      if (dOwn < 4.2) {
+      if (dOwn < 6.5) {
         this.inCar = true;
         this.playerVehicle.occupiedByPlayer = true;
-        this.playerChar.group.visible = false;
+        this.playerVehicle.group.visible = true;
+        this.playerChar.setVisible(false);
         this.mountPhysicsForCurrentCar(this.playerVehicle.pos, this.playerVehicle.heading);
         this.cameraRig.snapBehind(this.playerVehicle.pos, this.playerVehicle.heading, this.playerVehicle.measuredH);
         this.applyCockpitVisibility();
         this.syncMobileState();
         this.triggerHaptic(12);
         this.callbacks.onToast?.(`Driving ${this.playerVehicle.spec.name}`, 'info');
+        this.emitHudSnapshot();
       } else {
-        const parked = this.ai.findNearestEnterableCar(this.playerChar.pos, 4.6);
+        const parked = this.ai.findNearestEnterableCar(this.playerChar.pos, 7.5);
         if (parked) {
           const pos = parked.vehicle.pos.clone();
           const hdg = parked.vehicle.heading;
@@ -1062,15 +1390,17 @@ export class ApexGame {
           this.playerVehicle.group.rotation.y = hdg;
           this.inCar = true;
           this.playerVehicle.occupiedByPlayer = true;
-          this.playerChar.group.visible = false;
+          this.playerVehicle.group.visible = true;
+          this.playerChar.setVisible(false);
           this.mountPhysicsForCurrentCar(pos, hdg);
           this.cameraRig.snapBehind(pos, hdg, this.playerVehicle.measuredH);
           this.applyCockpitVisibility();
           this.syncMobileState();
           this.triggerHaptic(12);
-          this.callbacks.onToast?.(`Entered ${parked.vehicle.spec.name}`, 'info');
+          this.callbacks.onToast?.(`Entered ${parked.vehicle.spec.name}`, 'success');
+          this.emitHudSnapshot();
         } else {
-          this.callbacks.onToast?.('Move closer to a vehicle to enter', 'warn');
+          this.callbacks.onToast?.('Walk closer to your car or any parked vehicle to enter [E]', 'warn');
         }
       }
     }
@@ -1114,18 +1444,13 @@ export class ApexGame {
   }
 
   private applyCockpitVisibility(): void {
-    const isCockpit = this.inCar && this.cameraRig.mode === 'Cockpit';
-    const isHood = this.inCar && this.cameraRig.mode === 'Hood';
+    const modeStr = this.inCar ? this.cameraRig.mode.toLowerCase() : 'chase';
+    setVehicleViewModeVisuals(this.playerVehicle, modeStr);
     const outer = this.playerVehicle.bodyGroup.getObjectByName('outerBody');
-    if (this.playerVehicle.cockpitGroup) {
-      this.playerVehicle.cockpitGroup.visible = isCockpit;
-      const hood = this.playerVehicle.cockpitGroup.getObjectByName('cockpitHood');
-      if (hood) hood.visible = isHood;
+    if (outer) {
+      // In Cockpit view, hide opaque exterior roof shell so scenic panoramic windshield + sleek digital dash stay crystal clear!
+      outer.visible = !(this.inCar && this.cameraRig.mode === 'Cockpit');
     }
-    if (this.playerVehicle.steeringWheelMesh) {
-      this.playerVehicle.steeringWheelMesh.visible = isCockpit;
-    }
-    if (outer) outer.visible = !isCockpit;
   }
 
   public cycleCamera(): void {
@@ -1505,7 +1830,7 @@ export class ApexGame {
 
   public setWeatherMode(mode: WeatherMode): void {
     if (!this.weather) return;
-    this.weather.setWeather(mode, true);
+    this.weather.setWeather(mode, false);
     this.audio.playUiClick();
     this.callbacks.onToast?.(`Weather: ${mode.toUpperCase()}`, 'info');
   }
@@ -1614,12 +1939,14 @@ export class ApexGame {
   private applyResolutionAndSystems(): void {
     const baseDpr = Math.min(window.devicePixelRatio || 1, this.activeGraphicsConfig.maxDpr);
     this.renderer.setPixelRatio(Math.max(0.55, baseDpr * this.lastAppliedScale));
-    this.renderer.setSize(this.renderer.domElement.clientWidth || window.innerWidth, this.renderer.domElement.clientHeight || window.innerHeight, false);
+    const w = this.renderer.domElement.clientWidth || window.innerWidth;
+    const h = this.renderer.domElement.clientHeight || window.innerHeight;
+    this.renderer.setSize(w, h, false);
+    if (this.postPipeline) this.postPipeline.setSize(w, h);
 
     if (this.vfx) this.vfx.setQualityScale(this.activeGraphicsConfig.particleScale);
     if (this.weather) {
-      this.weather.setParticleScale(this.activeGraphicsConfig.particleScale);
-      this.weather.setIblEnabled(this.activeGraphicsConfig.reflectionQuality !== 'off');
+      this.applyTimeAndWeatherFromSettings();
     }
     if (this.ai) {
       this.ai.applyQualityPreset(this.activeGraphicsConfig.preset);
@@ -2105,6 +2432,15 @@ export class ApexGame {
       canInteract: this.nearbyPromptIsAction,
       interactActionLabel: this.nearbyInteractShortLabel,
       simplifiedHud: this.saveSystem.state.settings.simplifiedHud,
+      weaponId: this.playerChar?.weaponId ?? 'pistol',
+      weaponSlot: getWeaponSpec(this.playerChar?.weaponId ?? 'pistol').slot,
+      weaponName: getWeaponSpec(this.playerChar?.weaponId ?? 'pistol').name,
+      ammoMag: this.weaponAmmo[this.playerChar?.weaponId ?? 'pistol']?.mag ?? 12,
+      ammoReserve: this.weaponAmmo[this.playerChar?.weaponId ?? 'pistol']?.reserve ?? 999,
+      isReloading: this.reloadTimer > 0,
+      outfitLabel: this.playerChar?.outfitLabel ?? 'Solara Streetwear',
+      hitMarkerTimer: this.hitMarkerTimer,
+      wantedHeat: this.wantedHeat,
     });
   }
 
@@ -2204,6 +2540,8 @@ export class ApexGame {
     this.showroom?.dispose();
     this.playerVehicle?.dispose();
     this.menuShowcaseVehicle?.dispose();
+    this.weather?.dispose();
+    this.postPipeline?.dispose();
     this.renderer.dispose();
   }
 }
