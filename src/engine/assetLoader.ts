@@ -60,6 +60,13 @@ export interface LoadedAssets {
     magnolia: THREE.Group | null;
     coastal: THREE.Group | null;
   };
+  weapons: {
+    pistol: THREE.Group | null;
+    assaultRifle: THREE.Group | null;
+    shotgun: THREE.Group | null;
+    smg: THREE.Group | null;
+    sniper: THREE.Group | null;
+  };
   models: {
     barrier01: THREE.Group | null;
     barrier02: THREE.Group | null;
@@ -584,6 +591,11 @@ export async function preloadAllAssets(
           step('Coastal tree ready');
           return m;
         }),
+      () => loadGLTF('/assets/weapons/pistol.glb'),
+      () => loadGLTF('/assets/weapons/assault_rifle.glb'),
+      () => loadGLTF('/assets/weapons/shotgun.glb'),
+      () => loadGLTF('/assets/weapons/smg.glb'),
+      () => loadGLTF('/assets/weapons/sniper.glb'),
       () =>
         loadGLTF('/assets/props/concrete_road_barrier/concrete_road_barrier_1k.gltf').then((m) => {
           step('Barriers ready');
@@ -627,6 +639,11 @@ export async function preloadAllAssets(
       montereyPine,
       magnolia,
       coastal,
+      wepPistol,
+      wepRifle,
+      wepShotgun,
+      wepSmg,
+      wepSniper,
       barrier01,
       hydrant,
       trashCan,
@@ -694,6 +711,13 @@ export async function preloadAllAssets(
       montereyPine,
       magnolia,
       coastal,
+    },
+    weapons: {
+      pistol: wepPistol,
+      assaultRifle: wepRifle,
+      shotgun: wepShotgun,
+      smg: wepSmg,
+      sniper: wepSniper,
     },
     models: {
       barrier01,

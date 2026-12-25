@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { LoadedAssets } from './assetLoader';
 import { enhanceSSSFresnelMaterial, SharedShaderUniforms } from './shaders';
+import { buildWeaponMesh, WeaponId } from './weapons';
 import { BuildingCollider, getDriveHeight, WATER_LEVEL, WORLD_HALF } from './worldData';
 
 export interface PlayerCharacter {
@@ -11,6 +12,11 @@ export interface PlayerCharacter {
   walkAction: THREE.AnimationAction | null;
   runAction: THREE.AnimationAction | null;
   activeAnim: 'idle' | 'walk' | 'run';
+  weaponId: WeaponId;
+  weaponMount: THREE.Group;
+  recoilKick: number;
+  attackTimer: number;
+  setWeapon: (id: WeaponId) => void;
   // Optional fallback limbs if GLB is unavailable
   leftLeg?: THREE.Group;
   rightLeg?: THREE.Group;
@@ -133,13 +139,30 @@ export function createPlayerCharacter(
   const startY = getDriveHeight(startX, startZ);
   group.position.set(startX, startY, startZ);
 
-  return {
+  const weaponMount = new THREE.Group();
+  weaponMount.position.set(0.32, 1.18, 0.36);
+  group.add(weaponMount);
+
+  const playerObj: PlayerCharacter = {
     group,
     mixer,
     idleAction,
     walkAction,
     runAction,
     activeAnim: 'idle',
+    weaponId: 'fists',
+    weaponMount,
+    recoilKick: 0,
+    attackTimer: 0,
+    setWeapon(id: WeaponId) {
+      playerObj.weaponId = id;
+      while (weaponMount.children.length > 0) {
+        weaponMount.remove(weaponMount.children[0]);
+      }
+      const mesh = buildWeaponMesh(id, assets);
+      if (mesh) weaponMount.add(mesh);
+      weaponMount.visible = id !== 'fists';
+    },
     leftLeg,
     rightLeg,
     leftArm,
@@ -151,6 +174,7 @@ export function createPlayerCharacter(
     onGround: true,
     visible: true,
   };
+  return playerObj;
 }
 
 function transitionAnim(p: PlayerCharacter, next: 'idle' | 'walk' | 'run'): void {
@@ -220,6 +244,20 @@ export function stepPlayerOnFoot(
   if (p.mixer) {
     p.mixer.update(dt);
   }
+
+  // Smooth weapon recoil kick & melee attack forward lunge recovery
+  if (p.recoilKick > 0.001) {
+    p.recoilKick = Math.max(0, p.recoilKick - dt * 4.2);
+  }
+  if (p.attackTimer > 0) {
+    p.attackTimer = Math.max(0, p.attackTimer - dt);
+  }
+  p.weaponMount.position.set(
+    0.32,
+    p.weaponId === 'rpg' ? 1.48 : 1.18,
+    0.36 - p.recoilKick * 0.24
+  );
+  p.weaponMount.rotation.x = -p.recoilKick * 0.45;
 
   p.pos.x = Math.max(-WORLD_HALF + 20, Math.min(WORLD_HALF - 20, p.pos.x));
   p.pos.z = Math.max(-WORLD_HALF + 20, Math.min(WORLD_HALF - 20, p.pos.z));

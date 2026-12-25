@@ -783,4 +783,132 @@ export class SoundEngine {
     osc.start(now);
     osc.stop(now + 0.19);
   }
+
+  private getNoiseBuffer(duration = 1.2): AudioBuffer | null {
+    if (!this.ctx) return null;
+    const len = Math.floor(this.ctx.sampleRate * duration);
+    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+    return buf;
+  }
+
+  playPunch(heavy = false): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(heavy ? 165 : 210, now);
+    osc.frequency.exponentialRampToValueAtTime(42, now + (heavy ? 0.16 : 0.11));
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(heavy ? 0.42 : 0.28, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + (heavy ? 0.18 : 0.12));
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.19);
+
+    const nBuf = this.getNoiseBuffer(0.09);
+    if (nBuf) {
+      const ns = this.ctx.createBufferSource();
+      ns.buffer = nBuf;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(heavy ? 950 : 1400, now);
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(heavy ? 0.28 : 0.18, now);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+      ns.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.masterGain);
+      ns.start(now);
+    }
+  }
+
+  playGunshot(kind: 'pistol' | 'smg' | 'rifle' | 'shotgun' | 'sniper' | 'rpg', distScale = 1.0): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const vol = Math.max(0.06, Math.min(1.0, distScale));
+    const now = this.ctx.currentTime;
+
+    const cfg =
+      kind === 'shotgun'
+        ? { f0: 210, f1: 38, dur: 0.36, cutoff: 1450, gain: 0.62, tail: 0.42 }
+        : kind === 'sniper'
+        ? { f0: 260, f1: 42, dur: 0.48, cutoff: 2600, gain: 0.66, tail: 0.56 }
+        : kind === 'rifle'
+        ? { f0: 225, f1: 48, dur: 0.24, cutoff: 2200, gain: 0.48, tail: 0.28 }
+        : kind === 'smg'
+        ? { f0: 280, f1: 72, dur: 0.14, cutoff: 2700, gain: 0.34, tail: 0.15 }
+        : kind === 'rpg'
+        ? { f0: 140, f1: 60, dur: 0.65, cutoff: 680, gain: 0.52, tail: 0.7 }
+        : { f0: 250, f1: 62, dur: 0.2, cutoff: 2400, gain: 0.42, tail: 0.22 };
+
+    // Supersonic crack / chamber punch
+    const osc = this.ctx.createOscillator();
+    osc.type = kind === 'rpg' ? 'sawtooth' : 'triangle';
+    osc.frequency.setValueAtTime(cfg.f0, now);
+    osc.frequency.exponentialRampToValueAtTime(cfg.f1, now + cfg.dur * 0.65);
+    const og = this.ctx.createGain();
+    og.gain.setValueAtTime(cfg.gain * 0.75 * vol, now);
+    og.gain.exponentialRampToValueAtTime(0.001, now + cfg.dur * 0.7);
+    osc.connect(og);
+    og.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + cfg.dur * 0.72);
+
+    // Filtered noise gunshot tail + street echo
+    const nBuf = this.getNoiseBuffer(cfg.tail);
+    if (nBuf) {
+      const ns = this.ctx.createBufferSource();
+      ns.buffer = nBuf;
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = kind === 'rpg' ? 'bandpass' : 'lowpass';
+      lp.frequency.setValueAtTime(cfg.cutoff, now);
+      lp.frequency.exponentialRampToValueAtTime(220, now + cfg.tail);
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(cfg.gain * vol, now);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + cfg.tail);
+      ns.connect(lp);
+      lp.connect(ng);
+      ng.connect(this.masterGain);
+      ns.start(now);
+    }
+  }
+
+  playExplosion(intensity = 1.0): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const v = Math.max(0.2, Math.min(1.25, intensity));
+
+    // Sub-bass shockwave boom
+    const sub = this.ctx.createOscillator();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(98, now);
+    sub.frequency.exponentialRampToValueAtTime(22, now + 0.85);
+    const sg = this.ctx.createGain();
+    sg.gain.setValueAtTime(0.82 * v, now);
+    sg.gain.exponentialRampToValueAtTime(0.001, now + 1.1);
+    sub.connect(sg);
+    sg.connect(this.masterGain);
+    sub.start(now);
+    sub.stop(now + 1.15);
+
+    // Roaring fireball & tumbling debris tail
+    const nBuf = this.getNoiseBuffer(1.65);
+    if (nBuf) {
+      const ns = this.ctx.createBufferSource();
+      ns.buffer = nBuf;
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(1650, now);
+      lp.frequency.exponentialRampToValueAtTime(140, now + 1.55);
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(0.76 * v, now);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + 1.6);
+      ns.connect(lp);
+      lp.connect(ng);
+      ng.connect(this.masterGain);
+      ns.start(now);
+    }
+  }
 }

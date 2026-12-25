@@ -1,8 +1,11 @@
 import * as THREE from 'three';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { SoundEngine } from './audio';
 import { LoadedAssets } from './assetLoader';
 import { PhysicsWorld } from './physicsWorld';
 import { SharedShaderUniforms } from './shaders';
+import { VFXSystem } from './vfxSystem';
+import { buildWeaponMesh } from './weapons';
 import {
   createVehicleMesh,
   stepVehiclePhysics,
@@ -12,6 +15,8 @@ import {
 } from './vehicles';
 import { BuildingCollider, getDriveHeight, getTerrainHeight, ROAD_NODES, ROAD_SEGMENTS, WATER_LEVEL } from './worldData';
 import { WorldObjects } from './worldBuilder';
+
+export type NPCAttitude = 'civilian' | 'brawler' | 'gang';
 
 export interface TrafficAgent {
   vehicle: VehicleInstance;
@@ -34,11 +39,16 @@ export interface PedestrianAgent {
   speed: number;
   paused: boolean;
   phase: number;
-  // Injured / knocked-down state when hit by a vehicle!
+  // Injured / knocked-down state & combat AI attitude!
   downTimer: number;
   knockVel: THREE.Vector3;
   knockRotVel: number;
   standPos: THREE.Vector3;
+  attitude: NPCAttitude;
+  hp: number;
+  hostile: boolean;
+  fleeTimer: number;
+  combatCooldown: number;
 }
 
 export interface AnimalAgent {
@@ -65,6 +75,17 @@ export interface AIUpdateEvents {
   playerHitTraffic: boolean;
   nearMissCount: number;
   nearestCopDist: number;
+  playerTookDamage: number;
+  enemyShotFired: boolean;
+}
+
+export interface CombatShotResult {
+  hitPed: boolean;
+  hitCar: boolean;
+  hitWorld: boolean;
+  exploded: boolean;
+  hitPos: THREE.Vector3;
+  killedPed: boolean;
 }
 
 export interface AISystem {
@@ -75,6 +96,31 @@ export interface AISystem {
   pedestrians: PedestrianAgent[];
   animals: AnimalAgent[];
   hailNearestTraffic: (pos: THREE.Vector3) => boolean;
+  alertNearby: (pos: THREE.Vector3, radius: number, provokeHostiles?: boolean) => void;
+  resolveMelee: (
+    origin: THREE.Vector3,
+    heading: number,
+    damage: number,
+    isHeavy: boolean,
+    vfx: VFXSystem,
+    audio: SoundEngine
+  ) => { hits: number; kills: number };
+  resolveShot: (
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    range: number,
+    damage: number,
+    isExplosive: boolean,
+    vfx: VFXSystem,
+    audio: SoundEngine
+  ) => CombatShotResult;
+  triggerExplosion: (
+    pos: THREE.Vector3,
+    radius: number,
+    force: number,
+    vfx: VFXSystem,
+    audio: SoundEngine
+  ) => { pedHits: number; carHits: number };
   update: (
     dt: number,
     time: number,
@@ -84,7 +130,9 @@ export interface AISystem {
     wantedLevel: number,
     nightFactor: number,
     world: WorldObjects,
-    colliders: BuildingCollider[]
+    colliders: BuildingCollider[],
+    vfx?: VFXSystem,
+    audio?: SoundEngine
   ) => AIUpdateEvents;
   getAudioEmitters: () => SpatialAudioEmitter[];
 }
@@ -261,6 +309,14 @@ export function createAISystem(
 
     const startPos = waypoints[startIdx % waypoints.length];
     root.position.copy(startPos);
+    const attitude: NPCAttitude = idx % 5 === 0 ? 'gang' : idx % 5 === 3 ? 'brawler' : 'civilian';
+    if (attitude === 'gang') {
+      const gun = buildWeaponMesh('pistol', assets);
+      if (gun) {
+        gun.position.set(0.28, 1.12, 0.34);
+        root.add(gun);
+      }
+    }
     scene.add(root);
 
     pedestrians.push({
@@ -277,6 +333,11 @@ export function createAISystem(
       knockVel: new THREE.Vector3(),
       knockRotVel: 0,
       standPos: startPos.clone(),
+      attitude,
+      hp: attitude === 'brawler' ? 120 : attitude === 'gang' ? 105 : 75,
+      hostile: false,
+      fleeTimer: 0,
+      combatCooldown: 0.5 + (idx % 4) * 0.25,
     });
   };
 
@@ -480,11 +541,196 @@ export function createAISystem(
       best.vehicle.speed = 0;
       return true;
     },
-    update(dt, time, playerPos, playerVel, playerVehicle, wantedLevel, nightFactor, world, colliders) {
+    alertNearby(pos, radius, provokeHostiles = true) {
+      for (const p of pedestrians) {
+        const d = Math.hypot(p.group.position.x - pos.x, p.group.position.z - pos.z);
+        if (d < radius && p.downTimer <= 0) {
+          if (p.attitude === 'civilian') {
+            p.fleeTimer = 8.0;
+          } else if (provokeHostiles) {
+            p.hostile = true;
+          }
+        }
+      }
+    },
+    resolveMelee(origin, heading, damage, isHeavy, vfx, audio) {
+      let hits = 0;
+      let kills = 0;
+      const fx = Math.sin(heading);
+      const fz = Math.cos(heading);
+      for (const p of pedestrians) {
+        if (p.downTimer > 0) continue;
+        const dx = p.group.position.x - origin.x;
+        const dz = p.group.position.z - origin.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist > 3.1) continue;
+        const dot = (dx * fx + dz * fz) / Math.max(0.01, dist);
+        if (dot < 0.32) continue;
+
+        hits++;
+        p.hp -= damage;
+        p.hostile = p.attitude !== 'civilian';
+        if (p.attitude === 'civilian') p.fleeTimer = 9.0;
+        const launch = isHeavy ? 8.5 : 4.2;
+        p.knockVel.set((dx / Math.max(0.2, dist)) * launch, isHeavy ? 4.2 : 1.8, (dz / Math.max(0.2, dist)) * launch);
+        p.knockRotVel = (Math.random() - 0.5) * 1.1;
+        if (p.hp <= 0 || isHeavy) {
+          p.downTimer = p.hp <= 0 ? 11.0 : 3.2;
+          if (p.hp <= 0) {
+            kills++;
+            p.hp = p.attitude === 'brawler' ? 120 : 90;
+          }
+        }
+        const hitPt = new THREE.Vector3(p.group.position.x, p.group.position.y + 1.25, p.group.position.z);
+        vfx.emitSparks(hitPt, undefined, isHeavy ? 10 : 5);
+        audio.playPunch(isHeavy);
+      }
+      return { hits, kills };
+    },
+    triggerExplosion(pos, radius, force, vfx, audio) {
+      vfx.emitExplosion(pos, Math.max(0.85, radius / 12));
+      audio.playExplosion(Math.min(1.25, radius / 11));
+      let pedHits = 0;
+      let carHits = 0;
+      for (const p of pedestrians) {
+        const dx = p.group.position.x - pos.x;
+        const dz = p.group.position.z - pos.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist < radius) {
+          pedHits++;
+          const falloff = 1 - dist / radius;
+          const nx = dx / Math.max(0.1, dist);
+          const nz = dz / Math.max(0.1, dist);
+          p.downTimer = 10.0;
+          p.hp -= 160 * falloff;
+          p.knockVel.set(nx * force * falloff * 1.1, 6.5 + falloff * 11, nz * force * falloff * 1.1);
+          p.knockRotVel = (Math.random() - 0.5) * 1.8;
+          if (p.walkAction) p.walkAction.paused = true;
+          if (p.idleAction) p.idleAction.paused = true;
+        }
+      }
+      for (const ag of traffic) {
+        const v = ag.vehicle;
+        const dx = v.pos.x - pos.x;
+        const dz = v.pos.z - pos.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist < radius * 1.25) {
+          carHits++;
+          const falloff = 1 - dist / (radius * 1.25);
+          const nx = dx / Math.max(0.1, dist);
+          const nz = dz / Math.max(0.1, dist);
+          v.pos.x += nx * (2.5 + falloff * 4.5);
+          v.pos.z += nz * (2.5 + falloff * 4.5);
+          v.heading += (Math.random() - 0.5) * 1.2 * falloff;
+          v.speed *= 0.2;
+          if (physics && ag.colliderIndex >= 0) {
+            physics.syncTrafficBody(ag.colliderIndex, v.pos, v.heading);
+          }
+        }
+      }
+      return { pedHits, carHits };
+    },
+    resolveShot(origin, dir, range, damage, isExplosive, vfx, audio) {
+      const endPt = origin.clone().addScaledVector(dir, range);
+      let bestDist = range;
+      let hitPedIdx = -1;
+      let hitCarIdx = -1;
+      let hitWorld = false;
+
+      // Ground plane hit check
+      if (dir.y < -0.02) {
+        const approxGround = getDriveHeight(origin.x + dir.x * 25, origin.z + dir.z * 25) + 0.1;
+        const tG = (approxGround - origin.y) / dir.y;
+        if (tG > 0.5 && tG < bestDist) {
+          bestDist = tG;
+          hitWorld = true;
+        }
+      }
+
+      // Check NPC pedestrians along ray
+      for (let i = 0; i < pedestrians.length; i++) {
+        const p = pedestrians[i];
+        if (!p.group.visible || p.downTimer > 0) continue;
+        const px = p.group.position.x - origin.x;
+        const py = p.group.position.y + 1.05 - origin.y;
+        const pz = p.group.position.z - origin.z;
+        const proj = px * dir.x + py * dir.y + pz * dir.z;
+        if (proj < 0.4 || proj > bestDist) continue;
+        const perpSq = px * px + py * py + pz * pz - proj * proj;
+        if (perpSq < 0.72) {
+          bestDist = proj;
+          hitPedIdx = i;
+          hitCarIdx = -1;
+          hitWorld = false;
+        }
+      }
+
+      // Check AI traffic cars along ray
+      for (let i = 0; i < traffic.length; i++) {
+        const v = traffic[i].vehicle;
+        if (!v.group.visible) continue;
+        const cx = v.pos.x - origin.x;
+        const cy = v.pos.y + 0.9 - origin.y;
+        const cz = v.pos.z - origin.z;
+        const proj = cx * dir.x + cy * dir.y + cz * dir.z;
+        if (proj < 0.8 || proj > bestDist) continue;
+        const perpSq = cx * cx + cy * cy + cz * cz - proj * proj;
+        if (perpSq < 2.65) {
+          bestDist = proj;
+          hitCarIdx = i;
+          hitPedIdx = -1;
+          hitWorld = false;
+        }
+      }
+
+      endPt.copy(origin).addScaledVector(dir, bestDist);
+      vfx.emitTracer(origin, endPt, isExplosive ? 0xff7b29 : 0xffe08a, isExplosive ? 0.14 : 0.07);
+
+      let hitPed = false;
+      let hitCar = false;
+      let exploded = false;
+      let killedPed = false;
+
+      if (isExplosive) {
+        exploded = true;
+        this.triggerExplosion(endPt, 13.5, 16, vfx, audio);
+      } else if (hitPedIdx >= 0) {
+        hitPed = true;
+        const p = pedestrians[hitPedIdx];
+        p.hp -= damage;
+        p.hostile = p.attitude !== 'civilian';
+        if (p.attitude === 'civilian') p.fleeTimer = 10.0;
+        p.knockVel.set(dir.x * 6.5, 2.8, dir.z * 6.5);
+        if (p.hp <= 0) {
+          killedPed = true;
+          p.downTimer = 11.0;
+          p.hp = 90;
+        }
+        vfx.emitSparks(endPt, undefined, 7);
+      } else if (hitCarIdx >= 0) {
+        hitCar = true;
+        const ag = traffic[hitCarIdx];
+        ag.vehicle.damageLevel = (ag.vehicle.damageLevel ?? 0) + damage * 0.55;
+        ag.vehicle.speed *= 0.88;
+        vfx.emitSparks(endPt, undefined, 10);
+        if (ag.vehicle.damageLevel >= 110) {
+          exploded = true;
+          ag.vehicle.damageLevel = 0;
+          this.triggerExplosion(ag.vehicle.pos, 14, 18, vfx, audio);
+        }
+      } else if (hitWorld) {
+        vfx.emitSparks(endPt, undefined, 6);
+      }
+
+      return { hitPed, hitCar, hitWorld, exploded, hitPos: endPt, killedPed };
+    },
+    update(dt, time, playerPos, playerVel, playerVehicle, wantedLevel, nightFactor, world, colliders, vfx, audio) {
       let playerHitPedestrian = false;
       let playerHitTraffic = false;
       let nearMissCount = 0;
       let nearestCopDist = 9999;
+      let playerTookDamage = 0;
+      let enemyShotFired = false;
       if (nearMissCooldown > 0) nearMissCooldown -= dt;
       const playerSpeed = playerVel.length();
 
@@ -697,6 +943,64 @@ export function createAISystem(
         }
         const alarmed = distToPlayer < 7.5;
 
+        if (p.fleeTimer > 0) {
+          p.fleeTimer -= dt;
+          const awayX = p.group.position.x - playerPos.x;
+          const awayZ = p.group.position.z - playerPos.z;
+          const awayLen = Math.max(0.2, Math.hypot(awayX, awayZ));
+          p.group.position.x += (awayX / awayLen) * 5.6 * dt;
+          p.group.position.z += (awayZ / awayLen) * 5.6 * dt;
+          p.group.position.y = getDriveHeight(p.group.position.x, p.group.position.z) + 0.14;
+          p.group.rotation.y = Math.atan2(awayX, awayZ);
+          if (p.paused && p.walkAction) {
+            p.walkAction.reset().fadeIn(0.15).play();
+            p.paused = false;
+          }
+          continue;
+        }
+
+        if (p.hostile || (p.attitude === 'gang' && wantedLevel >= 2 && distToPlayer < 36)) {
+          p.combatCooldown -= dt;
+          const toPx = playerPos.x - p.group.position.x;
+          const toPz = playerPos.z - p.group.position.z;
+          const dP = Math.max(0.1, Math.hypot(toPx, toPz));
+          p.group.rotation.y = Math.atan2(toPx, toPz);
+
+          if (p.attitude === 'brawler') {
+            if (dP > 2.0) {
+              p.group.position.x += (toPx / dP) * 4.6 * dt;
+              p.group.position.z += (toPz / dP) * 4.6 * dt;
+              p.group.position.y = getDriveHeight(p.group.position.x, p.group.position.z) + 0.14;
+            } else if (p.combatCooldown <= 0) {
+              p.combatCooldown = 1.05;
+              playerTookDamage += 6;
+              audio?.playPunch(false);
+            }
+            continue;
+          } else if (p.attitude === 'gang') {
+            if (dP > 26) {
+              p.group.position.x += (toPx / dP) * 3.6 * dt;
+              p.group.position.z += (toPz / dP) * 3.6 * dt;
+              p.group.position.y = getDriveHeight(p.group.position.x, p.group.position.z) + 0.14;
+            } else if (p.combatCooldown <= 0 && dP < 42) {
+              p.combatCooldown = 1.25 + Math.random() * 0.55;
+              enemyShotFired = true;
+              const muzzle = new THREE.Vector3(p.group.position.x, p.group.position.y + 1.25, p.group.position.z);
+              const target = new THREE.Vector3(
+                playerPos.x + (Math.random() - 0.5) * 1.4,
+                playerPos.y + 1.15,
+                playerPos.z + (Math.random() - 0.5) * 1.4
+              );
+              const shotDir = target.clone().sub(muzzle).normalize();
+              vfx?.emitMuzzleFlash(muzzle, shotDir, 0.75);
+              vfx?.emitTracer(muzzle, target, 0xff7b29, 0.08);
+              audio?.playGunshot('pistol', Math.max(0.15, 1 - dP / 52));
+              if (Math.random() < 0.45) playerTookDamage += 5;
+            }
+            continue;
+          }
+        }
+
         if (alarmed) {
           if (!p.paused && p.walkAction && p.idleAction) {
             p.walkAction.fadeOut(0.15);
@@ -754,6 +1058,8 @@ export function createAISystem(
         playerHitTraffic,
         nearMissCount,
         nearestCopDist,
+        playerTookDamage,
+        enemyShotFired,
       };
     },
     getAudioEmitters() {

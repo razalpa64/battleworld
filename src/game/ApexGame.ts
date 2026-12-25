@@ -31,6 +31,7 @@ import {
   VehicleInstance,
 } from '../engine/vehicles';
 import { createVFXSystem, VFXSystem } from '../engine/vfxSystem';
+import { getWeaponSpec, WEAPON_SPECS, WeaponId } from '../engine/weapons';
 import { createWeatherSystem, SeasonMode, WeatherMode, WeatherSystem } from '../engine/weatherClimate';
 import { buildWorld, WorldObjects } from '../engine/worldBuilder';
 import {
@@ -145,6 +146,11 @@ export class ApexGame {
   private shiftDownPending = false;
   private lastTelemetry: VehicleTelemetry | null = null;
   private serviceCooldown = 0;
+  private fireCooldown = 0;
+  private playerHp = 100;
+  private punchCombo = 0;
+  private readonly tmpAimDir = new THREE.Vector3();
+  private readonly tmpMuzzlePos = new THREE.Vector3();
 
   private lastFrameMs = performance.now();
   private elapsedTime = 0;
@@ -513,6 +519,17 @@ export class ApexGame {
     } else if (code === 'KeyG' && !this.activeVehicle) {
       const hailed = this.ai.hailNearestTraffic(this.playerChar.pos);
       this.showToast(hailed ? 'Hailed passing car! Press F to board.' : 'No traffic close enough.');
+    } else if (code === 'Digit1' || code === 'Digit2' || code === 'Digit3' || code === 'Digit4' || code === 'Digit5' || code === 'Digit6' || code === 'Digit7') {
+      const slotIdx = Number(code.replace('Digit', '')) - 1;
+      const spec = WEAPON_SPECS[slotIdx];
+      if (spec) {
+        this.playerChar.setWeapon(spec.id);
+        this.showToast(`[${spec.slot}] ${spec.name}`);
+      }
+    } else if (code === 'KeyJ') {
+      this.performCombatAction(false);
+    } else if (code === 'KeyK') {
+      this.performCombatAction(true);
     } else if (code === 'KeyR' && this.activeVehicle) {
       const v = this.activeVehicle;
       const y = getDriveHeight(v.pos.x, v.pos.z) + 0.5;
@@ -535,6 +552,100 @@ export class ApexGame {
     this.renderer.setSize(w, h);
     this.composer?.setSize(w, h);
   };
+
+  public performCombatAction(isHeavy = false): void {
+    if (this.paused || this.fireCooldown > 0) return;
+    this.audio.init();
+    const wId: WeaponId = this.activeVehicle
+      ? this.playerChar.weaponId === 'fists'
+        ? 'pistol'
+        : this.playerChar.weaponId
+      : this.playerChar.weaponId;
+    const spec = getWeaponSpec(wId);
+    const originPos = this.getPlayerWorldPos();
+    const heading = this.activeVehicle ? this.activeVehicle.heading : this.playerChar.heading;
+
+    if (spec.id === 'fists' || isHeavy) {
+      this.fireCooldown = isHeavy ? 0.45 : 0.28;
+      this.punchCombo = (this.punchCombo + 1) % 3;
+      const label = isHeavy ? 'HEAVY KICK!' : this.punchCombo === 0 ? 'UPPERCUT!' : this.punchCombo === 1 ? 'JAB!' : 'HOOK!';
+      const res = this.ai.resolveMelee(
+        originPos,
+        heading,
+        isHeavy ? 48 : spec.damage + this.punchCombo * 8,
+        isHeavy || this.punchCombo === 0,
+        this.vfx,
+        this.audio
+      );
+      this.playerChar.attackTimer = 0.24;
+      this.cameraShake = Math.max(this.cameraShake, res.hits > 0 ? 0.22 : 0.04);
+      if (res.hits > 0) {
+        this.score += res.hits * 80 + res.kills * 250;
+        this.cash += res.kills * 120;
+        this.wantedStars = Math.min(5, Math.max(this.wantedStars, res.kills > 0 ? 2 : 1));
+        this.wantedCooldown = 0;
+        this.showToast(`${label} ${res.kills > 0 ? 'KO!' : 'HIT!'}`);
+      } else {
+        this.audio.playPunch(isHeavy);
+      }
+      this.ai.alertNearby(originPos, 18, true);
+      return;
+    }
+
+    // Fire firearm or RPG-7 Launcher!
+    this.fireCooldown = 1 / Math.max(0.4, spec.fireRate);
+    this.playerChar.recoilKick = Math.min(1.0, spec.recoil * 3.0);
+    this.audio.playGunshot(spec.soundKind as 'pistol' | 'smg' | 'rifle' | 'shotgun' | 'sniper' | 'rpg', 1.0);
+    this.cameraShake = Math.max(this.cameraShake, spec.recoil * 0.65);
+
+    const aimYaw = this.isDragging ? this.camYaw : heading;
+    const fx = Math.sin(aimYaw);
+    const fz = Math.cos(aimYaw);
+    this.tmpMuzzlePos.set(
+      originPos.x + fx * (this.activeVehicle ? 1.1 : 0.95) + Math.cos(aimYaw) * 0.3,
+      originPos.y + (this.activeVehicle ? 1.15 : spec.id === 'rpg' ? 1.48 : 1.24),
+      originPos.z + fz * (this.activeVehicle ? 1.1 : 0.95) - Math.sin(aimYaw) * 0.3
+    );
+    this.tmpAimDir.set(fx, -0.02, fz).normalize();
+    this.vfx.emitMuzzleFlash(this.tmpMuzzlePos, this.tmpAimDir, spec.isExplosive ? 1.8 : 1.0);
+
+    let totalHits = 0;
+    let anyExploded = false;
+    for (let p = 0; p < spec.pellets; p++) {
+      const dir = this.tmpAimDir.clone();
+      dir.x += (Math.random() - 0.5) * spec.spread;
+      dir.y += (Math.random() - 0.5) * spec.spread * 0.6;
+      dir.z += (Math.random() - 0.5) * spec.spread;
+      dir.normalize();
+      const shot = this.ai.resolveShot(
+        this.tmpMuzzlePos,
+        dir,
+        spec.range,
+        spec.damage,
+        Boolean(spec.isExplosive),
+        this.vfx,
+        this.audio
+      );
+      if (shot.hitPed || shot.hitCar) totalHits++;
+      if (shot.exploded) anyExploded = true;
+      if (shot.killedPed) {
+        this.score += 300;
+        this.cash += 150;
+      }
+    }
+
+    this.ai.alertNearby(originPos, spec.isExplosive ? 80 : 48, true);
+    if (anyExploded) {
+      this.cameraShake = Math.max(this.cameraShake, 0.85);
+      this.wantedStars = Math.min(5, Math.max(this.wantedStars, 3));
+      this.wantedCooldown = 0;
+      this.score += 500;
+      this.showToast('BOOM! Massive Explosion!');
+    } else if (totalHits > 0) {
+      this.wantedStars = Math.min(5, Math.max(this.wantedStars, 1));
+      this.wantedCooldown = 0;
+    }
+  }
 
   public cycleCamera(): void {
     this.cameraModeIdx = (this.cameraModeIdx + 1) % CAMERA_MODES.length;
@@ -759,6 +870,11 @@ export class ApexGame {
         if (this.comboTimer <= 0) this.combo = 1;
       }
       if (this.serviceCooldown > 0) this.serviceCooldown -= dt;
+      if (this.fireCooldown > 0) this.fireCooldown -= dt;
+      if (this.keys.has('KeyJ') && this.fireCooldown <= 0 && !this.activeVehicle) {
+        const wSpec = getWeaponSpec(this.playerChar.weaponId);
+        if (wSpec.id === 'smg' || wSpec.id === 'rifle') this.performCombatAction(false);
+      }
 
       const fwd =
         (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
@@ -978,8 +1094,20 @@ export class ApexGame {
         this.wantedStars,
         this.weather.nightFactor,
         this.world,
-        this.world.colliders
+        this.world.colliders,
+        this.vfx,
+        this.audio
       );
+
+      if (aiEvents.playerTookDamage > 0) {
+        this.playerHp = Math.max(0, this.playerHp - aiEvents.playerTookDamage);
+        this.cameraShake = Math.max(this.cameraShake, 0.25);
+        if (this.playerHp <= 0) {
+          this.playerHp = 100;
+          this.wantedStars = 0;
+          this.showToast('KO! Recovered & back in action!');
+        }
+      }
 
       if (aiEvents.playerHitPedestrian) {
         this.wantedStars = Math.min(5, Math.max(this.wantedStars, 2) + 1);
