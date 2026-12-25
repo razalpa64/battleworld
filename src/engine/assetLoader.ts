@@ -301,7 +301,7 @@ function loadGLTF(url: string): Promise<THREE.Group | null> {
         settled = true;
         clearTimeout(timer);
         sanitizeGLTFMaterials(gltf.scene);
-        downscaleSceneTextures(gltf.scene, 256);
+        downscaleSceneTextures(gltf.scene); // preset-aware budget (was hardcoded 256 -> blocky close-ups!)
         resolve(gltf.scene);
       },
       undefined,
@@ -338,7 +338,7 @@ function loadAnimatedGLTF(url: string): Promise<AnimatedGLTF | null> {
             m.receiveShadow = true;
           }
         });
-        downscaleSceneTextures(gltf.scene, 256);
+        downscaleSceneTextures(gltf.scene); // preset-aware budget (was hardcoded 256 -> pixelated characters!)
         resolve({ scene: gltf.scene, animations: gltf.animations ?? [] });
       },
       undefined,
